@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import socket
 import threading
@@ -92,7 +93,18 @@ def confirm_quit(window: Any, ctx: AppContext) -> bool:
         return True
 
 
+def configure_qt_environment() -> None:
+    """Settings Qt needs on some hosts. Anything the user has set themselves is kept.
+
+    On GNOME hosts whose settings-daemon schema lacks the `antialiasing` key, Qt's default GNOME
+    platform theme aborts the whole process (GLib-GIO-ERROR, exit 134) when the first QApplication
+    starts. Qt's built-in "generic" theme does not read those settings.
+    """
+    os.environ.setdefault("QT_QPA_PLATFORMTHEME", "generic")
+
+
 def main() -> None:
+    configure_qt_environment()  # before Qt is imported or started
     import webview  # imported here: it loads Qt, which tests and the API never need
 
     ctx = default_context()

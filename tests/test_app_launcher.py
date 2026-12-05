@@ -136,3 +136,42 @@ def test_main_opens_a_window_and_cleans_up(tmp_path, monkeypatch):
     assert len(window.events.closing.handlers) == 1
     assert window.events.closing.handlers[0]() is True
     assert not server_threads()
+
+
+def test_qt_platform_theme_defaults_to_generic_but_respects_the_user(monkeypatch):
+    monkeypatch.delenv("QT_QPA_PLATFORMTHEME", raising=False)
+    launcher.configure_qt_environment()
+    assert launcher.os.environ["QT_QPA_PLATFORMTHEME"] == "generic"
+
+    monkeypatch.setenv("QT_QPA_PLATFORMTHEME", "gtk3")
+    launcher.configure_qt_environment()
+    assert launcher.os.environ["QT_QPA_PLATFORMTHEME"] == "gtk3"
+
+
+def test_main_configures_qt_before_importing_webview(tmp_path, monkeypatch):
+    import builtins
+
+    order = []
+    monkeypatch.setattr(launcher, "configure_qt_environment", lambda: order.append("configure"))
+    real_import = builtins.__import__
+
+    def recording_import(name, *args, **kwargs):
+        if name == "webview":
+            order.append("import webview")
+        return real_import(name, *args, **kwargs)
+
+    class Closing:
+        def __iadd__(self, handler):
+            return self
+
+    fake = types.SimpleNamespace(
+        create_window=lambda *a, **k: types.SimpleNamespace(
+            events=types.SimpleNamespace(closing=Closing())
+        ),
+        start=lambda **k: None,
+    )
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(builtins, "__import__", recording_import)
+    monkeypatch.setattr(launcher, "default_context", lambda: make_ctx(tmp_path))
+    launcher.main()
+    assert order == ["configure", "import webview"]
