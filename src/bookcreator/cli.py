@@ -1,4 +1,5 @@
 """The `bookcreator` command line."""
+import sys
 from functools import wraps
 from pathlib import Path
 from typing import Callable, Optional
@@ -13,11 +14,13 @@ from bookcreator.illustrate import illustrate as run_illustrate
 from bookcreator.layout.pages import PAGE_SIZES, image_size_for
 from bookcreator.layout.picture_book import build_pdf
 from bookcreator.project import BookProject, ProjectError
+from bookcreator.prompter import TerminalPrompter
 from bookcreator.story import StoryError, generate_story
-from bookcreator.text.factory import make_text_backend
+from bookcreator.text.factory import available_providers, make_text_backend
+from bookcreator.wizard import WizardDeps, open_with_system, run_wizard
 
-app = typer.Typer(help="Create custom printed children's picture books from a story idea and photos.",
-                  no_args_is_help=True)
+app = typer.Typer(help="Create custom printed children's picture books from a story idea and photos. "
+                       "Run with no arguments for the guided, step-by-step mode.")
 character_app = typer.Typer(help="Add and approve the children who appear in the book.", no_args_is_help=True)
 app.add_typer(character_app, name="character")
 
@@ -51,10 +54,24 @@ def _next(project: BookProject) -> None:
     _console().print(f"[dim]next:[/dim] [bold]{dict(project.status())['next']}[/bold]")
 
 
-@app.callback()
+def _is_interactive() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+@app.callback(invoke_without_command=True)
 def main(ctx: typer.Context,
-         book: Path = typer.Option(Path("."), "--book", "-b", help="Book folder (default: current folder).")):
+         book: Path = typer.Option(Path("."), "--book", "-b", help="Book folder for the commands below (default: current folder).")):
     ctx.obj = book
+    if ctx.invoked_subcommand is not None:
+        return
+    if not _is_interactive():
+        _console().print("[red]error:[/red] the guided mode needs an interactive terminal. "
+                         "Run `bookcreator --help` to see the commands you can script.")
+        raise typer.Exit(1)
+    run_wizard(TerminalPrompter(), WizardDeps(
+        books_dir=Path("books"), make_image_backend=lambda: make_image_backend(),
+        make_text_backend=lambda provider, model: make_text_backend(provider, model),
+        available_providers=available_providers, open_path=open_with_system))
 
 
 @app.command()

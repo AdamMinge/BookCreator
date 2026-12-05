@@ -13,6 +13,7 @@ dependencies = [
   "weasyprint>=62",
   "anthropic>=0.40",
   "httpx>=0.27",
+  "questionary>=2.0",
 ]
 
 [project.optional-dependencies]

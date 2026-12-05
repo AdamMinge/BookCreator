@@ -104,3 +104,14 @@ def test_claude_backend_missing_key_message(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
         ClaudeTextBackend()
+
+
+def test_prompt_keeps_image_fields_in_english_and_narration_free_of_looks(project):
+    project.save_config(project.config.model_copy(update={"language": "pl"}))
+    backend = FakeTextBackend([outline(), scenes()])
+    generate_story(project, "idea", backend, pages=2)
+    scene_request = backend.requests[1][1].lower()
+    assert "english" in scene_request and "image.setting" in scene_request   # picture prompts must stay English
+    assert "pl" in backend.requests[0][1]                                    # story text follows the book language
+    joined = " ".join(s + u for s, u in backend.requests).lower()
+    assert "do not describe" in joined                                       # no hair/clothes in the narration

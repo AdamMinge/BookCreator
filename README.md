@@ -16,16 +16,37 @@ uv sync --extra local --group dev     # Python 3.12 is pinned
 
 The first `illustrate` or `character add` downloads about 10 GB of models to the Hugging Face cache.
 
-## Usage
+## Usage — guided mode (recommended)
+
+```bash
+uv run bookcreator
+```
+
+One command walks you through everything and can be stopped and resumed any time (run it again and pick the book):
+
+1. **The children** — a photo, a short description (hair, eyes, skin) and a fixed outfit for each child. It checks that a face is found, draws three storybook previews, and you pick the best.
+2. **The story** — tell it the idea; it writes the pages. You can accept, ask for another version, or edit the text.
+3. **The pictures** — it draws every page locally (about 30 s each).
+4. **Check the pictures** — it opens the folder; redraw any pages you don't like.
+5. **The book** — it builds `books/<name>/build/book.pdf` and opens it.
+
+Run it from the folder where you want a `books/` folder to live.
+
+### Choosing the story writer
+
+The first time, the wizard uses whatever it finds, in this order: Anthropic API key, OpenAI API key, or your
+**Codex CLI login** (no API key needed). If several are available it asks and remembers the choice in
+`~/.config/bookcreator/settings.yaml`. Set `BOOKCREATOR_TEXT_PROVIDER=openai` (or `anthropic`, `codex`, `ollama`) to override.
+
+## Usage — single commands (for scripting)
 
 ```bash
 uv run bookcreator init max-and-leo --title "Max and Leo" --language en     # -> books/max-and-leo
 cd books/max-and-leo
 uv run bookcreator character add Max ~/photos/max.jpg --description "blond bowl-cut hair, brown eyes" --outfit "blue striped shirt"
 uv run bookcreator character add Leo ~/photos/leo.jpg --description "dark curly hair, dark eyes" --outfit "light blue shirt"
-uv run bookcreator character approve Max 2          # pick the preview you like
-uv run bookcreator story "Max and Leo find a lost kitten in the forest" --pages 12
-#   -> scenes/001.yaml ... edit them by hand if you like
+uv run bookcreator character approve Max 2
+uv run bookcreator story "Max and Leo find a lost kitten in the forest" --pages 12 --provider codex
 uv run bookcreator illustrate                       # all pages; re-run skips unchanged ones
 uv run bookcreator illustrate --scene 7             # redraw just page 7 (new random seed)
 uv run bookcreator build                            # -> build/book.pdf

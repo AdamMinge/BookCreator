@@ -15,7 +15,9 @@ class StoryError(Exception):
 
 
 SYSTEM = ("You write short, warm, simple children's picture-book stories and reply with JSON only, "
-          "no commentary. Keep every sentence easy to read aloud to a small child.")
+          "no commentary. Keep every sentence easy to read aloud to a small child. "
+          "Do not describe the characters' hair, eyes, skin or clothes in the narration or dialog: "
+          "the pictures show how they look.")
 
 SCENE_SHAPE = """{"scenes": [{
   "id": 1,
@@ -101,7 +103,9 @@ def generate_story(project: BookProject, idea: str, backend: TextBackend, pages:
                   f"{header}\nTitle: {outline['title']}\nBeats:\n"
                   + "\n".join(f"{i}. {b}" for i, b in enumerate(outline["beats"], 1))
                   + f"\n\nTurn each beat into one scene, in order. Use only the characters above (1-3 per scene, "
-                    f"distinct positions). Keep image.action short and concrete. Reply in exactly this shape:\n{SCENE_SHAPE}",
+                    f"distinct positions). Keep image.action short and concrete. "
+                    f"Write narration and dialog in the story language, but ALWAYS write image.setting and image.action "
+                    f"in English (they are prompts for an English-only image model). Reply in exactly this shape:\n{SCENE_SHAPE}",
                   parse_scenes, max_attempts, "scene list")
 
     for old in (project.root / "scenes").glob("*.yaml"):

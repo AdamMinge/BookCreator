@@ -105,3 +105,23 @@ def test_not_a_book_folder_is_a_clean_error():
 def test_cli_output_has_no_studio_name():
     run("--help")
     assert all("ghibli" not in out.lower() for out in OUTPUTS)
+
+
+def test_bare_command_in_non_interactive_shell_explains_instead_of_hanging():
+    r = runner.invoke(cli.app, [])
+    assert r.exit_code == 1
+    assert "interactive terminal" in r.output and "--help" in r.output
+
+
+def test_bare_command_starts_the_wizard_in_a_terminal(monkeypatch):
+    called = {}
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    monkeypatch.setattr(cli, "run_wizard", lambda ui, deps: called.update(deps=deps))
+    r = runner.invoke(cli.app, [])
+    assert r.exit_code == 0 and called["deps"].books_dir == Path("books")
+
+
+def test_subcommands_still_work_without_starting_the_wizard(monkeypatch):
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    monkeypatch.setattr(cli, "run_wizard", lambda ui, deps: pytest.fail("wizard must not start"))
+    assert run("init", "demo", "--title", "Demo").exit_code == 0
