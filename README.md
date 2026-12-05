@@ -11,7 +11,7 @@ system libraries (on Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2
 
 ```bash
 uv sync --extra local --group dev     # Python 3.12 is pinned
-# story writer: Codex CLI login, or OPENAI_API_KEY, or ANTHROPIC_API_KEY, or a local Ollama model
+cp .env.example .env                  # then add OPENAI_API_KEY or ANTHROPIC_API_KEY (or skip it and use Codex CLI)
 ```
 
 The first `illustrate` or `character add` downloads about 10 GB of models to the Hugging Face cache.
@@ -32,7 +32,10 @@ One command walks you through everything and can be stopped and resumed any time
 
 Run it from the folder where you want a `books/` folder to live.
 
-### Choosing the story writer
+### Choosing the story writer and API keys
+
+Put keys in a `.env` file in the folder you run `bookcreator` from (copy `.env.example`; it is git-ignored). A per-user
+`~/.config/bookcreator/.env` also works, and real environment variables always win over both. Keys are never printed.
 
 The first time, the wizard uses whatever it finds, in this order: Anthropic API key, OpenAI API key, or your
 **Codex CLI login** (no API key needed). If several are available it asks and remembers the choice in

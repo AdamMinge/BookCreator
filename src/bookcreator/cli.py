@@ -15,6 +15,7 @@ from bookcreator.layout.pages import PAGE_SIZES, image_size_for
 from bookcreator.layout.picture_book import build_pdf
 from bookcreator.project import BookProject, ProjectError
 from bookcreator.prompter import TerminalPrompter
+from bookcreator.settings import load_env
 from bookcreator.story import StoryError, generate_story
 from bookcreator.text.factory import available_providers, make_text_backend
 from bookcreator.wizard import WizardDeps, open_with_system, run_wizard
@@ -61,6 +62,7 @@ def _is_interactive() -> bool:
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context,
          book: Path = typer.Option(Path("."), "--book", "-b", help="Book folder for the commands below (default: current folder).")):
+    load_env()
     ctx.obj = book
     if ctx.invoked_subcommand is not None:
         return

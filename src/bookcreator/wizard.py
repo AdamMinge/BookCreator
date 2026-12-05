@@ -30,8 +30,8 @@ PROVIDER_LABELS = {
 }
 SETUP_HELP = ("[bold]No story writer is set up yet.[/bold] Pick one:\n"
               "  - codex: install Codex CLI and log in (run `codex` once), no API key needed\n"
-              "  - openai: export OPENAI_API_KEY=...\n"
-              "  - anthropic: export ANTHROPIC_API_KEY=...\n"
+              "  - openai: put OPENAI_API_KEY=... in a .env file (see .env.example)\n"
+              "  - anthropic: put ANTHROPIC_API_KEY=... in a .env file\n"
               "  - ollama: run a local model and enter its name")
 SECONDS_PER_PICTURE = 30
 
