@@ -16,7 +16,10 @@ def _dump(path: Path, data: dict) -> None:
 
 
 def _load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        raise ProjectError(f"{path} is not valid YAML: {e}") from e
 
 
 class BookProject:

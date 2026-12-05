@@ -79,3 +79,9 @@ def test_relative_root_becomes_absolute(tmp_path, monkeypatch):
     p = BookProject.create(__import__("pathlib").Path("rel"), title="t")
     assert p.root.is_absolute()
     assert p.image_path(1).is_absolute()
+
+
+def test_broken_yaml_gives_projecterror_naming_the_file(project):
+    project.scene_path(1).write_text("id: 1\nnarration: [unclosed\n")
+    with pytest.raises(ProjectError, match="001.yaml"):
+        project.load_scenes()

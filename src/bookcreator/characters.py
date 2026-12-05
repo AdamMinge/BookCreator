@@ -36,15 +36,23 @@ def add_character(project: BookProject, name: str, photos: list[Path], descripti
     project.save_character(spec)
 
     if backend is not None:
-        (d / "previews").mkdir()
-        scene = Scene.model_validate({
-            "id": 0, "narration": "",
-            "image": {"setting": "soft plain background", "action": "standing and smiling, portrait",
-                      "characters": [{"name": name, "position": "center"}]}})
-        for k in range(1, previews + 1):
-            req = build_request(scene, {name: spec}, {name: face}, (1024, 1024), seed=k)
-            backend.generate(req).save(d / "previews" / f"{k}.png")
+        try:
+            _make_previews(d / "previews", backend, spec, face, previews)
+        except BaseException:  # incl. Ctrl-C: never leave a half-made character that blocks a retry
+            shutil.rmtree(d, ignore_errors=True)
+            raise
     return spec
+
+
+def _make_previews(out: Path, backend: ImageBackend, spec: CharacterSpec, face: Image.Image, previews: int) -> None:
+    out.mkdir()
+    scene = Scene.model_validate({
+        "id": 0, "narration": "",
+        "image": {"setting": "soft plain background", "action": "standing and smiling, portrait",
+                  "characters": [{"name": spec.name, "position": "center"}]}})
+    for k in range(1, previews + 1):
+        req = build_request(scene, {spec.name: spec}, {spec.name: face}, (1024, 1024), seed=k)
+        backend.generate(req).save(out / f"{k}.png")
 
 
 def approve_preview(project: BookProject, name: str, index: int) -> None:

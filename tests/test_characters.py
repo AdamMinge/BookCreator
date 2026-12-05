@@ -77,3 +77,11 @@ def test_approve_preview_missing_raises(empty, tmp_path):
     add_character(empty, "Max", [photo(tmp_path)], "d", "o", backend=None)
     with pytest.raises(ProjectError):
         approve_preview(empty, "Max", 1)
+
+
+def test_failed_previews_leave_no_half_made_character(empty, tmp_path):
+    with pytest.raises(RuntimeError):
+        add_character(empty, "Max", [photo(tmp_path)], "d", "o", backend=FakeImageBackend(fail_on={2}), previews=3)
+    assert empty.list_characters() == []
+    assert not empty.character_dir("Max").exists()
+    add_character(empty, "Max", [photo(tmp_path)], "d", "o", backend=FakeImageBackend(), previews=1)  # can retry
