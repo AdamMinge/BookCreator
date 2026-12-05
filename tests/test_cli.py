@@ -30,7 +30,7 @@ class FakeText:
 def fakes(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "make_image_backend", lambda: FakeImageBackend())
-    monkeypatch.setattr(cli, "make_text_backend", lambda ollama=None: FakeText())
+    monkeypatch.setattr(cli, "make_text_backend", lambda provider=None, model=None: FakeText())
 
 
 def run(*args):

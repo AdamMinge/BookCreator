@@ -11,7 +11,7 @@ system libraries (on Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2
 
 ```bash
 uv sync --extra local --group dev     # Python 3.12 is pinned
-export ANTHROPIC_API_KEY=...          # for the story step (or use --ollama <model>)
+# story writer: Codex CLI login, or OPENAI_API_KEY, or ANTHROPIC_API_KEY, or a local Ollama model
 ```
 
 The first `illustrate` or `character add` downloads about 10 GB of models to the Hugging Face cache.

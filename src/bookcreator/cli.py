@@ -14,6 +14,7 @@ from bookcreator.layout.pages import PAGE_SIZES, image_size_for
 from bookcreator.layout.picture_book import build_pdf
 from bookcreator.project import BookProject, ProjectError
 from bookcreator.story import StoryError, generate_story
+from bookcreator.text.factory import make_text_backend
 
 app = typer.Typer(help="Create custom printed children's picture books from a story idea and photos.",
                   no_args_is_help=True)
@@ -24,14 +25,6 @@ app.add_typer(character_app, name="character")
 def make_image_backend():
     from bookcreator.backends.sdxl_local import SdxlLocalBackend
     return SdxlLocalBackend()
-
-
-def make_text_backend(ollama: str | None = None):
-    if ollama:
-        from bookcreator.text.ollama import OllamaTextBackend
-        return OllamaTextBackend(ollama)
-    from bookcreator.text.claude import ClaudeTextBackend
-    return ClaudeTextBackend()
 
 
 def _console() -> Console:
@@ -109,12 +102,13 @@ def character_approve(ctx: typer.Context, name: str, index: int):
 @app.command()
 @guarded
 def story(ctx: typer.Context, idea: str, pages: int = typer.Option(14, help="Number of pages (scenes)."),
-          ollama: Optional[str] = typer.Option(None, help="Use this local Ollama model instead of the Claude API."),
+          provider: Optional[str] = typer.Option(None, help="Story writer: anthropic, openai, codex or ollama (default: saved choice, else whichever is available)."),
+          model: Optional[str] = typer.Option(None, help="Model name for the provider (optional; required for ollama)."),
           force: bool = typer.Option(False, "--force", help="Replace existing scenes.")):
     """Write the scene files from a story idea."""
     project = _open(ctx)
     with _console().status("Writing the story..."):
-        scenes = generate_story(project, idea, make_text_backend(ollama), pages=pages, force=force)
+        scenes = generate_story(project, idea, make_text_backend(provider, model), pages=pages, force=force)
     _console().print(f"[green]wrote[/green] {len(scenes)} scenes to {project.root / 'scenes'} — review and edit them.")
     _next(project)
 
