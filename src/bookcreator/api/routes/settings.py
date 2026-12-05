@@ -13,14 +13,16 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from bookcreator.api.deps import ApiError, from_validation_error, get_ctx
 from bookcreator.context import AppContext, BackendNotConfigured
-from bookcreator.core.store import BOOK_FILE
 from bookcreator.settings.prefs import Preferences, new_book_spec, save_prefs
 from bookcreator.settings.secrets import SECRET_ENV, SecretStoreUnavailable
 
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-MODELS_DIR = "models"  # inside the cache dir: downloaded local models; the rest is thumbnails
+# The only folders the app creates inside the cache dir. The cache dir is a user setting that
+# may point at a folder with other things in it, so nothing else there is ever touched.
+THUMBNAILS_DIR = "thumbnails"
+MODELS_DIR = "models"  # downloaded local models; kept unless asked for
 
 
 # --------------------------------------------------------------------- settings
@@ -174,27 +176,27 @@ def _unsafe_cache_dir(ctx: AppContext, cache: Path) -> str | None:
 def clear_cache(
     body: ClearCacheBody | None = None, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
-    """Empty the cache folder (thumbnails; downloaded models too if asked). Never a book."""
-    models = body.models if body else False
+    """Delete the app's thumbnails (and downloaded models if asked) from the cache folder.
+
+    Only those named subfolders go; other files and folders there, and books, are never touched.
+    """
+    owned = [THUMBNAILS_DIR, *([MODELS_DIR] if body and body.models else [])]
     cache = Path(ctx.prefs.cache_dir).expanduser().resolve()
     reason = _unsafe_cache_dir(ctx, cache)
     if reason:
         raise ApiError(409, "unsafe_cache_dir", f"{reason}, so it was not cleared.")
-    if not cache.is_dir():
-        return {"removed": 0}
     removed = 0
-    for child in cache.iterdir():
-        if child.name == MODELS_DIR and not models:
-            continue
+    for name in owned:
+        child = cache / name
         try:
             if child.is_symlink() or child.is_file():
                 child.unlink()  # a link is removed, never followed
-            elif (child / BOOK_FILE).is_file():
-                continue
-            else:
+            elif child.is_dir():
                 shutil.rmtree(child)
+            else:
+                continue
         except OSError as exc:
-            message = f"Cannot remove {child.name}: {exc.strerror}"
+            message = f"Cannot remove {name}: {exc.strerror}"
             raise ApiError(500, "clear_failed", message) from exc
         removed += 1
     return {"removed": removed}

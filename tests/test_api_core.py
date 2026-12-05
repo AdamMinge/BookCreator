@@ -556,6 +556,28 @@ def test_clear_cache_only_touches_the_cache_dir(client, ctx, tmp_path):
     assert (book / BOOK_FILE).is_file()
 
 
+def test_clear_cache_keeps_unrelated_files_in_the_cache_dir(client, ctx, tmp_path):
+    """A cache_dir pointed at an existing folder must lose only the app's own subfolders."""
+    folder = tmp_path / "Pictures"
+    (folder / "thumbnails").mkdir(parents=True)
+    (folder / "thumbnails" / "a.png").write_bytes(b"x")
+    (folder / "models").mkdir()
+    (folder / "models" / "w.bin").write_bytes(b"x")
+    (folder / "holiday.jpg").write_bytes(b"x")
+    (folder / "albums" / "2024").mkdir(parents=True)
+    (folder / "albums" / "2024" / "b.jpg").write_bytes(b"x")
+    ctx.prefs.cache_dir = str(folder)
+
+    assert client.post("/api/settings/clear-cache").json()["removed"] == 1
+    assert not (folder / "thumbnails").exists()
+    assert (folder / "models" / "w.bin").is_file()
+
+    assert client.post("/api/settings/clear-cache", json={"models": True}).json()["removed"] == 1
+    assert not (folder / "models").exists()
+    assert (folder / "holiday.jpg").is_file()
+    assert (folder / "albums" / "2024" / "b.jpg").is_file()
+
+
 def test_clear_cache_refuses_dangerous_cache_dirs(client, ctx, tmp_path):
     book_id = create_book(client)
     for unsafe in (ctx.prefs.books_dir, str(Path.home()), str(ctx.config_dir), str(tmp_path), "/"):
@@ -577,10 +599,11 @@ def test_clear_cache_never_follows_symlinks(client, ctx, tmp_path):
     precious = tmp_path / "precious"
     precious.mkdir()
     (precious / "keep.txt").write_text("x")
-    os.symlink(precious, cache / "link")
+    os.symlink(precious, cache / "thumbnails")
+    os.symlink(precious, cache / "models")
     client.post("/api/settings/clear-cache", json={"models": True})
     assert (precious / "keep.txt").is_file()
-    assert not (cache / "link").exists() and not (cache / "link").is_symlink()
+    assert not (cache / "thumbnails").is_symlink() and not (cache / "models").is_symlink()
 
 
 # ---------------------------------------------------------------------- presets
