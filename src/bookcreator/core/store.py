@@ -68,6 +68,10 @@ class BookError(Exception):
     """A problem with a book folder, with a message the user can read."""
 
 
+class BookChangedOnDisk(BookError):
+    """book.yaml was edited outside this store since it was loaded (the caller must reload)."""
+
+
 # ---------------------------------------------------------------------- helpers
 
 
@@ -277,7 +281,7 @@ class BookStore:
             except OSError as exc:
                 raise BookError("book.yaml is missing") from exc
             if on_disk != self._spec_hash:
-                raise BookError(
+                raise BookChangedOnDisk(
                     "book.yaml changed on disk since it was loaded; reload the book "
                     "before saving settings"
                 )

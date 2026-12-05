@@ -1,0 +1,140 @@
+"""Creating, reading, saving and closing books."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
+
+from bookcreator.api.deps import (
+    ApiError,
+    field_error,
+    from_validation_error,
+    get_book,
+    get_ctx,
+    writable_book,
+)
+from bookcreator.context import AppContext
+from bookcreator.core.models import BookSpec
+from bookcreator.core.staleness import book_progress, illustration_status, references_status
+from bookcreator.core.store import BookError, BookStore
+from bookcreator.presets.loader import list_formats, list_styles
+from bookcreator.services import OpenBook
+from bookcreator.settings.prefs import new_book_spec, slugify
+
+router = APIRouter()
+
+_MAX_ID = 64
+
+
+class NewBookBody(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(min_length=1, max_length=200)
+    format_id: str
+    style_id: str
+    # Left out: the preferences' default is used.
+    language: str | None = Field(default=None, min_length=1)
+    audience: str | None = None
+    content_pages: PositiveInt | None = None
+
+
+def _payload(book: OpenBook) -> dict[str, Any]:
+    store = book.store
+    plan = store.load_revision("plan")
+    return {
+        "spec": store.spec.model_dump(mode="json"),
+        "state": store.state.model_dump(mode="json"),
+        "read_only": store.read_only,
+        "progress": book_progress(store),
+        "statuses": {
+            "references": {c.id: references_status(store, c.id) for c in store.spec.characters},
+            "illustrations": (
+                {i.id: illustration_status(store, i.id) for i in plan.illustrations}
+                if plan is not None
+                else {}
+            ),
+        },
+    }
+
+
+def _free_id(ctx: AppContext, title: str) -> tuple[str, Path]:
+    """`<slug>`, then `<slug>-2`, ...: not an open book's id and not an existing folder."""
+    books_dir = Path(ctx.prefs.books_dir).expanduser()
+    slug = slugify(title)
+    n = 1
+    while True:
+        suffix = "" if n == 1 else f"-{n}"
+        book_id = slug[: _MAX_ID - len(suffix)].rstrip("-") + suffix
+        if book_id not in ctx.open_books and not (books_dir / book_id).exists():
+            return book_id, books_dir / book_id
+        n += 1
+
+
+@router.post("/books")
+def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, str]:
+    if not any(f.id == body.format_id for f in list_formats(ctx.presets_dir)):
+        raise field_error("format_id", msg=f"No format preset {body.format_id!r}")
+    if not any(s.id == body.style_id for s in list_styles(ctx.presets_dir)):
+        raise field_error("style_id", msg=f"No style preset {body.style_id!r}")
+    overrides = {
+        k: v
+        for k, v in (
+            ("language", body.language),
+            ("audience", body.audience),
+            ("content_pages", body.content_pages),
+        )
+        if v is not None
+    }
+    with ctx.books_lock:
+        book_id, folder = _free_id(ctx, body.title)
+        try:
+            spec = new_book_spec(
+                ctx.prefs,
+                body.title,
+                body.format_id,
+                body.style_id,
+                ctx.presets_dir,
+                id=book_id,
+                **overrides,
+            )
+            store = BookStore.create(folder, spec)
+        except OSError as exc:
+            raise ApiError(500, "cannot_create", f"Cannot create {folder}: {exc.strerror}") from exc
+        ctx.open_books[book_id] = OpenBook(store, ctx)
+    try:
+        ctx.library.add(folder)
+    except (BookError, OSError) as exc:
+        raise ApiError(500, "cannot_create", f"The book was created but not listed: {exc}") from exc
+    return {"book_id": book_id}
+
+
+@router.get("/books/{book_id}")
+def read_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    return _payload(get_book(ctx, book_id))
+
+
+@router.put("/books/{book_id}/spec")
+def save_spec(
+    book_id: str, raw: dict[str, Any] = Body(), ctx: AppContext = Depends(get_ctx)
+) -> dict[str, Any]:
+    book = writable_book(ctx, book_id)
+    try:
+        spec = BookSpec.model_validate(raw)
+    except ValidationError as exc:
+        raise from_validation_error(exc) from None
+    if spec.id != book.store.spec.id:
+        raise field_error("id", msg="The book id cannot be changed")
+    book.store.save_spec(spec)  # "changed on disk" and other store errors map to 409 / 400
+    return _payload(book)
+
+
+@router.post("/books/{book_id}/close")
+def close_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, bool]:
+    with ctx.books_lock:
+        book = get_book(ctx, book_id)
+        del ctx.open_books[book_id]
+    book.close()
+    return {"ok": True}

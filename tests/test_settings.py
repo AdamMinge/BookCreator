@@ -320,6 +320,41 @@ def test_library_unreadable_book_does_not_crash(tmp_path, make_book):
         assert entries[name].title == name
 
 
+def test_library_normalizes_paths(tmp_path, make_book):
+    library = Library(tmp_path / "config")
+    book = make_book("book", "Fox Tale")
+    (tmp_path / "elsewhere").mkdir()
+    library.add(book)
+    library.add(tmp_path / "elsewhere" / ".." / "book")  # the same folder, spelled differently
+    assert [e.path for e in library.entries()] == [book.resolve()]
+    library.remove(tmp_path / "elsewhere" / ".." / "book")
+    assert library.entries() == []
+    # an index written with an unnormalized spelling still matches
+    (tmp_path / "config").mkdir(exist_ok=True)
+    (tmp_path / "config" / "library.yaml").write_text(
+        yaml.safe_dump({"books": [str(tmp_path / "elsewhere" / ".." / "book")]})
+    )
+    library.add(book)
+    assert [e.path for e in library.entries()] == [book.resolve()]
+    moved = make_book("moved", "Fox Tale")
+    library.relocate(tmp_path / "elsewhere" / ".." / "book", tmp_path / "elsewhere" / ".." / "moved")
+    assert [e.path for e in library.entries()] == [moved.resolve()]
+    assert library.paths() == [moved.resolve()]
+
+
+def test_library_unreadable_label_is_one_short_line(tmp_path, make_book):
+    bad = make_book("bad", "Bad")
+    (bad / "book.yaml").write_text(
+        yaml.safe_dump({"schema_version": 1, "id": "BAD ID", "title": 5, "page_size": 7})
+    )
+    library = Library(tmp_path / "config")
+    library.add(bad)
+    [entry] = library.entries()
+    assert entry.progress_label.startswith("Cannot read this book")
+    assert "\n" not in entry.progress_label
+    assert len(entry.progress_label) <= 120
+
+
 def test_library_add_rejects_non_books_and_survives_a_damaged_index(tmp_path, make_book):
     library = Library(tmp_path / "config")
     (tmp_path / "plain").mkdir()

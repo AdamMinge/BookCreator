@@ -32,8 +32,20 @@ class LibraryEntry:
     missing: bool
 
 
-def _absolute(path: Path | str) -> Path:
-    return Path(path).expanduser().absolute()
+def normalize_path(path: Path | str) -> Path:
+    """One spelling per folder, so `a/../b` and `b` are the same entry."""
+    return Path(path).expanduser().resolve()
+
+
+_MAX_LABEL = 120
+
+
+def _unreadable_label(exc: Exception) -> str:
+    """One short line: the first line of the error, however long and multi-line it was."""
+    lines = str(exc).strip().splitlines()
+    first = lines[0].strip() if lines else type(exc).__name__
+    label = f"Cannot read this book: {first}"
+    return label if len(label) <= _MAX_LABEL else label[: _MAX_LABEL - 1].rstrip() + "…"
 
 
 def _cover(store: BookStore) -> str | None:
@@ -61,7 +73,7 @@ def _entry(path: Path) -> LibraryEntry:
         )
     except (BookError, OSError, ValidationError, ValueError) as exc:
         log.warning("Cannot read book %s: %s", path, exc)
-        return LibraryEntry(path, path.name, "", None, f"Cannot read this book: {exc}", False)
+        return LibraryEntry(path, path.name, "", None, _unreadable_label(exc), False)
 
 
 class Library:
@@ -87,7 +99,7 @@ class Library:
             except OSError:
                 pass
             return []
-        return [Path(b) for b in books]
+        return [normalize_path(b) for b in books]
 
     def _write(self, paths: list[Path]) -> None:
         text = yaml.safe_dump({"books": [str(p) for p in paths]}, allow_unicode=True)
@@ -98,11 +110,15 @@ class Library:
         if not (path / BOOK_FILE).is_file():
             raise BookError(f"{path} is not a BookCreator book folder")
 
+    def paths(self) -> list[Path]:
+        """The book folders in the library (nothing is read from them)."""
+        return self._read()
+
     def entries(self) -> list[LibraryEntry]:
         return [_entry(p) for p in self._read()]
 
     def add(self, path: Path) -> None:
-        path = _absolute(path)
+        path = normalize_path(path)
         self._require_book(path)
         paths = self._read()
         if path not in paths:
@@ -110,14 +126,14 @@ class Library:
 
     def remove(self, path: Path) -> None:
         """Take a book out of the library. The folder itself is left alone."""
-        path = _absolute(path)
+        path = normalize_path(path)
         paths = self._read()
         if path in paths:
             self._write([p for p in paths if p != path])
 
     def relocate(self, old: Path, new: Path) -> None:
         """Point a library entry at the folder the book was moved to."""
-        old, new = _absolute(old), _absolute(new)
+        old, new = normalize_path(old), normalize_path(new)
         self._require_book(new)
         paths = [p for p in self._read() if p != new]  # no duplicates if `new` is already listed
         if old in paths:

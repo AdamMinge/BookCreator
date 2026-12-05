@@ -89,7 +89,7 @@ def save_prefs(config_dir: Path, prefs: Preferences) -> None:
     atomic_write(Path(config_dir) / PREFS_FILE, text)
 
 
-def _slug(title: str) -> str:
+def slugify(title: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:64].strip("-")
     return slug or "book"
 
@@ -132,7 +132,7 @@ def new_book_spec(
     generation.update(extra_generation or {})
 
     fields: dict[str, Any] = {
-        "id": _slug(title),
+        "id": slugify(title),
         "title": title,
         "language": prefs.default_language,
         "audience": prefs.default_audience,

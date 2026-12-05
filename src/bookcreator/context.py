@@ -6,16 +6,19 @@ Until the text and image backends exist the default factories raise `BackendNotC
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bookcreator.core.models import BookSpec
-from bookcreator.core.store import BookStore
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, default_config_dir, load_prefs
 from bookcreator.settings.secrets import Secrets
+
+if TYPE_CHECKING:
+    from bookcreator.services import OpenBook
 
 # What a text backend and an image provider look like is decided where they are written.
 BackendFactory = Callable[[BookSpec, Secrets], Any]
@@ -33,6 +36,10 @@ def _no_image_provider(spec: BookSpec, secrets: Secrets) -> Any:
     raise BackendNotConfigured("No image provider is configured yet.")
 
 
+def _no_publish(book_id: str | None, event: dict) -> None:
+    """Where events go until an API server is listening (nobody)."""
+
+
 @dataclass
 class AppContext:
     config_dir: Path
@@ -42,7 +49,23 @@ class AppContext:
     presets_dir: Path
     text_factory: BackendFactory = _no_text_backend
     image_factory: BackendFactory = _no_image_provider
-    open_books: dict[str, BookStore] = field(default_factory=dict)
+    # Open books by spec id. Hold `books_lock` while checking and changing the dict.
+    open_books: dict[str, OpenBook] = field(default_factory=dict)
+    books_lock: threading.RLock = field(default_factory=threading.RLock)
+    # Set by the API server to push an event to the UI; safe to call from any thread.
+    publish: Callable[[str | None, dict], None] = _no_publish
+
+    def has_active_jobs(self) -> bool:
+        with self.books_lock:
+            return any(book.has_active_jobs() for book in self.open_books.values())
+
+    def shutdown(self) -> None:
+        """Close every open book (releasing its lock). Safe to call more than once."""
+        with self.books_lock:
+            books = list(self.open_books.values())
+            self.open_books.clear()
+        for book in books:
+            book.close()
 
 
 def default_context(config_dir: Path | None = None) -> AppContext:
