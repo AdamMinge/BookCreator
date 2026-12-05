@@ -160,6 +160,7 @@ class BookStore:
         self._spec_hash = spec_hash
         self._lock_fd = lock_fd
         self.read_only = lock_fd is None
+        self._closed = False
         self.state = BookState()
         self._candidates: dict[str, list[Candidate]] = {}
         self._mutex = threading.RLock()
@@ -211,6 +212,8 @@ class BookStore:
         return store
 
     def close(self) -> None:
+        self._closed = True
+        self.read_only = True
         fd, self._lock_fd = self._lock_fd, None
         if fd is not None:
             try:
@@ -225,6 +228,8 @@ class BookStore:
         self.close()
 
     def _require_writable(self) -> None:
+        if self._closed:
+            raise BookError("This book is closed and read-only")
         if self.read_only:
             raise BookError(
                 "This book is open read-only because another BookCreator window has it open"
@@ -407,8 +412,13 @@ class BookStore:
                 sidecar = candidate.model_dump_json(indent=2)
             except (ValueError, TypeError) as exc:
                 raise BookError(f"Candidate metadata cannot be saved: {exc}") from exc
-            atomic_write(self.path(candidate.path), png)
-            atomic_write(self.path(candidate.path).with_suffix(".json"), sidecar)
+            png_path = self.path(candidate.path)
+            atomic_write(png_path, png)
+            try:
+                atomic_write(png_path.with_suffix(".json"), sidecar)
+            except BaseException:
+                png_path.unlink(missing_ok=True)  # leave no image without its sidecar
+                raise
             self._candidates[target.key] = [*existing, candidate]
             return candidate
 

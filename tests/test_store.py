@@ -387,3 +387,43 @@ def test_atomic_write_bytes_and_parent_creation(tmp_path):
     assert sha256_file(tmp_path / "a" / "b.bin") == (
         "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2"
     )
+
+
+def test_closed_store_is_read_only(tmp_path, spec):
+    s = BookStore.create(tmp_path / "closed-book", spec)
+    cand = s.add_candidate(ILLUSTRATION, staged_png(tmp_path), {})
+    rev = s.save_revision("story", draft())
+    photo = staged_png(tmp_path, "photo.png")
+    s.close()
+    calls = [
+        lambda: s.save_state(),
+        lambda: s.save_spec(spec),
+        lambda: s.save_revision("story", draft()),
+        lambda: s.restore_revision("story", rev),
+        lambda: s.add_candidate(ILLUSTRATION, staged_png(tmp_path), {}),
+        lambda: s.select(ILLUSTRATION.key, cand.id),
+        lambda: s.undo_selection(),
+        lambda: s.import_photo("max", photo),
+    ]
+    for call in calls:
+        with pytest.raises(BookError, match="read-only"):
+            call()
+    assert s.candidates(ILLUSTRATION.key) == [cand]
+
+
+def test_add_candidate_removes_png_when_sidecar_write_fails(tmp_path, store, monkeypatch):
+    import bookcreator.core.store as store_module
+
+    real_write = store_module.atomic_write
+
+    def failing_write(path, data):
+        if str(path).endswith(".json"):
+            raise OSError("disk full")
+        real_write(path, data)
+
+    monkeypatch.setattr(store_module, "atomic_write", failing_write)
+    with pytest.raises(OSError):
+        store.add_candidate(ILLUSTRATION, staged_png(tmp_path), {})
+    monkeypatch.undo()
+    assert list((store.root / "images").rglob("*.png")) == []
+    assert store.candidates(ILLUSTRATION.key) == []
