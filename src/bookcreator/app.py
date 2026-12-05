@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
 import socket
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import uvicorn
 
@@ -23,9 +25,12 @@ WINDOW_TITLE = "BookCreator"
 MIN_WINDOW_SIZE = (1280, 800)
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
-CONFIRM_QUIT_JS = (
-    "window.confirm('Pages are still being generated. Quit anyway? "
-    "Unfinished work is kept; the running step is cancelled.')"
+# The page answers "finish", "cancel" or "stay". It always returns a promise, so that a page
+# without the hook (still loading, or broken) answers "cancel" instead of leaving the user
+# unable to close the window.
+BEFORE_CLOSE_JS = (
+    "Promise.resolve(typeof window.bookcreatorBeforeClose === 'function' "
+    "? window.bookcreatorBeforeClose() : 'cancel')"
 )
 
 
@@ -64,6 +69,7 @@ def start_server(ctx: AppContext, token: str | None = None) -> RunningServer:
         host=HOST,
         port=port,
         log_level="warning",
+        access_log=False,  # an access log would print the launch URL, which carries the token
         ws="websockets-sansio",
     )
     server = uvicorn.Server(config)
@@ -82,15 +88,67 @@ def start_server(ctx: AppContext, token: str | None = None) -> RunningServer:
     return RunningServer(server, thread, port, token)
 
 
-def confirm_quit(window: Any, ctx: AppContext) -> bool:
-    """True if the window may close: nothing is running, or the user agreed in the UI."""
-    if not ctx.has_active_jobs():
-        return True
-    try:
-        return bool(window.evaluate_js(CONFIRM_QUIT_JS))
-    except Exception:  # a window we cannot ask must still be closable
-        log.warning("Could not ask before quitting", exc_info=True)
-        return True
+class CloseGuard:
+    """What closing the window does while work is running.
+
+    The `closing` event runs on the GUI thread, which must never wait for the page (on Qt the
+    page's JavaScript is run by that same thread, so waiting would deadlock). So with work
+    running the close is cancelled at once, and the question goes to the page from another
+    thread. The page answers "finish" (finish the current item, then quit), "cancel" (stop the
+    work, then quit) or "stay". For the first two the backend is told, then the window is
+    destroyed; `destroy()` raises `closing` again, which is let through.
+    """
+
+    def __init__(self, window: Any, ctx: AppContext):
+        self.window = window
+        self.ctx = ctx
+        self._lock = threading.Lock()
+        self._asking = False
+        self._confirmed = False
+
+    def on_closing(self) -> bool:
+        """The `closing` handler. False cancels the close."""
+        if self._confirmed or not self.ctx.has_active_jobs():
+            return True
+        with self._lock:
+            if self._asking:  # the question is already on screen
+                return False
+            self._asking = True
+        self._in_thread(self._ask)
+        return False
+
+    @staticmethod
+    def _in_thread(target: Callable[[], None]) -> None:
+        threading.Thread(target=target, name="bookcreator-close", daemon=True).start()
+
+    def _ask(self) -> None:
+        try:
+            self.window.evaluate_js(BEFORE_CLOSE_JS, self._answered)
+        except Exception:  # a window we cannot ask must still be closable
+            log.warning("Could not ask before quitting", exc_info=True)
+            self._leave("cancel")
+
+    def _answered(self, raw: Any) -> None:
+        """Called with the page's answer (JSON text) on a thread of the web view."""
+        choice = raw
+        if isinstance(raw, str):
+            try:
+                choice = json.loads(raw)
+            except ValueError:
+                choice = raw
+        if choice in ("finish", "cancel"):
+            self._in_thread(lambda: self._leave(choice))  # "finish" may take a while
+        else:  # "stay", or anything unexpected: never quit on a doubtful answer
+            with self._lock:
+                self._asking = False
+
+    def _leave(self, mode: Literal["finish", "cancel"]) -> None:
+        try:
+            self.ctx.stop_jobs(mode)
+        except Exception:
+            log.warning("Stopping the running work failed", exc_info=True)
+        self._confirmed = True
+        self.window.destroy()
 
 
 def configure_qt_environment() -> None:
@@ -113,7 +171,7 @@ def main() -> None:
         window = webview.create_window(
             WINDOW_TITLE, server.window_url, min_size=MIN_WINDOW_SIZE
         )
-        window.events.closing += lambda: confirm_quit(window, ctx)
+        window.events.closing += CloseGuard(window, ctx).on_closing
         webview.start(gui="qt")
     finally:
         ctx.shutdown()

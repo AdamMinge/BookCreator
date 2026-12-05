@@ -1,5 +1,7 @@
+import json
 import sys
 import threading
+import time
 import types
 
 import httpx
@@ -75,26 +77,144 @@ def test_shutdown_closes_books_and_is_repeatable(tmp_path):
         assert again.read_only is False
 
 
-def test_confirm_quit(tmp_path):
+class FakeWindow:
+    """Records what the launcher asks of the window; `answer` plays the page's reply."""
+
+    def __init__(self, reply="finish", fail=None):
+        self.reply, self.fail = reply, fail
+        self.scripts, self.destroyed = [], 0
+        self.threads = []
+
+    def evaluate_js(self, script, callback=None):
+        self.threads.append(threading.current_thread())
+        self.scripts.append(script)
+        if self.fail:
+            raise self.fail
+        if self.reply is not None:
+            callback(json.dumps(self.reply))
+        return "true"
+
+    def destroy(self):
+        self.destroyed += 1
+
+
+def make_guard(tmp_path, window, active=True):
     ctx = make_ctx(tmp_path)
+    ctx.has_active_jobs = lambda: active
+    stops = []
+    ctx.stop_jobs = stops.append
+    done = threading.Event()
+    original_destroy = window.destroy
 
-    class Window:
-        def __init__(self, answer):
-            self.answer, self.asked = answer, 0
+    def destroy():
+        original_destroy()
+        done.set()
 
-        def evaluate_js(self, js):
-            self.asked += 1
-            if isinstance(self.answer, Exception):
-                raise self.answer
-            return self.answer
+    window.destroy = destroy
+    guard = launcher.CloseGuard(window, ctx)
+    return guard, stops, done
 
-    idle = Window(False)
-    assert launcher.confirm_quit(idle, ctx) is True and idle.asked == 0  # nothing running: no prompt
 
-    ctx.has_active_jobs = lambda: True
-    assert launcher.confirm_quit(Window(True), ctx) is True
-    assert launcher.confirm_quit(Window(False), ctx) is False
-    assert launcher.confirm_quit(Window(RuntimeError("no js")), ctx) is True
+def test_closing_with_nothing_running_just_closes(tmp_path):
+    window = FakeWindow()
+    guard, stops, _ = make_guard(tmp_path, window, active=False)
+    assert guard.on_closing() is True
+    assert window.scripts == [] and stops == []
+
+
+def test_closing_with_work_running_is_cancelled_then_asks_the_page_from_another_thread(tmp_path):
+    window = FakeWindow(reply="finish")
+    guard, stops, done = make_guard(tmp_path, window)
+    assert guard.on_closing() is False  # the GUI thread is never blocked on the page
+    assert done.wait(5)
+    assert len(window.scripts) == 1 and "bookcreatorBeforeClose" in window.scripts[0]
+    assert window.threads[0] is not threading.current_thread()
+    assert stops == ["finish"] and window.destroyed == 1
+    assert guard.on_closing() is True  # the destroy() that follows must not be stopped again
+
+
+def test_cancel_stops_the_work_and_closes(tmp_path):
+    window = FakeWindow(reply="cancel")
+    guard, stops, done = make_guard(tmp_path, window)
+    assert guard.on_closing() is False
+    assert done.wait(5)
+    assert stops == ["cancel"] and window.destroyed == 1
+
+
+def test_stay_keeps_the_window_open_and_allows_asking_again(tmp_path):
+    window = FakeWindow(reply="stay")
+    guard, stops, done = make_guard(tmp_path, window)
+    assert guard.on_closing() is False
+    deadline = time.monotonic() + 5
+    while len(window.scripts) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not done.wait(0.2)
+    assert stops == [] and window.destroyed == 0
+    window.reply = "finish"
+    assert guard.on_closing() is False  # asks again
+    assert done.wait(5)
+    assert stops == ["finish"]
+
+
+def test_a_second_close_while_the_question_is_open_does_not_ask_twice(tmp_path):
+    window = FakeWindow(reply=None)  # the page has not answered yet
+    guard, stops, _ = make_guard(tmp_path, window)
+    assert guard.on_closing() is False
+    assert guard.on_closing() is False
+    deadline = time.monotonic() + 5
+    while not window.scripts and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    assert len(window.scripts) == 1
+
+
+def test_an_unanswerable_page_cancels_the_work_and_still_closes(tmp_path):
+    window = FakeWindow(fail=RuntimeError("no js"))
+    guard, stops, done = make_guard(tmp_path, window)
+    assert guard.on_closing() is False
+    assert done.wait(5)
+    assert stops == ["cancel"] and window.destroyed == 1
+
+
+def test_unexpected_answers_are_treated_as_stay(tmp_path):
+    window = FakeWindow(reply="banana")
+    guard, stops, done = make_guard(tmp_path, window)
+    assert guard.on_closing() is False
+    assert not done.wait(0.3)
+    assert stops == [] and window.destroyed == 0
+
+
+def test_the_script_always_returns_a_promise_even_if_the_hook_is_missing():
+    script = launcher.BEFORE_CLOSE_JS
+    assert script.startswith("Promise.resolve(") and "typeof window.bookcreatorBeforeClose" in script
+
+
+def test_stop_jobs_reaches_every_open_book(tmp_path):
+    ctx = make_ctx(tmp_path)
+    spec = new_book_spec(ctx.prefs, "T", "square-picture-book", "anime-film", ctx.presets_dir)
+    store = BookStore.create(tmp_path / "t", spec)
+    book = OpenBook(store, ctx)
+    seen = []
+    book.stop_jobs = seen.append
+    ctx.open_books["t"] = book
+    ctx.stop_jobs("cancel")
+    assert seen == ["cancel"]
+    ctx.shutdown()
+
+
+def test_the_server_never_writes_an_access_log(tmp_path, monkeypatch):
+    # an access log would print "/?token=..." (the launch URL) once log_level is raised to info
+    seen = {}
+    real_config = launcher.uvicorn.Config
+
+    def recording(*args, **kwargs):
+        seen.update(kwargs)
+        return real_config(*args, **kwargs)
+
+    monkeypatch.setattr(launcher.uvicorn, "Config", recording)
+    server = launcher.start_server(make_ctx(tmp_path))
+    server.stop()
+    assert seen["access_log"] is False
 
 
 def test_main_opens_a_window_and_cleans_up(tmp_path, monkeypatch):

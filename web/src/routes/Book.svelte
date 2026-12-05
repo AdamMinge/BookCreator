@@ -1,0 +1,205 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import ActivityPanel from '../components/ActivityPanel.svelte'
+  import Sidebar from '../components/Sidebar.svelte'
+  import { api, ApiError } from '../lib/api'
+  import { subscribe } from '../lib/events'
+  import { STEPS, navigate } from '../lib/stores'
+  import type { BookPayload, JobRun, Step } from '../lib/types'
+  import BookSettings from './steps/BookSettings.svelte'
+  import ComingSoon from './steps/ComingSoon.svelte'
+
+  let { id, step }: { id: string; step: Step | null } = $props()
+
+  let book = $state<BookPayload | null>(null)
+  let loadError = $state<string | null>(null)
+  let runs = $state<JobRun[]>([])
+  let jobError = $state<string | null>(null)
+  let activityOpen = $state(false)
+
+  const current = $derived<Step>(step ?? book?.progress.step ?? 'settings')
+  const label = $derived(STEPS.find((s) => s.id === current)?.label ?? '')
+
+  const INTRO: Record<string, string> = {
+    characters: 'Describe the characters and design how they look.',
+    story: 'Write the premise and shape the story.',
+    pages: 'Plan what happens on each page.',
+    illustrations: 'Make and choose the pictures.',
+    layout: 'Arrange text and pictures on the pages.',
+    export: 'Make the finished book as a PDF.',
+  }
+
+  async function load(): Promise<void> {
+    try {
+      book = await api.get<BookPayload>(`/books/${encodeURIComponent(id)}`)
+      loadError = null
+    } catch (e) {
+      loadError =
+        e instanceof ApiError && e.status === 404
+          ? 'This book is not open. Open it again from the library.'
+          : e instanceof Error
+            ? e.message
+            : 'Could not open the book.'
+    }
+  }
+
+  $effect(() => {
+    // a new book id starts from scratch
+    id
+    book = null
+    runs = []
+    void load()
+  })
+
+  // A bare #/book/<id> follows the book to its next step.
+  $effect(() => {
+    if (step === null && book) navigate({ name: 'book', id, step: book.progress.step }, true)
+  })
+
+  onMount(() =>
+    subscribe(id, (event) => {
+      if (event.type !== 'job') return
+      const run = event as unknown as JobRun
+      const i = runs.findIndex((r) => r.run_id === run.run_id)
+      if (i >= 0) runs[i] = run
+      else runs.push(run)
+      if (['complete', 'failed', 'cancelled', 'unknown'].includes(run.state)) void load()
+      if (run.state === 'failed') activityOpen = true
+    }),
+  )
+
+  async function jobAction(action: 'pause' | 'resume' | 'cancel'): Promise<void> {
+    try {
+      jobError = null
+      await api.post(`/books/${encodeURIComponent(id)}/jobs/${action}`)
+    } catch (e) {
+      jobError = e instanceof Error ? e.message : 'Could not do that.'
+    }
+  }
+
+  const busy = $derived(runs.some((r) => ['pending', 'running', 'paused'].includes(r.state)))
+</script>
+
+<div class="workspace">
+  {#if loadError}
+    <main class="center">
+      <div class="banner error" role="alert">{loadError}</div>
+      <a class="btn" href="#/">Back to the library</a>
+    </main>
+  {:else if !book}
+    <main class="center"><p class="muted" role="status">Opening the book…</p></main>
+  {:else}
+    <aside class="side">
+      <div class="book-title">
+        <span class="muted">Book</span>
+        <strong title={book.spec.title}>{book.spec.title}</strong>
+      </div>
+      <Sidebar bookId={id} step={current} {book} />
+    </aside>
+    <main class="main">
+      {#if book.read_only}
+        <div class="banner warning" role="status">
+          This book is open read-only because another BookCreator window has it open. Close it there to make changes here.
+        </div>
+      {/if}
+      {#if book.progress.step !== current}
+        <p class="hint banner" role="note">
+          Next step: <a href="#/book/{encodeURIComponent(id)}/{book.progress.step}">{book.progress.label}</a>
+        </p>
+      {/if}
+      {#if current === 'settings'}
+        <BookSettings
+          bookId={id}
+          {book}
+          onsaved={(payload) => {
+            book = payload
+          }}
+        />
+      {:else}
+        <ComingSoon title={label} text={INTRO[current] ?? ''} />
+      {/if}
+    </main>
+    <section class="bottom" class:open={activityOpen || busy}>
+      <button
+        type="button"
+        class="toggle btn quiet small"
+        aria-expanded={activityOpen || busy}
+        onclick={() => (activityOpen = !activityOpen)}
+      >
+        Activity{#if busy} · running{/if}
+      </button>
+      <div class="panel">
+        <ActivityPanel {runs} onaction={jobAction} error={jobError} />
+      </div>
+    </section>
+  {/if}
+</div>
+
+<style>
+  .workspace {
+    display: grid;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    height: 100%;
+    min-height: 0;
+  }
+  .side {
+    grid-row: 1 / span 2;
+    border-right: 1px solid var(--line);
+    background: var(--surface);
+    overflow-y: auto;
+  }
+  .book-title {
+    padding: 1.1rem 1.4rem 0;
+    display: grid;
+  }
+  .book-title strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 1.05rem;
+  }
+  .main {
+    overflow-y: auto;
+    padding: 1.5rem 2rem;
+    display: grid;
+    gap: 1rem;
+    align-content: start;
+  }
+  .hint {
+    max-width: 56rem;
+  }
+  .bottom {
+    grid-column: 2;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .bottom .panel {
+    display: none;
+  }
+  .bottom.open .panel {
+    display: block;
+  }
+  .toggle {
+    margin: 0.25rem 0.75rem;
+  }
+  .center {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: 1rem;
+    justify-items: center;
+    align-content: center;
+  }
+  /* Narrow windows: the step list shrinks to icons and the activity panel starts closed. */
+  @media (max-width: 1100px) {
+    .workspace {
+      grid-template-columns: 4.25rem minmax(0, 1fr);
+    }
+    .book-title {
+      display: none;
+    }
+    .main {
+      padding: 1.25rem;
+    }
+  }
+</style>

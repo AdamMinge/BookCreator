@@ -10,7 +10,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.models import BookSpec
 from bookcreator.settings.library import Library
@@ -58,6 +58,17 @@ class AppContext:
     def has_active_jobs(self) -> bool:
         with self.books_lock:
             return any(book.has_active_jobs() for book in self.open_books.values())
+
+    def stop_jobs(self, mode: Literal["finish", "cancel"]) -> None:
+        """Stop the running work of every open book before the app quits.
+
+        "finish" lets each book's current item complete and returns when it has; "cancel" stops
+        at once and keeps what is done. Can take a while: never call it from the GUI thread.
+        """
+        with self.books_lock:
+            books = list(self.open_books.values())
+        for book in books:
+            book.stop_jobs(mode)
 
     def shutdown(self) -> None:
         """Close every open book (releasing its lock). Safe to call more than once."""

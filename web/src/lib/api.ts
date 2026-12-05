@@ -1,0 +1,83 @@
+// The one place the UI talks HTTP. Same origin; the launcher's HttpOnly cookie carries the token.
+
+export interface ApiErrorExtra {
+  code?: string
+  fields?: Record<string, string>
+}
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  /** Field messages keyed by dotted path ("generation.design_versions"); "" for the whole form. */
+  readonly fields?: Record<string, string>
+
+  constructor(status: number, message: string, extra: ApiErrorExtra = {}) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = extra.code
+    this.fields = extra.fields
+  }
+}
+
+const CANNOT_REACH =
+  'Cannot reach the BookCreator service. Close the app and open it again.'
+
+function plain(message: string): string {
+  return message.replace(/^Value error, /, '')
+}
+
+function fieldsFrom(detail: unknown): Record<string, string> {
+  const fields: Record<string, string> = {}
+  if (!Array.isArray(detail)) return fields
+  for (const item of detail) {
+    const loc: unknown[] = Array.isArray(item?.loc) ? item.loc : []
+    const path = (loc[0] === 'body' ? loc.slice(1) : loc).join('.')
+    if (!(path in fields)) fields[path] = plain(String(item?.msg ?? 'Not valid'))
+  }
+  return fields
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method, credentials: 'same-origin', headers: {} }
+  if (body !== undefined) {
+    ;(init.headers as Record<string, string>)['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(body)
+  }
+  let response: Response
+  try {
+    response = await fetch(`/api${path}`, init)
+  } catch {
+    throw new ApiError(0, CANNOT_REACH)
+  }
+  let data: unknown = null
+  try {
+    data = await response.json()
+  } catch {
+    // an empty or non-JSON body: handled below by status
+  }
+  if (response.ok) return data as T
+  const payload = (data ?? {}) as { code?: string; message?: string; detail?: unknown }
+  if (response.status === 422) {
+    const fields = fieldsFrom(payload.detail)
+    throw new ApiError(422, 'Some values are not valid.', { fields })
+  }
+  throw new ApiError(response.status, payload.message || `The request failed (${response.status}).`, {
+    code: payload.code,
+  })
+}
+
+export const api = {
+  get: <T>(path: string) => request<T>('GET', path),
+  put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
+  post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
+  del: <T = unknown>(path: string, body?: unknown) => request<T>('DELETE', path, body),
+}
+
+/** The launcher opens `/?token=...`; once the cookie is set the token has no business in the address. */
+export function stripTokenFromUrl(): void {
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('token')) return
+  url.searchParams.delete('token')
+  window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+}

@@ -1,0 +1,130 @@
+// The parts of the API's answers the UI reads. The server owns the full shapes.
+
+export type Step = 'settings' | 'characters' | 'story' | 'pages' | 'illustrations' | 'layout' | 'export'
+export type ItemStatus = 'missing' | 'fresh' | 'stale' | 'accepted'
+
+export interface Typography {
+  font: 'serif' | 'sans' | 'comic'
+  body_pt: number
+  min_pt: number
+  line_height: number
+}
+
+export interface FormatSnapshot {
+  id: string
+  name: string
+  description: string
+  kind: 'picture_book' | 'comic'
+  page_sizes: Record<string, [number, number]>
+  default_page_size: string
+  typography: Typography
+  [key: string]: unknown
+}
+
+export interface StyleSnapshot {
+  id: string
+  name: string
+  description: string
+  palette: string[]
+  [key: string]: unknown
+}
+
+export interface GenerationSettings {
+  text_provider: string
+  text_model: string | null
+  image_provider: 'openai' | 'local'
+  openai_model: string
+  openai_quality: 'low' | 'medium' | 'high'
+  local_engine: string
+  design_versions: number
+  illustration_versions: number
+  pilot_count: number
+  max_requests_per_run: number
+  share_photos_with_openai: boolean
+}
+
+export interface BookSpec {
+  schema_version: 1
+  id: string
+  title: string
+  language: string
+  audience: string
+  age_range: [number, number] | null
+  content_pages: number
+  page_size: string
+  dedication: string
+  end_text: string
+  story: Record<string, unknown>
+  characters: { id: string; name: string; [key: string]: unknown }[]
+  style: StyleSnapshot
+  format: FormatSnapshot
+  generation: GenerationSettings
+}
+
+export interface Progress {
+  step: Step
+  chosen: number
+  total: number
+  stale: number
+  label: string
+}
+
+export interface BookPayload {
+  spec: BookSpec
+  state: { current: Record<string, string>; [key: string]: unknown }
+  read_only: boolean
+  progress: Progress
+  statuses: {
+    references: Record<string, ItemStatus>
+    illustrations: Record<string, ItemStatus>
+  }
+}
+
+export interface LibraryBook {
+  path: string
+  title: string
+  format_name: string
+  cover: string | null
+  progress_label: string
+  missing: boolean
+  book_id: string | null
+}
+
+export interface FormatPresetInfo {
+  id: string
+  name: string
+  description: string
+  kind: 'picture_book' | 'comic'
+  page_sizes: Record<string, [number, number]>
+  default_page_size: string
+  builtin: boolean
+  user: boolean
+}
+
+export interface StylePresetInfo {
+  id: string
+  name: string
+  description: string
+  palette: string[]
+  sample: string | null
+  builtin: boolean
+  user: boolean
+}
+
+export type PresetKind = 'format' | 'style'
+
+export interface SecretInfo {
+  source: 'env' | 'keyring' | 'session' | null
+  hint: string
+}
+
+/** A job run as pushed over the event socket (see the job queue). */
+export interface JobRun {
+  run_id: string
+  label: string
+  state: 'pending' | 'running' | 'paused' | 'cancelled' | 'complete' | 'failed' | 'unknown'
+  done: number
+  total: number
+  current: string | null
+  error: string | null
+}

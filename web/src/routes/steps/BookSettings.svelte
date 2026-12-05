@@ -1,0 +1,288 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte'
+  import FormField from '../../components/FormField.svelte'
+  import SaveState from '../../components/SaveState.svelte'
+  import { api, ApiError } from '../../lib/api'
+  import { createAutosave } from '../../lib/autosave'
+  import { DRAFT_ERROR_KEY, buildSpec, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
+  import { FONTS, IMAGE_PROVIDERS, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
+  import type { BookPayload, BookSpec } from '../../lib/types'
+  import { errorFor, type Errors } from '../../lib/validate'
+
+  let {
+    bookId,
+    book,
+    onsaved,
+  }: { bookId: string; book: BookPayload; onsaved: (payload: BookPayload) => void } = $props()
+
+  // The form owns what is being edited. `saved` is what the server last confirmed.
+  // svelte-ignore state_referenced_locally
+  let saved: BookSpec = $state(book.spec)
+  // svelte-ignore state_referenced_locally
+  let draft: BookDraft = $state(toDraft(book.spec))
+  let serverErrors: Errors = $state({})
+  let conflict = $state(false)
+  const readOnly = $derived(book.read_only)
+
+  const clientErrors = $derived(validateDraft(draft, saved))
+  const errors = $derived({ ...serverErrors, ...clientErrors })
+  const known = new Set(Object.values(DRAFT_ERROR_KEY))
+  const unplaced = $derived(
+    Object.entries(serverErrors).filter(([key]) => ![...known].some((k) => key === k || key.startsWith(`${k}.`))),
+  )
+
+  const autosave = createAutosave(async () => {
+    const problems = validateDraft(draft, saved)
+    // a field the server refused stays out until it is edited again
+    const spec = buildSpec(saved, draft, { ...problems, ...serverErrors })
+    if (JSON.stringify(spec) !== JSON.stringify(saved)) {
+      try {
+        const payload = await api.put<BookPayload>(`/books/${bookId}/spec`, spec)
+        saved = payload.spec
+        serverErrors = {}
+        conflict = false
+        onsaved(payload)
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 422) {
+          serverErrors = e.fields ?? {}
+          return false
+        }
+        if (e instanceof ApiError && e.code === 'changed_on_disk') conflict = true
+        throw e
+      }
+    }
+    return Object.keys(problems).length === 0 && Object.keys(serverErrors).length === 0
+  })
+  const saveState = autosave.state
+  const saveError = autosave.error
+
+  function edited(event: Event): void {
+    const name = (event.target as HTMLElement).getAttribute('name') as keyof BookDraft | null
+    const key = name ? DRAFT_ERROR_KEY[name] : undefined
+    if (key) {
+      const rest = { ...serverErrors }
+      for (const k of Object.keys(rest)) if (k === key || k.startsWith(`${key}.`)) delete rest[k]
+      serverErrors = rest
+    }
+    autosave.schedule()
+  }
+
+  onDestroy(() => {
+    void autosave.flush()
+    autosave.destroy()
+  })
+
+  const err = (key: string) => errorFor(errors, key) ?? null
+</script>
+
+<form class="settings" oninput={edited} onchange={edited} onsubmit={(e) => e.preventDefault()} novalidate>
+  <header>
+    <div>
+      <h1>Book settings</h1>
+      <p class="muted">
+        Based on the {saved.format.name} format and the {saved.style.name} style. Changes here only affect this book.
+      </p>
+    </div>
+    <SaveState state={readOnly ? 'saved' : $saveState} message={$saveError} />
+  </header>
+
+  {#if conflict}
+    <div class="banner warning" role="alert">
+      The book was changed outside BookCreator, so your last edit was not saved. Reload the page, then repeat it.
+    </div>
+  {/if}
+  {#if errors['']}<div class="banner error" role="alert">{errors['']}</div>{/if}
+  {#each unplaced as [key, message] (key)}
+    {#if key !== ''}<div class="banner error" role="alert">{key}: {message}</div>{/if}
+  {/each}
+
+  <fieldset disabled={readOnly}>
+    <legend><h2>About the book</h2></legend>
+    <div class="grid">
+      <FormField label="Title" id="f-title" error={err('title')}>
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="title" class="input" bind:value={draft.title} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Language" id="f-language" error={err('language')} hint="A short code, such as en or pl.">
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="language" class="input" bind:value={draft.language} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Audience" id="f-audience" hint="Who the book is for, in your own words.">
+        {#snippet children({ id, describedby })}
+          <input {id} name="audience" class="input" bind:value={draft.audience} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <div class="ages">
+        <FormField label="Youngest reader (years)" id="f-age-min" error={err('age_range')}>
+          {#snippet children({ id, invalid, describedby })}
+            <input {id} name="ageMin" class="input" inputmode="numeric" bind:value={draft.ageMin} aria-invalid={invalid} aria-describedby={describedby} />
+          {/snippet}
+        </FormField>
+        <FormField label="Oldest reader (years)" id="f-age-max">
+          {#snippet children({ id })}
+            <input {id} name="ageMax" class="input" inputmode="numeric" bind:value={draft.ageMax} />
+          {/snippet}
+        </FormField>
+      </div>
+      <FormField label="Number of story pages" id="f-pages" error={err('content_pages')} hint="Not counting the cover and front matter.">
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="contentPages" class="input" inputmode="numeric" bind:value={draft.contentPages} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Dedication" id="f-dedication">
+        {#snippet children({ id })}
+          <input {id} name="dedication" class="input" bind:value={draft.dedication} />
+        {/snippet}
+      </FormField>
+      <FormField label="Closing line" id="f-end" hint="Shown on the last page, for example “The end”.">
+        {#snippet children({ id, describedby })}
+          <input {id} name="endText" class="input" bind:value={draft.endText} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+    </div>
+  </fieldset>
+
+  <fieldset disabled={readOnly}>
+    <legend><h2>Pages and type</h2></legend>
+    <div class="grid">
+      <FormField label="Page size" id="f-size" error={err('page_size')}>
+        {#snippet children({ id, invalid, describedby })}
+          <select {id} name="pageSize" class="select" bind:value={draft.pageSize} aria-invalid={invalid} aria-describedby={describedby}>
+            {#each Object.entries(saved.format.page_sizes) as [name, [w, h]] (name)}
+              <option value={name}>{name} ({w} × {h} mm)</option>
+            {/each}
+          </select>
+        {/snippet}
+      </FormField>
+      <FormField label="Font" id="f-font">
+        {#snippet children({ id })}
+          <select {id} name="font" class="select" bind:value={draft.font}>
+            {#each FONTS as font (font.id)}<option value={font.id}>{font.label}</option>{/each}
+          </select>
+        {/snippet}
+      </FormField>
+      <FormField label="Text size (pt)" id="f-body" error={err('format.typography.body_pt')}>
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="bodyPt" class="input" inputmode="decimal" bind:value={draft.bodyPt} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Smallest text size (pt)" id="f-min" error={err('format.typography.min_pt')} hint="Text is never shrunk below this.">
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="minPt" class="input" inputmode="decimal" bind:value={draft.minPt} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Line height" id="f-line" error={err('format.typography.line_height')}>
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="lineHeight" class="input" inputmode="decimal" bind:value={draft.lineHeight} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+    </div>
+  </fieldset>
+
+  <fieldset disabled={readOnly}>
+    <legend><h2>AI for this book</h2></legend>
+    <p class="muted note">These start from your global settings. Changing them here only changes this book.</p>
+    <div class="grid">
+      <FormField label="Text provider" id="f-text-provider" error={err('generation.text_provider')}>
+        {#snippet children({ id, invalid, describedby })}
+          <select {id} name="textProvider" class="select" bind:value={draft.textProvider} aria-invalid={invalid} aria-describedby={describedby}>
+            {#each TEXT_PROVIDERS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
+            {#if !TEXT_PROVIDERS.some((p) => p.id === draft.textProvider)}
+              <option value={draft.textProvider}>{draft.textProvider}</option>
+            {/if}
+          </select>
+        {/snippet}
+      </FormField>
+      <FormField label="Text model" id="f-text-model" hint="Leave empty to use the provider’s default.">
+        {#snippet children({ id, describedby })}
+          <input {id} name="textModel" class="input" bind:value={draft.textModel} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Image provider" id="f-image-provider">
+        {#snippet children({ id })}
+          <select {id} name="imageProvider" class="select" bind:value={draft.imageProvider}>
+            {#each IMAGE_PROVIDERS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
+          </select>
+        {/snippet}
+      </FormField>
+      <FormField label="OpenAI image model" id="f-openai-model" error={err('generation.openai_model')}>
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="openaiModel" class="input" bind:value={draft.openaiModel} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Image quality" id="f-quality">
+        {#snippet children({ id })}
+          <select {id} name="openaiQuality" class="select" bind:value={draft.openaiQuality}>
+            {#each QUALITIES as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
+          </select>
+        {/snippet}
+      </FormField>
+      <FormField label="Local engine" id="f-local-engine" hint="Only used with the local GPU provider.">
+        {#snippet children({ id, describedby })}
+          <input {id} name="localEngine" class="input" bind:value={draft.localEngine} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Versions per character design" id="f-design" error={err('generation.design_versions')}>
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="designVersions" class="input" inputmode="numeric" bind:value={draft.designVersions} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Versions per illustration" id="f-ill" error={err('generation.illustration_versions')}>
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="illustrationVersions" class="input" inputmode="numeric" bind:value={draft.illustrationVersions} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Pilot illustrations" id="f-pilot" error={err('generation.pilot_count')} hint="Made first, to check the look before the rest.">
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="pilotCount" class="input" inputmode="numeric" bind:value={draft.pilotCount} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Request limit per run" id="f-limit" error={err('generation.max_requests_per_run')} hint="A run stops when it has made this many requests.">
+        {#snippet children({ id, invalid, describedby })}
+          <input {id} name="maxRequests" class="input" inputmode="numeric" bind:value={draft.maxRequests} aria-invalid={invalid} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+    </div>
+  </fieldset>
+</form>
+
+<style>
+  .settings {
+    display: grid;
+    gap: 1.5rem;
+    max-width: 56rem;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+  fieldset {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 1rem 1.25rem 1.25rem;
+    margin: 0;
+    min-inline-size: 0;
+  }
+  legend {
+    padding: 0 0.4rem;
+  }
+  .note {
+    margin-bottom: 0.9rem;
+    font-size: 0.9rem;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+    gap: 1rem 1.25rem;
+  }
+  .ages {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+  }
+</style>

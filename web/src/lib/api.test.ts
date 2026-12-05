@@ -1,0 +1,82 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { api, ApiError, stripTokenFromUrl } from './api'
+
+function respond(status: number, body: unknown) {
+  return vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
+  )
+}
+
+afterEach(() => vi.restoreAllMocks())
+
+async function failure(call: Promise<unknown>): Promise<ApiError> {
+  return (await call.then(
+    () => {
+      throw new Error('expected the call to fail')
+    },
+    (e: unknown) => e,
+  )) as ApiError
+}
+
+describe('api', () => {
+  it('sends JSON to /api and returns the parsed answer', async () => {
+    const fetchSpy = respond(200, { ok: true })
+    await expect(api.put('/settings', { a: 1 })).resolves.toEqual({ ok: true })
+    const [url, init] = fetchSpy.mock.calls[0]
+    expect(url).toBe('/api/settings')
+    expect(init).toMatchObject({ method: 'PUT', credentials: 'same-origin', body: '{"a":1}' })
+  })
+
+  it('maps a 422 to field messages', async () => {
+    respond(422, {
+      detail: [
+        { loc: ['body', 'generation', 'design_versions'], msg: 'Input should be greater than 0' },
+        { loc: ['body', 'title'], msg: 'Value error, The title is empty' },
+        { loc: ['body'], msg: 'Value error, page_size is not a size of the format' },
+      ],
+    })
+    const error = await failure(api.post('/books', {}))
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error.status).toBe(422)
+    expect(error.fields).toEqual({
+      'generation.design_versions': 'Input should be greater than 0',
+      title: 'The title is empty',
+      '': 'page_size is not a size of the format',
+    })
+  })
+
+  it('keeps the code and message of other errors', async () => {
+    respond(409, { code: 'no_keyring', message: 'No keyring' })
+    const error = await failure(api.put('/secrets/x', {}))
+    expect(error).toMatchObject({ status: 409, message: 'No keyring', code: 'no_keyring' })
+  })
+
+  it('explains a service that cannot be reached', async () => {
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+    const error = await failure(api.get('/library'))
+    expect(error).toMatchObject({ status: 0 })
+    expect(error.message).toMatch(/Cannot reach/)
+  })
+
+  it('sends a body with del when given one', async () => {
+    const fetchSpy = respond(200, { ok: true })
+    await api.del('/library', { path: '/b' })
+    expect(fetchSpy.mock.calls[0][1]).toMatchObject({ method: 'DELETE', body: '{"path":"/b"}' })
+  })
+})
+
+describe('stripTokenFromUrl', () => {
+  it('removes the token from the address bar but keeps the route', () => {
+    window.history.replaceState(null, '', '/?token=secret#/settings')
+    stripTokenFromUrl()
+    expect(window.location.search).toBe('')
+    expect(window.location.hash).toBe('#/settings')
+    expect(window.location.href).not.toContain('secret')
+  })
+
+  it('keeps other query parameters', () => {
+    window.history.replaceState(null, '', '/?a=1&token=secret')
+    stripTokenFromUrl()
+    expect(window.location.search).toBe('?a=1')
+  })
+})

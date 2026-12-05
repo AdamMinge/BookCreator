@@ -1,0 +1,157 @@
+// The book settings form: spec <-> text fields, validation and the spec to send.
+// A field that is not valid keeps its text in the form but the saved value is sent instead.
+
+import type { BookSpec } from './types'
+import { POSITIVE_NUMBER, WHOLE_NUMBER, positiveNumber, wholeNumber, type Errors } from './validate'
+
+export interface BookDraft {
+  title: string
+  language: string
+  audience: string
+  ageMin: string
+  ageMax: string
+  contentPages: string
+  dedication: string
+  endText: string
+  pageSize: string
+  font: string
+  bodyPt: string
+  minPt: string
+  lineHeight: string
+  textProvider: string
+  textModel: string
+  imageProvider: string
+  openaiModel: string
+  openaiQuality: string
+  localEngine: string
+  designVersions: string
+  illustrationVersions: string
+  pilotCount: string
+  maxRequests: string
+}
+
+export function toDraft(spec: BookSpec): BookDraft {
+  const g = spec.generation
+  const t = spec.format.typography
+  return {
+    title: spec.title,
+    language: spec.language,
+    audience: spec.audience,
+    ageMin: spec.age_range ? String(spec.age_range[0]) : '',
+    ageMax: spec.age_range ? String(spec.age_range[1]) : '',
+    contentPages: String(spec.content_pages),
+    dedication: spec.dedication,
+    endText: spec.end_text,
+    pageSize: spec.page_size,
+    font: t.font,
+    bodyPt: String(t.body_pt),
+    minPt: String(t.min_pt),
+    lineHeight: String(t.line_height),
+    textProvider: g.text_provider,
+    textModel: g.text_model ?? '',
+    imageProvider: g.image_provider,
+    openaiModel: g.openai_model,
+    openaiQuality: g.openai_quality,
+    localEngine: g.local_engine,
+    designVersions: String(g.design_versions),
+    illustrationVersions: String(g.illustration_versions),
+    pilotCount: String(g.pilot_count),
+    maxRequests: String(g.max_requests_per_run),
+  }
+}
+
+/** Errors by the same dotted keys the server uses for its own field errors. */
+export function validateDraft(d: BookDraft, spec: BookSpec): Errors {
+  const errors: Errors = {}
+  if (!d.title.trim()) errors.title = 'Give your book a title.'
+  else if (d.title.trim().length > 200) errors.title = 'Keep the title under 200 characters.'
+  if (!d.language.trim()) errors.language = 'Enter a language, such as "en" or "pl".'
+  if (wholeNumber(d.contentPages) === null) errors.content_pages = WHOLE_NUMBER
+
+  const hasMin = d.ageMin.trim() !== ''
+  const hasMax = d.ageMax.trim() !== ''
+  if (hasMin || hasMax) {
+    const min = wholeNumber(d.ageMin, 0)
+    const max = wholeNumber(d.ageMax, 0)
+    if (min === null || max === null) errors.age_range = 'Enter both ages as whole numbers, or leave both empty.'
+    else if (min > max) errors.age_range = 'The first age must not be higher than the second.'
+  }
+
+  if (!(d.pageSize in spec.format.page_sizes)) errors.page_size = 'Choose one of the sizes listed.'
+
+  const body = positiveNumber(d.bodyPt)
+  const min = positiveNumber(d.minPt)
+  if (body === null) errors['format.typography.body_pt'] = POSITIVE_NUMBER
+  if (min === null) errors['format.typography.min_pt'] = POSITIVE_NUMBER
+  else if (body !== null && min > body) {
+    errors['format.typography.min_pt'] = 'The smallest size cannot be bigger than the normal size.'
+  }
+  if (positiveNumber(d.lineHeight) === null) errors['format.typography.line_height'] = POSITIVE_NUMBER
+
+  if (!d.textProvider.trim()) errors['generation.text_provider'] = 'Choose a text provider.'
+  if (!d.openaiModel.trim()) errors['generation.openai_model'] = 'Enter the OpenAI image model name.'
+  const counts: [string, string][] = [
+    ['generation.design_versions', d.designVersions],
+    ['generation.illustration_versions', d.illustrationVersions],
+    ['generation.pilot_count', d.pilotCount],
+    ['generation.max_requests_per_run', d.maxRequests],
+  ]
+  for (const [key, text] of counts) if (wholeNumber(text) === null) errors[key] = WHOLE_NUMBER
+  return errors
+}
+
+/** `base` with the draft's valid fields applied. Fields with an error keep their saved value. */
+export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpec {
+  const spec: BookSpec = JSON.parse(JSON.stringify(base)) // base may be reactive state
+  const ok = (key: string) => !(key in errors)
+  const num = (text: string) => Number(text.trim().replace(',', '.'))
+
+  if (ok('title')) spec.title = d.title.trim()
+  if (ok('language')) spec.language = d.language.trim()
+  spec.audience = d.audience
+  if (ok('age_range')) {
+    spec.age_range = d.ageMin.trim() === '' && d.ageMax.trim() === '' ? null : [num(d.ageMin), num(d.ageMax)]
+  }
+  if (ok('content_pages')) spec.content_pages = num(d.contentPages)
+  spec.dedication = d.dedication
+  spec.end_text = d.endText
+  if (ok('page_size')) spec.page_size = d.pageSize
+
+  const t = spec.format.typography
+  t.font = d.font as typeof t.font
+  if (ok('format.typography.body_pt')) t.body_pt = num(d.bodyPt)
+  if (ok('format.typography.min_pt')) t.min_pt = num(d.minPt)
+  if (ok('format.typography.line_height')) t.line_height = num(d.lineHeight)
+
+  const g = spec.generation
+  if (ok('generation.text_provider')) g.text_provider = d.textProvider.trim()
+  g.text_model = d.textModel.trim() || null
+  g.image_provider = d.imageProvider as typeof g.image_provider
+  if (ok('generation.openai_model')) g.openai_model = d.openaiModel.trim()
+  g.openai_quality = d.openaiQuality as typeof g.openai_quality
+  g.local_engine = d.localEngine
+  if (ok('generation.design_versions')) g.design_versions = num(d.designVersions)
+  if (ok('generation.illustration_versions')) g.illustration_versions = num(d.illustrationVersions)
+  if (ok('generation.pilot_count')) g.pilot_count = num(d.pilotCount)
+  if (ok('generation.max_requests_per_run')) g.max_requests_per_run = num(d.maxRequests)
+  return spec
+}
+
+/** Which draft field a form control edits, for clearing that field's server error. */
+export const DRAFT_ERROR_KEY: Partial<Record<keyof BookDraft, string>> = {
+  title: 'title',
+  language: 'language',
+  ageMin: 'age_range',
+  ageMax: 'age_range',
+  contentPages: 'content_pages',
+  pageSize: 'page_size',
+  bodyPt: 'format.typography.body_pt',
+  minPt: 'format.typography.min_pt',
+  lineHeight: 'format.typography.line_height',
+  textProvider: 'generation.text_provider',
+  openaiModel: 'generation.openai_model',
+  designVersions: 'generation.design_versions',
+  illustrationVersions: 'generation.illustration_versions',
+  pilotCount: 'generation.pilot_count',
+  maxRequests: 'generation.max_requests_per_run',
+}

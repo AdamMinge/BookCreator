@@ -1,0 +1,88 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { prefs, presets } from '../test-fixtures'
+
+vi.mock('../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/api')>()),
+  api: { get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn() },
+}))
+
+import { api, ApiError } from '../lib/api'
+import Settings from './Settings.svelte'
+
+let secrets: unknown
+
+function serve() {
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    if (path === '/settings') return prefs
+    if (path === '/secrets') return secrets
+    if (path === '/presets') return presets
+    throw new Error(`unexpected GET ${path}`)
+  })
+}
+
+beforeEach(() => {
+  secrets = {
+    keyring_available: true,
+    secrets: {
+      openai_api_key: { source: 'env', hint: 'ab12' },
+      anthropic_api_key: { source: null, hint: '' },
+    },
+  }
+  serve()
+})
+
+describe('Settings keys', () => {
+  it('shows a key from the environment as such and does not let it be edited', async () => {
+    render(Settings)
+    expect(await screen.findByText('from environment')).toBeInTheDocument()
+    expect(screen.getByLabelText('OpenAI API key')).toBeDisabled()
+    expect(screen.getByLabelText('Anthropic API key')).toBeEnabled()
+  })
+
+  it('offers a session-only key when there is no keyring', async () => {
+    vi.mocked(api.put).mockImplementation(async (path: string, body: unknown) => {
+      if ((body as { persist: boolean }).persist) {
+        throw new ApiError(409, 'No keyring is available', { code: 'no_keyring' })
+      }
+      return { source: 'session', hint: 'wxyz' }
+    })
+    render(Settings)
+    await userEvent.type(await screen.findByLabelText('Anthropic API key'), 'sk-test-wxyz')
+    const group = within(screen.getByRole('group', { name: 'Anthropic API key settings' }))
+    await userEvent.click(group.getByRole('button', { name: 'Save key' }))
+    expect(api.put).toHaveBeenCalledWith('/secrets/anthropic_api_key', { value: 'sk-test-wxyz', persist: true })
+
+    const session = await screen.findByRole('button', { name: 'Use for this session only' })
+    expect(screen.getByText(/No keyring is available/)).toBeInTheDocument()
+    await userEvent.click(session)
+    expect(api.put).toHaveBeenLastCalledWith('/secrets/anthropic_api_key', { value: 'sk-test-wxyz', persist: false })
+    expect(await screen.findByText('this session only')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Use for this session only' })).toBeNull()
+  })
+
+  it('shows a short key without a hint', async () => {
+    secrets = {
+      keyring_available: true,
+      secrets: { openai_api_key: { source: 'keyring', hint: '' }, anthropic_api_key: { source: null, hint: '' } },
+    }
+    render(Settings)
+    expect(await screen.findByText('saved in the system keyring')).toBeInTheDocument()
+    expect(screen.queryByText(/ending in/)).toBeNull()
+  })
+})
+
+describe('Settings preferences', () => {
+  it('shows a server error next to its field and keeps the value', async () => {
+    vi.mocked(api.put).mockRejectedValue(
+      new ApiError(422, 'Some values are not valid.', { fields: { books_dir: 'The folder cannot be created' } }),
+    )
+    render(Settings)
+    const box = await screen.findByLabelText('New books are created in')
+    await userEvent.clear(box)
+    await userEvent.type(box, '/nope')
+    await waitFor(() => expect(screen.getByText('The folder cannot be created')).toBeInTheDocument(), { timeout: 3000 })
+    expect(box).toHaveValue('/nope')
+  })
+})
