@@ -14,6 +14,7 @@ from bookcreator.presets.loader import list_styles, save_user_style
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, load_prefs, new_book_spec, save_prefs
 from bookcreator.settings.secrets import SECRET_ENV, SecretInfo, Secrets, SecretStoreUnavailable
+from bookcreator.text.base import TextError
 
 SECRET = "sk-secret-1234"
 
@@ -415,9 +416,40 @@ def test_default_context_reads_but_does_not_write(tmp_path):
     assert ctx.presets_dir == config / "presets"
     assert ctx.open_books == {}
     assert not config.exists()
-    spec = new_book_spec(ctx.prefs, "T", "square-picture-book", "anime-film", ctx.presets_dir)
-    with pytest.raises(BackendNotConfigured):
-        ctx.text_factory(spec, ctx.secrets)
+    spec = new_book_spec(
+        ctx.prefs, "T", "square-picture-book", "anime-film", ctx.presets_dir,
+        generation={"text_provider": "anthropic"},
+    )
+
+    class NoKeys:
+        def get(self, name):
+            return None
+
+    with pytest.raises(TextError, match="Anthropic"):
+        ctx.text_factory(spec, NoKeys())  # the real factory: no key, so it says so
     with pytest.raises(BackendNotConfigured):
         ctx.image_factory(spec, ctx.secrets)
     assert default_context(config).open_books is not ctx.open_books
+
+
+def test_new_book_defaults_to_first_available_text_provider(tmp_path, monkeypatch):
+    class Keys:
+        def __init__(self, **keys):
+            self.keys = keys
+
+        def get(self, name):
+            return self.keys.get(name)
+
+    monkeypatch.setattr("shutil.which", lambda name: "/bin/codex")
+    args = (Preferences(), "T", "square-picture-book", "anime-film", tmp_path)
+
+    def provider(secrets, prefs=None):
+        a = (prefs or Preferences(), *args[1:])
+        return new_book_spec(*a, secrets=secrets).generation.text_provider
+
+    assert provider(Keys(openai_api_key="k", anthropic_api_key="k")) == "anthropic"
+    assert provider(Keys(openai_api_key="k")) == "openai"
+    assert provider(Keys()) == "codex"
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    assert provider(Keys()) == "anthropic"  # nothing available: the documented fallback
+    assert provider(Keys(openai_api_key="k"), Preferences(text_provider="ollama")) == "ollama"

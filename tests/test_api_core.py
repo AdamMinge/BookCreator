@@ -529,12 +529,40 @@ def test_secret_from_environment_is_reported(client, monkeypatch):
     }
 
 
-def test_test_backends_report_not_configured(client):
-    for route in ("test-text", "test-images"):
-        response = client.post(f"/api/settings/{route}")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["ok"] is False and "not configured yet" in body["message"]
+def test_test_images_reports_not_configured(client):
+    response = client.post("/api/settings/test-images")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False and "not configured yet" in body["message"]
+
+
+def test_test_text_without_a_key_says_so_and_never_sends_a_prompt(client, ctx):
+    ctx.prefs = ctx.prefs.model_copy(update={"text_provider": "anthropic"})
+    body = client.post("/api/settings/test-text").json()
+    assert body["ok"] is False and "Anthropic API key" in body["message"]
+
+
+def test_test_text_sends_one_tiny_prompt_and_scrubs_the_key(client, ctx):
+    prompts = []
+
+    class Backend:
+        def complete(self, system, user):
+            prompts.append((system, user))
+            return "ok"
+
+    ctx.text_factory = lambda spec, secrets: Backend()
+    assert client.post("/api/settings/test-text").json() == {"ok": True, "message": "Connected."}
+    assert len(prompts) == 1 and len(prompts[0][1]) < 100
+
+    client.put("/api/secrets/anthropic_api_key", json={"value": "sk-ant-secret-value-1234"})
+
+    class Failing:
+        def complete(self, system, user):
+            raise RuntimeError("401 for key sk-ant-secret-value-1234")
+
+    ctx.text_factory = lambda spec, secrets: Failing()
+    body = client.post("/api/settings/test-text").json()
+    assert body["ok"] is False and "sk-ant-secret-value-1234" not in body["message"]
 
 
 def test_test_backends_use_the_factories_check_and_scrub_keys(client, ctx):

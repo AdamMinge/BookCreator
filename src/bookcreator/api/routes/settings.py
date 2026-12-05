@@ -116,11 +116,24 @@ def _scrub(ctx: AppContext, message: str) -> str:
     return message
 
 
-def _check(ctx: AppContext, factory: Callable[[Any, Any], Any], what: str) -> dict[str, Any]:
-    """Build the backend from the saved settings and ask it to `check()` itself.
+def _check_call(backend: Any) -> Any:
+    check = getattr(backend, "check", None)
+    if not callable(check):
+        raise NotImplementedError("This provider cannot be tested yet.")
+    return check()
 
-    A backend's `check()` must only prove authentication and model access with a call that
-    costs nothing (e.g. listing models), never generate anything, and raise if it fails.
+
+def _check(
+    ctx: AppContext,
+    factory: Callable[[Any, Any], Any],
+    what: str,
+    probe: Callable[[Any], Any] = _check_call,
+) -> dict[str, Any]:
+    """Build the backend from the saved settings and `probe` it.
+
+    The default probe calls the backend's `check()`, which must only prove authentication and
+    model access with a call that costs nothing (e.g. listing models), never generate anything,
+    and raise if it fails.
     """
     try:
         spec = new_book_spec(
@@ -129,12 +142,9 @@ def _check(ctx: AppContext, factory: Callable[[Any, Any], Any], what: str) -> di
             ctx.prefs.default_format,
             ctx.prefs.default_style,
             ctx.presets_dir,
+            secrets=ctx.secrets,
         )
-        backend = factory(spec, ctx.secrets)
-        check = getattr(backend, "check", None)
-        if not callable(check):
-            return {"ok": False, "message": "This provider cannot be tested yet."}
-        result = check()
+        result = probe(factory(spec, ctx.secrets))
     except BackendNotConfigured:
         return {"ok": False, "message": f"The {what} provider is not configured yet."}
     except Exception as exc:  # a provider can fail in any way; the UI shows the text
@@ -143,9 +153,18 @@ def _check(ctx: AppContext, factory: Callable[[Any, Any], Any], what: str) -> di
     return {"ok": True, "message": _scrub(ctx, str(result)) if result else "Connected."}
 
 
+def _text_probe(backend: Any) -> Any:
+    """One tiny prompt (this route only runs when the user clicks "Test")."""
+    check = getattr(backend, "check", None)
+    if callable(check):
+        return check()
+    backend.complete("You are a connection test.", "Reply with the single word: ok")
+    return None
+
+
 @router.post("/settings/test-text")
 def test_text(ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    return _check(ctx, ctx.text_factory, "text")
+    return _check(ctx, ctx.text_factory, "text", _text_probe)
 
 
 @router.post("/settings/test-images")

@@ -1,7 +1,7 @@
 """The application context: everything the API needs, built once at startup.
 
 Backends are created per book by factories, so a book's own settings pick the provider and model.
-Until the text and image backends exist the default factories raise `BackendNotConfigured`.
+Until the image providers exist the default image factory raises `BackendNotConfigured`.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from bookcreator.core.models import BookSpec
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, default_config_dir, load_prefs
 from bookcreator.settings.secrets import Secrets
+from bookcreator.text.factory import make_text_backend
 
 if TYPE_CHECKING:
     from bookcreator.services import OpenBook
@@ -28,8 +29,8 @@ class BackendNotConfigured(RuntimeError):
     """A text or image backend was asked for before one was set up."""
 
 
-def _no_text_backend(spec: BookSpec, secrets: Secrets) -> Any:
-    raise BackendNotConfigured("No text backend is configured yet.")
+def _text_backend(spec: BookSpec, secrets: Secrets) -> Any:
+    return make_text_backend(spec.generation, secrets)
 
 
 def _no_image_provider(spec: BookSpec, secrets: Secrets) -> Any:
@@ -47,7 +48,7 @@ class AppContext:
     secrets: Secrets
     library: Library
     presets_dir: Path
-    text_factory: BackendFactory = _no_text_backend
+    text_factory: BackendFactory = _text_backend
     image_factory: BackendFactory = _no_image_provider
     # Open books by spec id. Hold `books_lock` while checking and changing the dict.
     open_books: dict[str, OpenBook] = field(default_factory=dict)

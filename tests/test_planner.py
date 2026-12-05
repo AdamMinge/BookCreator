@@ -1,0 +1,337 @@
+import json
+
+import pytest
+
+from bookcreator.core.models import (
+    Beat,
+    CastMember,
+    Character,
+    Line,
+    Outline,
+    OutlineBeat,
+    StoryDraft,
+)
+from bookcreator.core.validate import validate_plan
+from bookcreator.settings.prefs import Preferences, new_book_spec
+from bookcreator.story.planner import (
+    PlanningError,
+    ask_json,
+    generate_outline,
+    plan_pages,
+    suggest_missing_characters,
+    write_story,
+    write_story_with_suggestions,
+)
+from bookcreator.testing.fakes import ScriptedLLM, ScriptExhausted
+
+OUTLINE = '{"title_suggestion":"T","beats":[{"id":"b1","summary":"s"}],"continuity":[]}'
+
+
+def make_spec(tmp_path, format_id="square-picture-book", pages=12, **overrides):
+    return new_book_spec(
+        Preferences(text_provider="anthropic"),
+        "Moon Trip",
+        format_id,
+        "anime-film",
+        tmp_path,
+        content_pages=pages,
+        characters=[
+            Character(id="max", name="Max", description="a boy", outfits={"everyday": "", "pj": "pyjamas"}),
+            Character(id="zo", name="Zo", kind="animal", description="a cat"),
+        ],
+        **overrides,
+    )
+
+
+def make_draft(n, lines=False):
+    ids = [f"b{i + 1}" for i in range(n)]
+    return StoryDraft(
+        outline=Outline(
+            title_suggestion="Suggested", beats=[OutlineBeat(id=i, summary="s") for i in ids], continuity=[]
+        ),
+        beats=[
+            Beat(
+                id=i,
+                narration=f"Narration {i}",
+                lines=[Line(speaker="max", text=f"Hi {i}"), Line(speaker="zo", text=f"Yo {i}")] if lines else [],
+                action="a",
+                location="moon",
+                cast=[{"character_id": "max", "outfit": "everyday"}],
+            )
+            for i in ids
+        ],
+    )
+
+
+def illustration(cast=("max",)):
+    return {"description": "a scene", "cast": [{"character_id": c, "outfit": "everyday"} for c in cast]}
+
+
+def pages_reply(panels_per_page, extra_cast=("max",), cover=True, back=False):
+    """One page per entry of panels_per_page; each panel covers one more beat."""
+    pages, beat = [], 0
+    for n in panels_per_page:
+        panels = []
+        for _ in range(n):
+            beat += 1
+            panels.append({"beats": [f"b{beat}"], "illustration": illustration(extra_cast)})
+        template = "image_above_text" if n == 1 and panels_per_page != "comic" else f"comic_{n}"
+        pages.append({"template": template, "panels": panels})
+    reply = {"pages": pages}
+    if cover:
+        reply["cover"] = illustration()
+    if back:
+        reply["back_cover"] = illustration()
+    return reply
+
+
+def story_reply(n, speaker="max", extra=None):
+    beats = [
+        {
+            "id": f"b{i + 1}",
+            "narration": f"N{i + 1}",
+            "lines": [{"speaker": speaker, "text": "hello"}],
+            "action": "a boy walks",
+            "location": "moon",
+            "cast": [{"character_id": "max"}],
+        }
+        for i in range(n)
+    ]
+    reply = {"beats": beats}
+    if extra:
+        reply.update(extra)
+    return json.dumps(reply)
+
+
+# ------------------------------------------------------------------- ask_json
+
+
+def test_ask_json_extracts_fenced_and_embedded_json():
+    llm = ScriptedLLM(['Sure!\n```json\n{"a": 1}\n```\nDone.'])
+    assert ask_json(llm, "s", "p", lambda o: o["a"]) == 1
+    llm = ScriptedLLM(['Here you go: {"a": {"b": 2}} hope it helps'])
+    assert ask_json(llm, "s", "p", lambda o: o["a"]["b"]) == 2
+
+
+def test_ask_json_gives_up_after_attempts():
+    llm = ScriptedLLM(["x", "y", "z", "never used"])
+    with pytest.raises(PlanningError, match="no JSON"):
+        ask_json(llm, "s", "p", lambda o: o)
+    assert len(llm.calls) == 3
+
+
+def test_scripted_llm_runs_out_clearly():
+    llm = ScriptedLLM(["a"])
+    llm.complete("s", "u")
+    with pytest.raises(ScriptExhausted):
+        llm.complete("s", "u")
+
+
+# -------------------------------------------------------------------- outline
+
+
+def test_outline_retry_after_malformed_json(tmp_path):
+    spec = make_spec(tmp_path)
+    llm = ScriptedLLM(["nope", OUTLINE])
+    outline = generate_outline(spec, llm)
+    assert outline.title_suggestion == "T" and [b.id for b in outline.beats] == ["b1"]
+    assert len(llm.calls) == 2
+    assert "rejected" in llm.calls[1][1]
+
+
+def test_outline_prompt_carries_the_book(tmp_path):
+    spec = make_spec(tmp_path, language="pl")
+    spec.story.premise = "A boy flies to the moon"
+    spec.story.must_include = ["a red balloon"]
+    spec.story.avoid = ["spiders"]
+    spec.audience = "toddlers"
+    llm = ScriptedLLM([OUTLINE])
+    generate_outline(spec, llm)
+    system, user = llm.calls[0]
+    text = system + user
+    for needle in ("A boy flies to the moon", "a red balloon", "spiders", "toddlers", "pl",
+                   "max", "pyjamas", "12", "picture_book"):
+        assert needle in text
+    assert "English" in text
+
+
+def test_outline_rejects_duplicate_beat_ids(tmp_path):
+    spec = make_spec(tmp_path)
+    bad = '{"title_suggestion":"T","beats":[{"id":"b1","summary":"s"},{"id":"b1","summary":"t"}],"continuity":[]}'
+    with pytest.raises(PlanningError, match="duplicate"):
+        generate_outline(spec, ScriptedLLM([bad, bad, bad]))
+
+
+# ---------------------------------------------------------------------- story
+
+
+def test_write_story_follows_outline_and_defaults_outfits(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(2).outline
+    draft = write_story(spec, outline, ScriptedLLM([story_reply(2)]))
+    assert [b.id for b in draft.beats] == ["b1", "b2"]
+    assert draft.outline == outline
+    assert draft.beats[0].cast[0].outfit == "everyday"
+    assert draft.beats[0].lines[0].speaker == "max"
+
+
+def test_write_story_rejects_unknown_speaker_and_wrong_beats(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(2).outline
+    llm = ScriptedLLM([story_reply(2, speaker="ghost"), story_reply(1), story_reply(2)])
+    draft = write_story(spec, outline, llm)
+    assert len(draft.beats) == 2 and len(llm.calls) == 3
+    assert "ghost" in llm.calls[1][1] and "rejected" in llm.calls[1][1]
+
+
+def test_new_character_suggestion_returned_not_added(tmp_path):
+    spec = make_spec(tmp_path)
+    extra = {"new_characters": [
+        {"id": "fox", "name": "Fox", "kind": "animal", "description": "a sly fox"},
+        {"id": "max", "name": "Max again"},
+    ]}
+    result = write_story_with_suggestions(spec, make_draft(1).outline, ScriptedLLM([story_reply(1, extra=extra)]))
+    assert [c.id for c in result.suggested_characters] == ["fox"]
+    assert result.suggested_characters[0].description == "a sly fox"
+    assert [c.id for c in spec.characters] == ["max", "zo"]
+    assert [c.character_id for c in result.draft.beats[0].cast] == ["max"]
+
+
+def test_suggest_missing_characters(tmp_path):
+    spec = make_spec(tmp_path)
+    draft = make_draft(2, lines=True)
+    assert suggest_missing_characters(spec, draft) == []
+    draft.beats[0].lines.append(Line(speaker="fox", text="x"))
+    draft.beats[1].cast.append(CastMember(character_id="owl", outfit="everyday"))
+    draft.beats[1].lines.append(Line(speaker="fox", text="y"))
+    assert suggest_missing_characters(spec, draft) == ["fox", "owl"]
+
+
+# ---------------------------------------------------------------------- pages
+
+
+def test_plan_exact_page_count_picture_book(tmp_path):
+    spec = make_spec(tmp_path, pages=12)
+    draft = make_draft(12)
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1] * 12))]))
+    assert len(plan.pages) == 12
+    assert validate_plan(spec, draft, plan) == []
+    assert all(p.template == "image_above_text" for p in plan.pages)
+    assert plan.pages[0].panels[0].narration == "Narration b1"
+
+
+def test_plan_wrong_page_count_is_retried(tmp_path):
+    spec = make_spec(tmp_path, pages=12)
+    draft = make_draft(12)
+    llm = ScriptedLLM([json.dumps(pages_reply([1] * 11)), json.dumps(pages_reply([1] * 12))])
+    plan = plan_pages(spec, draft, llm)
+    assert len(plan.pages) == 12
+    assert "11 content pages" in llm.calls[1][1]
+
+
+def test_plan_comic_panels_and_bubbles(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=2)
+    draft = make_draft(5, lines=True)
+    reply = pages_reply([2, 3], extra_cast=("max", "zo"))
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    assert [p.template for p in plan.pages] == ["comic_2", "comic_3"]
+    assert validate_plan(spec, draft, plan) == []
+    for page in plan.pages:
+        for panel in page.panels:
+            assert len(panel.bubbles) == len(panel.lines) == 2
+            for i, bubble in enumerate(panel.bubbles):
+                assert bubble.line_index == i
+                assert bubble.x == (0.04 if i % 2 == 0 else 0.52)
+                assert (bubble.w, bubble.h) == (0.44, 0.2)
+                assert bubble.x + bubble.w <= 1 and bubble.y + bubble.h <= 1
+                # the tail points toward the panel centre
+                assert abs(bubble.tail_x - 0.5) < abs(bubble.x + bubble.w / 2 - 0.5) + 1e-9
+
+
+def test_many_lines_keep_bubbles_inside_the_panel(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    draft = make_draft(1)
+    draft.beats[0].lines = [Line(speaker="max", text=str(i)) for i in range(12)]
+    reply = pages_reply([1])
+    reply["pages"][0]["template"] = "comic_1"
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    bubbles = plan.pages[0].panels[0].bubbles
+    assert len(bubbles) == 12
+    assert all(b.y + b.h <= 1 + 1e-9 for b in bubbles)
+
+
+def test_picture_book_panels_have_no_bubbles(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    draft = make_draft(1, lines=True)
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    assert plan.pages[0].panels[0].bubbles == []
+    assert len(plan.pages[0].panels[0].lines) == 2
+
+
+def test_plan_adds_cover_not_counted(tmp_path):
+    spec = make_spec(tmp_path, pages=2)
+    draft = make_draft(2)
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1, 1]))]))
+    covers = [i for i in plan.illustrations if i.kind == "cover"]
+    assert len(covers) == 1 and covers[0].id == "cover"
+    assert len(plan.pages) == 2
+    used = {panel.illustration_id for page in plan.pages for panel in page.panels}
+    assert "cover" not in used
+    assert not [i for i in plan.illustrations if i.kind == "back_cover"]
+    assert validate_plan(spec, draft, plan) == []
+
+
+def test_back_cover_when_the_format_has_one(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    spec.format.front_matter.back_cover = True
+    draft = make_draft(1)
+    llm = ScriptedLLM([json.dumps(pages_reply([1])), json.dumps(pages_reply([1], back=True))])
+    plan = plan_pages(spec, draft, llm)
+    assert [i.kind for i in plan.illustrations if i.kind != "scene"] == ["cover", "back_cover"]
+    assert "back_cover" in llm.calls[1][1] or "back cover" in llm.calls[0][0] + llm.calls[0][1]
+
+
+def test_unknown_character_rejected_then_reported(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    draft = make_draft(1)
+    bad = json.dumps(pages_reply([1], extra_cast=("ghost",)))
+    llm = ScriptedLLM([bad, bad, bad])
+    with pytest.raises(PlanningError, match="ghost"):
+        plan_pages(spec, draft, llm)
+    assert len(llm.calls) == 3
+    assert "ghost" in llm.calls[1][1]
+
+
+def test_draft_with_undeclared_character_fails_without_asking_the_llm(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    draft = make_draft(1, lines=True)
+    draft.beats[0].lines.append(Line(speaker="fox", text="x"))
+    llm = ScriptedLLM([])
+    with pytest.raises(PlanningError, match="fox"):
+        plan_pages(spec, draft, llm)
+    assert llm.calls == []
+
+
+def test_title_not_overwritten(tmp_path):
+    spec = make_spec(tmp_path)
+    before = spec.model_dump()
+    outline = generate_outline(spec, ScriptedLLM([OUTLINE]))
+    assert outline.title_suggestion == "T"
+    assert spec.title == "Moon Trip"
+    draft = write_story(spec, make_draft(1).outline, ScriptedLLM([story_reply(1)]))
+    plan_pages(make_spec(tmp_path, pages=1), draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    assert spec.model_dump() == before
+
+
+def test_prompts_state_the_language_and_artwork_rules(tmp_path):
+    spec = make_spec(tmp_path, pages=1, language="de")
+    draft = make_draft(1)
+    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    plan_pages(spec, draft, llm)
+    text = llm.calls[0][0] + llm.calls[0][1]
+    assert "image_above_text" in text and "English" in text
+    assert "no text" in text.lower() or "no letters" in text.lower()
+    llm = ScriptedLLM([story_reply(1)])
+    write_story(spec, draft.outline, llm)
+    text = llm.calls[0][0] + llm.calls[0][1]
+    assert "de" in text and "max" in text and "declared" in text

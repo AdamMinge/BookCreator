@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 from bookcreator.core.models import BookSpec, GenerationSettings, StoryInputs
 from bookcreator.core.store import BookError, atomic_write
 from bookcreator.presets.loader import list_formats, list_styles
+from bookcreator.settings.secrets import Secrets
 
 log = logging.getLogger(__name__)
 
@@ -94,18 +95,28 @@ def slugify(title: str) -> str:
     return slug or "book"
 
 
+def _first_text_provider(secrets: Secrets | None) -> str:
+    from bookcreator.text.factory import available_text_providers
+
+    found = available_text_providers(secrets if secrets is not None else Secrets())
+    return found[0] if found else DEFAULT_TEXT_PROVIDER
+
+
 def new_book_spec(
     prefs: Preferences,
     title: str,
     format_id: str,
     style_id: str,
     user_dir: Path,
+    *,
+    secrets: Secrets | None = None,
     **overrides: Any,
 ) -> BookSpec:
     """A new book's settings: presets and generation settings are copied in, not referenced.
 
     `overrides` are `BookSpec` fields (`id`, `language`, `page_size`, `characters`, ...); a
-    `generation` dict is merged over the generation settings taken from `prefs`.
+    `generation` dict is merged over the generation settings taken from `prefs`. Without a text
+    provider in `prefs`, the first one usable with `secrets` is taken (else `DEFAULT_TEXT_PROVIDER`).
     """
     fmt = next((f for f in list_formats(user_dir) if f.id == format_id), None)
     if fmt is None:
@@ -115,7 +126,7 @@ def new_book_spec(
         raise BookError(f"No style preset {style_id!r}")
 
     generation: dict[str, Any] = {
-        "text_provider": prefs.text_provider or DEFAULT_TEXT_PROVIDER,
+        "text_provider": prefs.text_provider or _first_text_provider(secrets),
         "text_model": prefs.text_model,
         "image_provider": prefs.image_provider,
         "openai_model": prefs.openai_model,
