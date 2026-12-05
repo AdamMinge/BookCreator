@@ -3,9 +3,9 @@
   import ActivityPanel from '../components/ActivityPanel.svelte'
   import Sidebar from '../components/Sidebar.svelte'
   import { api, ApiError } from '../lib/api'
-  import { subscribe } from '../lib/events'
+  import { watchJobs } from '../lib/jobs'
   import { STEPS, navigate } from '../lib/stores'
-  import type { BookPayload, JobRun, Step } from '../lib/types'
+  import type { BookPayload, JobAction, JobRun, Step } from '../lib/types'
   import BookSettings from './steps/BookSettings.svelte'
   import ComingSoon from './steps/ComingSoon.svelte'
 
@@ -56,22 +56,29 @@
     if (step === null && book) navigate({ name: 'book', id, step: book.progress.step }, true)
   })
 
+  // The runs come from the job list (also after a reconnect) and then from job events.
   onMount(() =>
-    subscribe(id, (event) => {
-      if (event.type !== 'job') return
-      const run = event as unknown as JobRun
-      const i = runs.findIndex((r) => r.run_id === run.run_id)
-      if (i >= 0) runs[i] = run
-      else runs.push(run)
-      if (['complete', 'failed', 'cancelled', 'unknown'].includes(run.state)) void load()
-      if (run.state === 'failed') activityOpen = true
-    }),
+    watchJobs(
+      id,
+      (next) => {
+        runs = next
+      },
+      (run) => {
+        if (['complete', 'failed', 'cancelled', 'unknown'].includes(run.state)) void load()
+        if (run.state === 'failed') activityOpen = true
+      },
+    ),
   )
 
-  async function jobAction(action: 'pause' | 'resume' | 'cancel'): Promise<void> {
+  async function jobAction(action: JobAction, runId: string): Promise<void> {
+    const book = encodeURIComponent(id)
+    const path =
+      action === 'retry-unknown'
+        ? `/books/${book}/jobs/${encodeURIComponent(runId)}/retry-unknown`
+        : `/books/${book}/jobs/${action}`
     try {
       jobError = null
-      await api.post(`/books/${encodeURIComponent(id)}/jobs/${action}`)
+      await api.post(path)
     } catch (e) {
       jobError = e instanceof Error ? e.message : 'Could not do that.'
     }

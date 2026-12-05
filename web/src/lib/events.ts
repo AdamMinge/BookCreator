@@ -15,8 +15,10 @@ interface Listener {
 const RECONNECT_MS = [500, 1000, 2000, 5000]
 
 const listeners = new Set<Listener>()
+const reconnectListeners = new Set<() => void>()
 let socket: WebSocket | null = null
 let retry = 0
+let dropped = false // the connection was lost while somebody listened: events may be missing
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 
 function wants(listener: Listener, event: AppEvent): boolean {
@@ -30,6 +32,9 @@ function connect(): void {
   socket = ws
   ws.onopen = () => {
     retry = 0
+    if (!dropped) return
+    dropped = false
+    for (const callback of [...reconnectListeners]) callback()
   }
   ws.onmessage = (message) => {
     let event: AppEvent
@@ -43,6 +48,7 @@ function connect(): void {
   ws.onclose = () => {
     if (socket === ws) socket = null
     if (listeners.size === 0) return
+    dropped = true
     const wait = RECONNECT_MS[Math.min(retry, RECONNECT_MS.length - 1)]
     retry += 1
     reconnectTimer = setTimeout(() => {
@@ -65,5 +71,13 @@ export function subscribe(bookId: string | null, handler: EventHandler): () => v
       socket = null
       ws?.close()
     }
+  }
+}
+
+/** Run `callback` each time the socket comes back after a drop (to refetch what was missed). */
+export function onReconnect(callback: () => void): () => void {
+  reconnectListeners.add(callback)
+  return () => {
+    reconnectListeners.delete(callback)
   }
 }

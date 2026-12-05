@@ -104,7 +104,7 @@ def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[s
             store = BookStore.create(folder, spec)
         except OSError as exc:
             raise ApiError(500, "cannot_create", f"Cannot create {folder}: {exc.strerror}") from exc
-        ctx.open_books[book_id] = OpenBook(store, ctx)
+        ctx.open_books[book_id] = OpenBook.open(store, ctx)
     try:
         ctx.library.add(folder)
     except (BookError, OSError) as exc:
@@ -136,6 +136,12 @@ def save_spec(
 def reload_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     """Re-read the book from disk (after something else changed it) and return it."""
     book = get_book(ctx, book_id)
+    if book.has_active_jobs():
+        raise ApiError(
+            409,
+            "jobs_running",
+            "Pictures are being made from this book right now. Pause or cancel them, then reload.",
+        )
     book.store.reload()
     return _payload(book)
 

@@ -6,12 +6,20 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.store import BookStore
+from bookcreator.jobs.queue import FINISH_TIMEOUT, JobQueue
 
 if TYPE_CHECKING:
     from bookcreator.context import AppContext
 
-# Replaced by the real `JobQueue` type when the job queue is written.
-JobQueue = Any
+
+class _ContextEvents:
+    """Publishes through `ctx.publish`, looked up at publish time (the server sets it later)."""
+
+    def __init__(self, ctx: AppContext):
+        self._ctx = ctx
+
+    def publish(self, book_id: str | None, event: dict[str, Any]) -> None:
+        self._ctx.publish(book_id, event)
 
 
 @dataclass
@@ -20,16 +28,34 @@ class OpenBook:
     ctx: AppContext
     queue: JobQueue | None = None
 
+    @classmethod
+    def open(cls, store: BookStore, ctx: AppContext) -> OpenBook:
+        """Wrap an opened store and, for a writable book, attach its job queue (reconciled)."""
+        book = cls(store, ctx)
+        if not store.read_only:
+            book.queue = JobQueue(
+                store,
+                # Read at run time, so a changed book setting, key or preference applies next run.
+                lambda: ctx.image_factory(store.spec, ctx.secrets),
+                _ContextEvents(ctx),
+                limit=lambda: store.spec.generation.max_requests_per_run,
+                concurrency=lambda: ctx.prefs.openai_concurrency,
+            )
+            book.queue.reconcile_now()
+        return book
+
     def has_active_jobs(self) -> bool:
-        """True while a job of this book is running or waiting. The queue will answer this."""
-        return False  # no job queue exists yet; this asks `self.queue` once it does
+        """True while a job of this book is running or waiting (paused work is not active)."""
+        return self.queue is not None and self.queue.has_active()
 
-    def stop_jobs(self, mode: Literal["finish", "cancel"]) -> None:
-        """Stop this book's jobs for quitting: "finish" waits for the current item, "cancel" does not.
-
-        Nothing to stop until the job queue exists; it fills this in.
-        """
+    def stop_jobs(self, mode: Literal["finish", "cancel"], timeout: float = FINISH_TIMEOUT) -> None:
+        """Stop this book's jobs for quitting: "finish" blocks until the current item is done
+        (the rest stays resumable); "cancel" drops pending work and returns at once."""
+        if self.queue is not None:
+            self.queue.stop(mode, timeout)
 
     def close(self) -> None:
-        """Release the book. The job queue's own shutdown is added here with the queue."""
+        """Release the book: stop the queue, free its provider (and GPU worker), unlock."""
+        if self.queue is not None:
+            self.queue.close()
         self.store.close()

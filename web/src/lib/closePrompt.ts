@@ -14,6 +14,8 @@ declare global {
 }
 
 export const closeRequest = writable<CloseRequest | null>(null)
+/** Set once the user chose to quit while work runs; the window closes when the backend is done. */
+export const quitting = writable<'finish' | 'cancel' | null>(null)
 
 let pending: ((choice: CloseChoice) => void) | null = null
 
@@ -25,6 +27,7 @@ export function installCloseHook(target: Window): void {
         if (pending !== answer) return
         pending = null
         closeRequest.set(null)
+        if (choice !== 'stay') quitting.set(choice)
         resolve(choice)
       }
       pending = answer

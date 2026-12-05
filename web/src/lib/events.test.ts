@@ -50,6 +50,25 @@ describe('events', () => {
     expect(socket.closed).toBe(true)
   })
 
+  it('tells reconnect listeners when the socket comes back, not when it first opens', async () => {
+    vi.useFakeTimers()
+    const { onReconnect, subscribe } = await import('./events')
+    const reconnected = vi.fn()
+    const offReconnect = onReconnect(reconnected)
+    const off = subscribe('a', vi.fn())
+    const first = FakeSocket.all.at(-1)!
+    first.onopen?.()
+    expect(reconnected).not.toHaveBeenCalled()
+    first.onclose?.()
+    await vi.advanceTimersByTimeAsync(600)
+    const second = FakeSocket.all.at(-1)!
+    expect(second).not.toBe(first)
+    second.onopen?.()
+    expect(reconnected).toHaveBeenCalledTimes(1)
+    offReconnect()
+    off()
+  })
+
   it('reconnects after the connection drops while somebody listens', async () => {
     vi.useFakeTimers()
     const { subscribe } = await import('./events')

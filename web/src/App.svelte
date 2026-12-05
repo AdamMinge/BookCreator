@@ -1,6 +1,7 @@
 <script lang="ts">
   import ConfirmDialog from './components/ConfirmDialog.svelte'
-  import { closeRequest } from './lib/closePrompt'
+  import QuitNotice from './components/QuitNotice.svelte'
+  import { closeRequest, quitting } from './lib/closePrompt'
   import { route } from './lib/stores'
   import Book from './routes/Book.svelte'
   import Library from './routes/Library.svelte'
@@ -32,6 +33,10 @@
     {/if}
   </div>
 </div>
+
+{#if $quitting}
+  <QuitNotice mode={$quitting} />
+{/if}
 
 {#if $closeRequest}
   {@const request = $closeRequest}

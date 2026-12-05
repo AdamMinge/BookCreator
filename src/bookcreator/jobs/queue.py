@@ -1,0 +1,750 @@
+"""One generation queue per open book: runs, request limits, pause/cancel/resume and recovery.
+
+Work runs on the queue's own threads, never on the event loop, so the UI stays responsive and the
+queue works the same from a route, a test or the quit handler. Runs go one after another; the items
+of an image run go up to `concurrency` at a time (one at a time for a `serial` provider such as
+the GPU worker).
+
+Money and the author's choices come first:
+  * every provider call is counted and written down *before* it is made, and the run's limit is
+    checked before every call, retries and resumed runs included;
+  * a call whose outcome is unknown (an ambiguous timeout, a crash mid-request) is never repeated
+    automatically, only by `retry_unknown`;
+  * results become candidates and are never selected; a result whose inputs changed while it was
+    being made is still kept (it simply reads as stale).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import shutil
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+from bookcreator.core.models import Target
+from bookcreator.core.store import BookError, BookStore, atomic_write
+from bookcreator.images.base import GenerationError, ImageProvider, ImageRequest, ImageResult
+from bookcreator.jobs.records import (
+    FINAL_STATES,
+    JOBS_DIR,
+    LIVE_STATES,
+    Item,
+    JobState,
+    Run,
+    RunLog,
+    TextWork,
+    new_run_id,
+)
+from bookcreator.text.base import TextError
+
+__all__ = ["ImageWork", "JobError", "JobNotFound", "JobQueue", "JobState", "TextWork"]
+
+log = logging.getLogger(__name__)
+
+RETRY_BACKOFF: tuple[float, ...] = (2.0, 8.0)  # seconds before the 2nd and 3rd try
+FINISH_TIMEOUT = 600.0  # the longest "finish the current item" waits (an OpenAI request's own limit)
+_RECENT_RUNS = 10  # finished runs listed in a snapshot besides the ones that need attention
+
+INTERRUPTED_ITEM = (
+    "BookCreator closed while this picture was being made. It may have been made (and charged); "
+    "check, then retry it if you want."
+)
+INTERRUPTED_RUN = "Interrupted when BookCreator closed. Resume to make the rest."
+INTERRUPTED_TEXT = "BookCreator closed before this finished. Nothing was saved; start it again."
+UNKNOWN_RUN = "Some items may or may not have been made. Check them, then retry them if you want."
+
+IntSetting = int | Callable[[], int]
+_KEEP: Any = object()  # "leave the run's error as it is"
+
+
+class Publisher(Protocol):
+    def publish(self, book_id: str | None, event: dict[str, Any]) -> None: ...
+
+
+class JobError(Exception):
+    """A job action that cannot be done now. The message is for the user."""
+
+
+class JobNotFound(JobError):
+    pass
+
+
+@dataclass
+class ImageWork:
+    target: Target
+    request: ImageRequest
+    fingerprint: str  # the generation-input fingerprint the result is stored under
+    label: str = ""  # what the UI calls this item; the target key if empty
+
+
+def _value(setting: IntSetting) -> int:
+    return max(1, int(setting() if callable(setting) else setting))
+
+
+def _release(provider: Any) -> None:
+    try:
+        provider.release()
+    except Exception:
+        log.warning("Releasing the image provider failed", exc_info=True)
+
+
+def _result_metadata(result: ImageResult, request: ImageRequest) -> dict[str, Any]:
+    return {
+        "provider": result.provider,
+        "model": result.model,
+        "settings": result.settings,
+        "usage": result.usage,
+        "request_id": result.request_id,
+        "seed": result.seed,
+        "width": result.width,
+        "height": result.height,
+        "operation": request.operation,
+        "prompt": request.prompt,
+        "avoid": request.avoid,
+        "references": [
+            {"character_id": r.character_id, "role": r.role, "sha256": r.sha256}
+            for r in request.references
+        ],
+    }
+
+
+class JobQueue:
+    def __init__(
+        self,
+        store: BookStore,
+        provider_factory: Callable[[], ImageProvider],
+        hub: Publisher,
+        limit: IntSetting,
+        concurrency: IntSetting,
+        *,
+        backoff: tuple[float, ...] = RETRY_BACKOFF,
+    ):
+        self.store = store
+        self._factory = provider_factory
+        self._hub = hub
+        self._limit = limit
+        self._concurrency = concurrency
+        self._backoff = tuple(backoff)
+        self._log = RunLog(store.root / JOBS_DIR)
+        self._cond = threading.Condition()
+        self._runs: dict[str, Run] = {}
+        self._inflight = 0  # items handed to a worker thread and not yet back
+        self._provider: Any = None
+        self._releasing = False
+        self._stopping = False  # quitting: nothing new starts
+        self._interrupted = False  # quitting with "cancel" killed the (local) work in flight
+        self._closed = False
+        self._thread: threading.Thread | None = None
+
+    # ------------------------------------------------------------- submitting
+
+    async def submit_images(self, label: str, items: list[ImageWork]) -> str:
+        if not items:
+            raise JobError("There is nothing to make.")
+        run = Run(
+            run_id=new_run_id(),
+            label=label,
+            kind="images",
+            limit=_value(self._limit),
+            items=[
+                Item(i, w.label or w.target.key, w.target.key, w.request.to_dict(), w.fingerprint)
+                for i, w in enumerate(items)
+            ],
+        )
+        return await asyncio.to_thread(self._add, run)
+
+    async def submit_text(self, label: str, work: TextWork) -> str:
+        run = Run(new_run_id(), label, "text", _value(self._limit), [Item(0, label)], text=work)
+        return await asyncio.to_thread(self._add, run)
+
+    def _add(self, run: Run) -> str:
+        with self._cond:
+            self._check_open()
+            while run.run_id in self._runs or self._log.path(run.run_id).exists():
+                run.run_id = new_run_id()
+            self._log.append(run.run_id, run.created_event())
+            self._runs[run.run_id] = run
+            self._changed(run)
+            self._start_locked()
+            self._cond.notify_all()
+        return run.run_id
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise JobError("This book is closed.")
+        if self._stopping:
+            raise JobError("BookCreator is quitting; nothing new can start.")
+        if self.store.read_only:
+            raise JobError("This book is open read-only, so nothing can be generated here.")
+
+    # --------------------------------------------------------------- controls
+
+    def pause(self) -> None:
+        """Stop after the requests in flight; their results still land."""
+        with self._cond:
+            for run in self._runs.values():
+                if run.state in LIVE_STATES:
+                    self._set_run_locked(run, "paused")
+            self._cond.notify_all()
+
+    def resume(self) -> None:
+        with self._cond:
+            self._check_open()
+            for run in self._runs.values():
+                if run.state == "paused":
+                    self._set_run_locked(run, "pending", None)
+            self._start_locked()
+            self._cond.notify_all()
+
+    def cancel(self) -> None:
+        """Drop the work that has not started. Requests in flight finish and are kept."""
+        with self._cond:
+            for run in self._runs.values():
+                if run.state in LIVE_STATES or run.state == "paused":
+                    for item in run.items:
+                        if item.state == "pending":
+                            self._set_item_locked(run, item, "cancelled")
+                    self._set_run_locked(run, "cancelled")
+            self._cond.notify_all()
+
+    def retry_unknown(self, run_id: str) -> None:
+        """Try the items whose outcome is unknown again. Only ever on the author's request."""
+        with self._cond:
+            self._check_open()
+            run = self._runs.get(run_id)
+            if run is None:
+                raise JobNotFound(f"No run {run_id!r} in this book.")
+            if run.kind == "text":
+                raise JobError("Text work cannot be retried from here; start it again.")
+            unknown = [item for item in run.items if item.state == "unknown"]
+            if not unknown:
+                raise JobError("Nothing in this run needs retrying.")
+            for item in unknown:
+                self._set_item_locked(run, item, "pending")
+            if run.state != "paused" and run.state not in LIVE_STATES:
+                self._set_run_locked(run, "pending", None)
+            self._start_locked()
+            self._cond.notify_all()
+
+    def stop(self, mode: Literal["finish", "cancel"], timeout: float = FINISH_TIMEOUT) -> None:
+        """For quitting. "finish": nothing new starts, and this returns once the requests in
+        flight are done (they stay resumable). "cancel": drop pending work and interrupt what
+        can be interrupted (local work); returns at once."""
+        if mode == "finish":
+            self.pause()
+            with self._cond:
+                self._stopping = True
+                self._cond.notify_all()
+                if not self._cond.wait_for(lambda: self._inflight == 0, timeout):
+                    log.warning("Gave up waiting for the current item after %s s", timeout)
+            return
+        with self._cond:
+            self._stopping = True
+            provider = self._provider
+            interrupt = getattr(provider, "interrupt", None)
+            # Only work we stopped ourselves counts as cancelled; a remote request that fails
+            # now may still have been charged, so it keeps its "unknown".
+            self._interrupted = callable(interrupt)
+        self.cancel()
+        if callable(interrupt):
+            try:
+                interrupt()
+            except Exception:
+                log.warning("Interrupting the image provider failed", exc_info=True)
+
+    def release_provider(self) -> bool:
+        """Let go of the provider (and GPU memory) if nothing is in flight. False if busy."""
+        with self._cond:
+            if self._inflight:
+                return False
+            provider, self._provider = self._provider, None
+        if provider is not None:
+            _release(provider)
+        return True
+
+    def close(self) -> None:
+        """Stop for good and release the provider. Results still in flight are not stored; the
+        next reconcile sorts them out."""
+        with self._cond:
+            if self._closed:
+                return
+            self._closed = self._stopping = True
+            provider, self._provider = self._provider, None
+            thread = self._thread
+            self._cond.notify_all()
+        if provider is not None:
+            interrupt = getattr(provider, "interrupt", None)
+            if callable(interrupt):
+                try:
+                    interrupt()
+                except Exception:
+                    log.warning("Interrupting the image provider failed", exc_info=True)
+            _release(provider)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(5)
+
+    # ------------------------------------------------------------- inspecting
+
+    def has_active(self) -> bool:
+        """True while something is running or waiting to run (paused work is not active)."""
+        with self._cond:
+            return self._inflight > 0 or self._busy_locked()
+
+    def wait_idle(self, timeout: float | None = None) -> bool:
+        """Block until nothing runs or waits and the provider is released. False on timeout."""
+        with self._cond:
+            return self._cond.wait_for(self._idle_locked, timeout)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._cond:
+            runs = list(self._runs.values())
+            recent = {r.run_id for r in runs[-_RECENT_RUNS:]}
+            shown = [
+                r
+                for r in runs
+                if r.run_id in recent or r.state not in FINAL_STATES or r.state == "unknown"
+            ]
+            counts: dict[str, int] = {}
+            for run in shown:
+                for item in run.items:
+                    counts[item.state] = counts.get(item.state, 0) + 1
+            return {
+                "active": self._inflight > 0 or self._busy_locked(),
+                "runs": [r.summary() for r in shown],
+                "counts": counts,
+                "current": [
+                    {"run_id": r.run_id, "label": item.label}
+                    for r in shown
+                    for item in r.items
+                    if item.state == "running"
+                ],
+                "errors": [
+                    {"run_id": r.run_id, "label": r.label, "error": r.error}
+                    for r in shown
+                    if r.error
+                ],
+            }
+
+    def run_items(self, run_id: str) -> list[dict[str, Any]]:
+        with self._cond:
+            run = self._runs.get(run_id)
+            if run is None:
+                raise JobNotFound(f"No run {run_id!r} in this book.")
+            return [
+                {
+                    "index": item.index,
+                    "label": item.label,
+                    "target": item.target,
+                    "state": item.state,
+                    "error": item.error,
+                    "candidate": item.candidate,
+                }
+                for item in run.items
+            ]
+
+    def _busy_locked(self) -> bool:
+        return not self._stopping and any(r.state in LIVE_STATES for r in self._runs.values())
+
+    def _idle_locked(self) -> bool:
+        if self._inflight:
+            return False
+        if self._closed:
+            return True
+        return not self._busy_locked() and self._provider is None and not self._releasing
+
+    # ------------------------------------------------------- state and events
+
+    def _record(self, run: Run, event: dict[str, Any]) -> None:
+        self._log.append(run.run_id, event)
+
+    def _changed(self, run: Run) -> None:
+        run.seq += 1
+        try:
+            self._hub.publish(self.store.spec.id, {"type": "job", **run.summary()})
+        except Exception:
+            log.warning("Publishing a job event failed", exc_info=True)
+
+    def _set_run_locked(self, run: Run, state: JobState, error: str | None = _KEEP) -> None:
+        run.state = state
+        if error is not _KEEP:
+            run.error = error
+        self._record(run, {"event": "run", "state": state, "error": run.error})
+        self._changed(run)
+
+    def _set_item_locked(
+        self,
+        run: Run,
+        item: Item,
+        state: str,
+        error: str | None = None,
+        candidate: str | None = None,
+    ) -> None:
+        item.state = state  # type: ignore[assignment]
+        item.error = error
+        item.candidate = candidate or item.candidate
+        self._record(
+            run,
+            {
+                "event": "item",
+                "item": item.index,
+                "state": state,
+                "error": error,
+                "candidate": item.candidate,
+            },
+        )
+        self._changed(run)
+
+    def _stop_run_locked(self, run: Run, message: str) -> None:
+        """Fail the run: what has not started is dropped; requests in flight still land."""
+        for item in run.items:
+            if item.state == "pending":
+                self._set_item_locked(run, item, "cancelled")
+        self._set_run_locked(run, "failed", message)
+
+    def _settle_locked(self, run: Run) -> None:
+        """Give a run whose items are all finished its final state."""
+        if run.state not in LIVE_STATES and run.state != "paused":
+            return
+        if any(item.state in ("pending", "running") for item in run.items):
+            return
+        failed = [item for item in run.items if item.state == "failed"]
+        if run.count("unknown"):
+            self._set_run_locked(run, "unknown", UNKNOWN_RUN)
+        elif failed:
+            if run.kind == "text":
+                message = failed[0].error
+            else:
+                message = f"{len(failed)} of {len(run.items)} could not be made: {failed[0].error}"
+            self._set_run_locked(run, "failed", message)
+        elif run.count("cancelled"):
+            self._set_run_locked(run, "cancelled", None)
+        else:
+            self._set_run_locked(run, "complete", None)
+
+    # -------------------------------------------------------------- scheduling
+
+    def _start_locked(self) -> None:
+        if self._closed or (self._thread is not None and self._thread.is_alive()):
+            return
+        self._thread = threading.Thread(target=self._loop, name="bookcreator-jobs", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while True:
+            idle_provider = None
+            with self._cond:
+                if self._closed:
+                    return
+                task = self._next_locked()
+                if task is None:
+                    if self._inflight or self._provider is None or self._busy_locked():
+                        self._cond.wait()
+                        continue
+                    idle_provider, self._provider = self._provider, None
+                    self._releasing = True
+                else:
+                    self._inflight += 1
+            if idle_provider is not None:
+                _release(idle_provider)  # the batch is over: free the GPU worker or HTTP client
+                with self._cond:
+                    self._releasing = False
+                    self._cond.notify_all()
+                continue
+            run, item = task
+            threading.Thread(
+                target=self._work, args=(run, item), name="bookcreator-job-item", daemon=True
+            ).start()
+
+    def _next_locked(self) -> tuple[Run, Item] | None:
+        """The next item to start, if any may start now. Runs go strictly one after another."""
+        if self._stopping:
+            return None
+        for run in self._runs.values():
+            if run.state not in LIVE_STATES:
+                continue
+            running = run.count("running")
+            item = next((i for i in run.items if i.state == "pending"), None)
+            if item is None:
+                if running:
+                    return None
+                self._settle_locked(run)
+                continue
+            if run.kind == "images":
+                if self._provider is None:
+                    try:
+                        self._provider = self._factory()
+                    except GenerationError as exc:
+                        self._stop_run_locked(run, exc.message)
+                        continue
+                    except Exception as exc:
+                        log.exception("The image provider could not be created")
+                        self._stop_run_locked(
+                            run, f"The image engine could not start ({type(exc).__name__})."
+                        )
+                        continue
+                serial = getattr(self._provider, "serial", False)
+                if running >= (1 if serial else _value(self._concurrency)):
+                    return None
+            elif running:
+                return None
+            item.state = "running"  # written down as such with the request, right before it
+            if run.state != "running":
+                self._set_run_locked(run, "running", None)
+            else:
+                self._changed(run)
+            return run, item
+        return None
+
+    def _work(self, run: Run, item: Item) -> None:
+        try:
+            if run.kind == "text":
+                self._do_text(run, item)
+            else:
+                self._do_image(run, item)
+        except Exception:
+            log.exception("A job item failed unexpectedly")
+            with self._cond:
+                if not self._closed and item.state == "running":
+                    try:
+                        self._set_item_locked(
+                            run,
+                            item,
+                            "unknown",
+                            "Something went wrong while making this item. Check it, then retry "
+                            "it if you want.",
+                        )
+                    except OSError:
+                        log.exception("Cannot write the job record")
+        finally:
+            with self._cond:
+                self._inflight -= 1
+                if not self._closed:
+                    try:
+                        self._settle_locked(run)
+                    except OSError:
+                        log.exception("Cannot write the job record")
+                    self._unstage_locked(run)
+                self._cond.notify_all()
+
+    def _may_call_locked(self, run: Run, item: Item, attempt: int) -> bool:
+        """Count and write down the next call, or settle the item and say no."""
+        if self._closed:
+            return False
+        if run.state not in LIVE_STATES and run.state != "paused":
+            self._set_item_locked(run, item, "cancelled")  # the run was cancelled or stopped
+            return False
+        if run.state == "paused" or self._stopping:
+            item.state = "pending"  # not called yet (or only failed transiently): it simply waits
+            self._changed(run)
+            return False
+        if run.requests >= run.limit:
+            left = sum(i.state == "pending" for i in run.items if i is not item) + 1
+            item.state = "pending"
+            self._stop_run_locked(
+                run,
+                f"Stopped: this run reached its limit of {run.limit} requests. {left} not made; "
+                "start them again as a new run if you want them.",
+            )
+            return False
+        try:  # written down first: a call that cannot be counted is not made
+            self._record(run, {"event": "request", "item": item.index, "attempt": attempt})
+        except OSError as exc:
+            log.exception("Cannot write the job record")
+            item.state = "pending"
+            self._stop_run_locked(run, f"Cannot write to the book's jobs folder: {exc.strerror}.")
+            return False
+        run.requests += 1
+        self._changed(run)
+        return True
+
+    def _do_image(self, run: Run, item: Item) -> None:
+        assert item.request is not None and item.target is not None
+        request = ImageRequest.from_dict(item.request)
+        attempt = 0
+        while True:
+            with self._cond:
+                if not self._may_call_locked(run, item, attempt + 1):
+                    return
+                attempt += 1
+                provider = self._provider
+            try:
+                result = provider.generate(request)
+            except GenerationError as exc:
+                error = exc
+            except Exception as exc:
+                log.exception("The image provider failed unexpectedly")
+                error = GenerationError(
+                    f"The image engine failed unexpectedly ({type(exc).__name__}). The picture "
+                    "may or may not have been made.",
+                    "unknown",
+                )
+            else:
+                self._commit(run, item, request, result)
+                return
+            with self._cond:
+                if self._closed:
+                    return
+                if self._interrupted and run.state == "cancelled":
+                    self._set_item_locked(run, item, "cancelled")  # we stopped it ourselves
+                elif error.kind == "transient" and attempt <= len(self._backoff):
+                    item.error = error.message
+                    self._record(run, {"event": "retry", "item": item.index, "error": error.message})
+                    self._changed(run)
+                    self._cond.wait_for(
+                        lambda: self._stopping or run.state in ("cancelled", "paused"),
+                        self._backoff[attempt - 1],
+                    )
+                    continue
+                elif error.kind == "transient":
+                    self._set_item_locked(
+                        run, item, "failed", f"{error.message} (gave up after {attempt} tries)"
+                    )
+                elif error.kind == "unknown":
+                    self._set_item_locked(run, item, "unknown", error.message)
+                else:  # auth or invalid: nothing else in this run can work either
+                    self._set_item_locked(run, item, "failed", error.message)
+                    self._stop_run_locked(run, error.message)
+                return
+
+    def _commit(self, run: Run, item: Item, request: ImageRequest, result: ImageResult) -> None:
+        """Stage the result, then store it as a candidate (never selected)."""
+        staging = self._log.staging(run.run_id)
+        png, meta = staging / f"{item.index}.png", staging / f"{item.index}.json"
+        metadata = {
+            **_result_metadata(result, request),
+            "fingerprint": item.fingerprint,
+            "run_id": run.run_id,
+            "item": item.index,
+        }
+        with self._cond:
+            if self._closed:
+                return
+        try:
+            atomic_write(meta, json.dumps(metadata, ensure_ascii=False))
+            atomic_write(png, result.png)
+            candidate = self.store.add_candidate(Target.parse(item.target or ""), png, metadata)
+        except (BookError, OSError, ValueError) as exc:
+            with self._cond:
+                if self._closed:
+                    return  # left staged: the next reconcile stores it
+                self._set_item_locked(
+                    run, item, "failed", f"The picture came back but could not be saved: {exc}"
+                )
+            return
+        with self._cond:
+            self._set_item_locked(run, item, "complete", candidate=candidate.id)
+        png.unlink(missing_ok=True)
+        meta.unlink(missing_ok=True)
+
+    def _unstage_locked(self, run: Run) -> None:
+        """Remove the run's staging folder once no item of it can be writing there."""
+        if any(item.state == "running" for item in run.items):
+            return
+        staging = self._log.staging(run.run_id)
+        if staging.is_dir():
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def _do_text(self, run: Run, item: Item) -> None:
+        with self._cond:
+            if not self._may_call_locked(run, item, 1):
+                return
+        work = run.text
+        error: str | None = None
+        try:
+            if work is None:
+                raise JobError(INTERRUPTED_TEXT)
+            result = work.run()
+            with self._cond:
+                if self._closed or run.state == "cancelled":
+                    if not self._closed:
+                        self._set_item_locked(run, item, "cancelled")
+                    return
+            work.commit(result)
+        except (TextError, GenerationError, BookError, JobError) as exc:
+            error = getattr(exc, "message", None) or str(exc)
+        except Exception as exc:
+            log.exception("Text work failed unexpectedly")
+            error = f"{run.label} failed unexpectedly ({type(exc).__name__})."
+        with self._cond:
+            if self._closed:
+                return
+            if error is None:
+                self._set_item_locked(run, item, "complete")
+            else:
+                self._set_item_locked(run, item, "failed", error)
+
+    # --------------------------------------------------------------- recovery
+
+    async def reconcile(self) -> None:
+        """Called on book open: load the runs on disk and settle what a crash left behind."""
+        await asyncio.to_thread(self.reconcile_now)
+
+    def reconcile_now(self) -> None:
+        loaded = self._log.load_all()
+        with self._cond:
+            for run in loaded:
+                if run.run_id in self._runs:
+                    continue
+                try:
+                    self._recover_locked(run)
+                except OSError:
+                    log.exception("Cannot reconcile run %s", run.run_id)
+                self._runs[run.run_id] = run
+            self._runs = dict(
+                sorted(self._runs.items(), key=lambda kv: (kv[1].created_at, kv[0]))
+            )
+
+    def _recover_locked(self, run: Run) -> None:
+        if run.kind == "text":
+            if run.state not in FINAL_STATES:
+                for item in run.items:
+                    if item.state == "running":
+                        self._set_item_locked(run, item, "failed", INTERRUPTED_TEXT)
+                    elif item.state == "pending":
+                        self._set_item_locked(run, item, "cancelled")
+                run.state = "running"  # so that settling gives it its final state
+                self._settle_locked(run)
+            return
+        for item in run.items:
+            if item.state == "running":
+                self._recover_item_locked(run, item)
+        if run.state not in FINAL_STATES:
+            if any(item.state == "pending" for item in run.items):
+                if run.state != "paused":
+                    self._set_run_locked(run, "paused", INTERRUPTED_RUN)
+            else:
+                self._settle_locked(run)
+        self._unstage_locked(run)
+
+    def _recover_item_locked(self, run: Run, item: Item) -> None:
+        """A request was made but its outcome never written down: find out what we can."""
+        target = item.target or ""
+        try:
+            stored = self.store.candidates(target)
+        except BookError:
+            stored = []
+        for candidate in stored:
+            if candidate.metadata.get("run_id") == run.run_id and (
+                candidate.metadata.get("item") == item.index
+            ):
+                self._set_item_locked(run, item, "complete", candidate=candidate.id)
+                return
+        staging = self._log.staging(run.run_id)
+        png, meta = staging / f"{item.index}.png", staging / f"{item.index}.json"
+        if png.is_file() and meta.is_file():
+            try:
+                metadata = json.loads(meta.read_text(encoding="utf-8"))
+                if not isinstance(metadata, dict):
+                    raise ValueError("staged metadata is not an object")
+                metadata.update(fingerprint=item.fingerprint, run_id=run.run_id, item=item.index)
+                candidate = self.store.add_candidate(Target.parse(target), png, metadata)
+            except (OSError, ValueError, BookError) as exc:
+                log.warning("Cannot store the staged result of %s: %s", item.label, exc)
+            else:
+                self._set_item_locked(run, item, "complete", candidate=candidate.id)
+                return
+        self._set_item_locked(run, item, "unknown", INTERRUPTED_ITEM)

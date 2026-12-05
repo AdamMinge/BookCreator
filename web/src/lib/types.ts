@@ -128,4 +128,23 @@ export interface JobRun {
   total: number
   current: string | null
   error: string | null
+  kind?: 'images' | 'text'
+  requests?: number
+  limit?: number
+  failed?: number
+  /** Items whose outcome is unknown: retried only when the author asks. */
+  unknown?: number
+  /** Bumped on every change; a higher one is newer news. */
+  seq?: number
+}
+
+export type JobAction = 'pause' | 'resume' | 'cancel' | 'retry-unknown'
+
+/** `GET /api/books/{id}/jobs`. */
+export interface JobSnapshot {
+  active: boolean
+  runs: JobRun[]
+  counts: Record<string, number>
+  current: { run_id: string; label: string }[]
+  errors: { run_id: string; label: string; error: string }[]
 }

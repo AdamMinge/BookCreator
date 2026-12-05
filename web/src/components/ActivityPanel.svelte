@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { JobRun } from '../lib/types'
+  import type { JobAction, JobRun } from '../lib/types'
 
   let {
     runs,
@@ -7,12 +7,13 @@
     error = null,
   }: {
     runs: JobRun[]
-    onaction: (action: 'pause' | 'resume' | 'cancel') => void
+    onaction: (action: JobAction, runId: string) => void
     error?: string | null
   } = $props()
 
   const live = (run: JobRun) => run.state === 'running' || run.state === 'pending'
   const open = (run: JobRun) => live(run) || run.state === 'paused'
+  const unclear = (run: JobRun) => (run.unknown ?? 0) > 0 && !live(run)
   const STATE_WORDS: Record<string, string> = {
     pending: 'Waiting',
     running: 'Running',
@@ -46,11 +47,21 @@
       {#if open(run)}
         <div class="buttons">
           {#if run.state === 'paused'}
-            <button type="button" class="btn small" onclick={() => onaction('resume')}>Resume</button>
+            <button type="button" class="btn small" onclick={() => onaction('resume', run.run_id)}>Resume</button>
           {:else}
-            <button type="button" class="btn small" onclick={() => onaction('pause')}>Pause</button>
+            <button type="button" class="btn small" onclick={() => onaction('pause', run.run_id)}>Pause</button>
           {/if}
-          <button type="button" class="btn small danger" onclick={() => onaction('cancel')}>Cancel</button>
+          <button type="button" class="btn small danger" onclick={() => onaction('cancel', run.run_id)}>Cancel</button>
+        </div>
+      {/if}
+      {#if unclear(run)}
+        <div class="buttons">
+          <span class="muted note">
+            {run.unknown} may or may not have been made. Trying again may be charged again.
+          </span>
+          <button type="button" class="btn small" onclick={() => onaction('retry-unknown', run.run_id)}>
+            Try again
+          </button>
         </div>
       {/if}
     </div>
@@ -100,6 +111,9 @@
   .buttons {
     display: flex;
     gap: 0.4rem;
+  }
+  .note {
+    font-size: 0.9rem;
   }
   .error {
     color: var(--danger);

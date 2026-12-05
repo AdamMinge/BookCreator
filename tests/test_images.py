@@ -156,6 +156,31 @@ def test_status_mapping(status, kind):
     assert str(status) in str(info.value)
 
 
+@pytest.mark.parametrize("code", ["insufficient_quota", "billing_hard_limit_reached"])
+def test_no_quota_429_stops_instead_of_retrying(code):
+    def respond(request):
+        body = {"error": {"message": f"You exceeded your quota ({KEY})", "type": code, "code": code}}
+        return httpx.Response(429, json=body)
+
+    provider, _ = provider_with(respond)
+    with pytest.raises(GenerationError) as info:
+        provider.generate(text_request())
+    assert info.value.kind == "auth"  # not retryable: it stops the run
+    assert info.value.message.startswith("Your OpenAI account has no remaining quota")
+    assert KEY not in info.value.message
+
+
+def test_ordinary_rate_limit_429_stays_transient():
+    def respond(request):
+        body = {"error": {"message": "Rate limit reached", "type": "requests", "code": "rate_limit_exceeded"}}
+        return httpx.Response(429, json=body)
+
+    provider, _ = provider_with(respond)
+    with pytest.raises(GenerationError) as info:
+        provider.generate(text_request())
+    assert info.value.kind == "transient"
+
+
 def test_read_timeout_is_unknown_and_connect_error_is_transient():
     def timeout(request):
         raise httpx.ReadTimeout("slow", request=request)

@@ -1,0 +1,706 @@
+import asyncio
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from bookcreator.api.server import create_app
+from bookcreator.context import AppContext
+from bookcreator.core.models import Illustration, Page, PagePlan, Panel, Target
+from bookcreator.core.staleness import illustration_fingerprint, illustration_status
+from bookcreator.core.store import BookStore
+from bookcreator.images.base import GenerationError, ImageRequest
+from bookcreator.images.fake import FakeImageProvider
+from bookcreator.jobs.gpu_worker import GpuWorkerClient
+from bookcreator.jobs.queue import RETRY_BACKOFF, ImageWork, JobQueue, TextWork
+from bookcreator.services import OpenBook
+from bookcreator.settings.library import Library
+from bookcreator.settings.prefs import Preferences, new_book_spec
+from bookcreator.settings.secrets import Secrets
+
+FAKE_ENGINE = "bookcreator.testing.fakes:SlowFakeEngine"
+WAIT = 10.0  # generous upper bound; the tests finish in milliseconds when nothing is wrong
+FAST = (0.01, 0.01)  # retry backoff in tests (the real one is RETRY_BACKOFF)
+IDS = ["ill-1", "ill-2", "ill-3", "ill-4"]
+
+
+# ---------------------------------------------------------------------- helpers
+
+
+class RecordingHub:
+    def __init__(self):
+        self.events: list[tuple[str | None, dict]] = []
+
+    def publish(self, book_id, event):
+        self.events.append((book_id, event))
+
+
+class GatedProvider(FakeImageProvider):
+    """A fake provider whose `gate`d calls (1-based) wait until the test opens the gate."""
+
+    def __init__(self, gate=(), **kwargs):
+        super().__init__(**kwargs)
+        self.gate = set(gate)
+        self.started = threading.Event()  # set when a gated call starts
+        self.proceed = threading.Event()
+        self.active = 0
+        self.max_active = 0
+        self._count_lock = threading.Lock()
+
+    def generate(self, request):
+        with self._count_lock:
+            number = self.calls + 1
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        try:
+            if number in self.gate:
+                self.started.set()
+                assert self.proceed.wait(WAIT), "the test never opened the gate"
+            time.sleep(0.02)  # long enough for a second worker to overlap
+            return super().generate(request)
+        finally:
+            with self._count_lock:
+                self.active -= 1
+
+
+class SerialProvider(GatedProvider):
+    serial = True
+
+
+def make_plan(descriptions=None) -> PagePlan:
+    descriptions = descriptions or {}
+    return PagePlan(
+        pages=[
+            Page(
+                id=f"pg{i}",
+                template="image_above_text",
+                panels=[Panel(id=f"pn{i}", beat_ids=[f"b{i}"], illustration_id=iid)],
+            )
+            for i, iid in enumerate(IDS, 1)
+        ],
+        illustrations=[
+            Illustration(id=iid, description=descriptions.get(iid, f"Scene {iid}"), aspect_ratio=1.0)
+            for iid in IDS
+        ],
+    )
+
+
+@pytest.fixture
+def store(tmp_path):
+    prefs = Preferences(text_provider="anthropic")
+    spec = new_book_spec(prefs, "Jobs", "square-picture-book", "anime-film", tmp_path / "presets")
+    s = BookStore.create(tmp_path / "book", spec)
+    s.save_revision("plan", make_plan())
+    yield s
+    s.close()
+
+
+def work(store, iid: str) -> ImageWork:
+    request = ImageRequest("scene", f"draw {iid}", "", [], 32, 32)
+    return ImageWork(Target(kind="illustration", id=iid), request, illustration_fingerprint(store, iid))
+
+
+def queue_for(store, provider, hub=None, limit=100, concurrency=1) -> JobQueue:
+    return JobQueue(store, lambda: provider, hub or RecordingHub(), limit, concurrency, backoff=FAST)
+
+
+def submit(queue, ids, store, label="Illustrations") -> str:
+    return asyncio.run(queue.submit_images(label, [work(store, i) for i in ids]))
+
+
+def run_of(queue, run_id) -> dict:
+    return next(r for r in queue.snapshot()["runs"] if r["run_id"] == run_id)
+
+
+def items_of(queue, run_id) -> list[str]:
+    return [item["state"] for item in queue.run_items(run_id)]
+
+
+def candidates(store, iid) -> list:
+    return store.candidates(f"illustration/{iid}")
+
+
+def reopen(store) -> BookStore:
+    root = store.root
+    store.close()
+    return BookStore.open(root)
+
+
+# ------------------------------------------------------------------------ queue
+
+
+def test_batch_creates_candidates_and_never_selects(store):
+    provider = FakeImageProvider()
+    hub = RecordingHub()
+    queue = queue_for(store, provider, hub, concurrency=2)
+    run_id = submit(queue, IDS[:3], store)
+    assert queue.wait_idle(WAIT)
+    try:
+        assert provider.calls == 3
+        for iid in IDS[:3]:
+            [candidate] = candidates(store, iid)
+            assert candidate.metadata["fingerprint"] == illustration_fingerprint(store, iid)
+            assert candidate.metadata["provider"] == "fake"
+            assert candidate.metadata["prompt"] == f"draw {iid}"
+            assert store.selected(f"illustration/{iid}") is None
+        assert store.state.selections == {}
+        run = run_of(queue, run_id)
+        assert (run["state"], run["done"], run["total"], run["requests"]) == ("complete", 3, 3, 3)
+        assert (store.root / "jobs" / f"{run_id}.jsonl").is_file()
+        assert all(book_id == store.spec.id for book_id, _ in hub.events)
+        last = hub.events[-1][1]
+        assert last["type"] == "job" and last["state"] == "complete"
+        assert {"run_id", "label", "state", "done", "total", "current", "error"} <= set(last)
+        assert not queue.has_active()
+        assert provider.released >= 1  # the provider is let go once the queue is idle
+    finally:
+        queue.close()
+
+
+def test_concurrency_is_bounded_and_a_serial_provider_runs_one_at_a_time(store):
+    remote = GatedProvider()
+    queue = queue_for(store, remote, concurrency=2)
+    submit(queue, IDS, store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert remote.max_active == 2
+
+    local = SerialProvider()
+    queue = queue_for(store, local, concurrency=2)
+    submit(queue, IDS, store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert local.max_active == 1
+
+
+def test_transient_errors_retry_twice_then_fail_the_item(store):
+    assert RETRY_BACKOFF == (2.0, 8.0)
+    busy = GenerationError("OpenAI is busy", "transient")
+    provider = FakeImageProvider(fail={1: busy, 2: busy, 3: busy})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert provider.calls == 4  # three tries for item 1, then item 2
+    assert items_of(queue, run_id) == ["failed", "complete"]
+    run = run_of(queue, run_id)
+    assert run["state"] == "failed" and "OpenAI is busy" in run["error"]
+
+
+def test_limit_counts_retries_and_survives_resume(store):
+    provider = FakeImageProvider(fail={1: GenerationError("busy", "transient")})
+    queue = queue_for(store, provider, limit=3)
+    run_id = submit(queue, IDS, store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert provider.calls == 3  # item 1 twice (one retry), item 2 once
+    assert items_of(queue, run_id) == ["complete", "complete", "cancelled", "cancelled"]
+    run = run_of(queue, run_id)
+    assert run["state"] == "failed" and "limit of 3 requests" in run["error"]
+    assert run["requests"] == 3
+
+    store = reopen(store)
+    again = FakeImageProvider()
+    queue = queue_for(store, again, limit=3)
+    asyncio.run(queue.reconcile())
+    queue.resume()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert again.calls == 0
+    assert run_of(queue, run_id)["requests"] == 3
+    store.close()
+
+
+def test_request_count_persists_across_a_restart(store):
+    provider = GatedProvider(gate={2})
+    queue = queue_for(store, provider, limit=3)
+    run_id = submit(queue, IDS, store)
+    assert provider.started.wait(WAIT)
+    queue.pause()
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert provider.calls == 2 and run_of(queue, run_id)["state"] == "paused"
+
+    store = reopen(store)
+    again = FakeImageProvider()
+    queue = queue_for(store, again, limit=10)  # the run keeps the limit it started with
+    asyncio.run(queue.reconcile())
+    queue.resume()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert again.calls == 1
+    assert items_of(queue, run_id) == ["complete", "complete", "complete", "cancelled"]
+    assert run_of(queue, run_id)["requests"] == 3
+    store.close()
+
+
+def test_pause_stops_after_current_item(store):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, IDS[:3], store)
+    assert provider.started.wait(WAIT)
+    queue.pause()
+    assert run_of(queue, run_id)["state"] == "paused"
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    try:
+        assert provider.calls == 1
+        assert len(candidates(store, "ill-1")) == 1  # the current item still lands
+        run = run_of(queue, run_id)
+        assert (run["state"], run["done"]) == ("paused", 1)
+        assert not queue.has_active()
+        queue.resume()
+        assert queue.wait_idle(WAIT)
+        assert provider.calls == 3
+        assert run_of(queue, run_id)["state"] == "complete"
+    finally:
+        queue.close()
+
+
+def test_cancel_keeps_completed_candidates(store):
+    provider = GatedProvider(gate={2})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, IDS[:3], store)
+    assert provider.started.wait(WAIT)
+    queue.cancel()
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert provider.calls == 2
+    assert len(candidates(store, "ill-1")) == 1
+    assert len(candidates(store, "ill-2")) == 1  # the request in flight was paid for: kept
+    assert candidates(store, "ill-3") == []
+    assert items_of(queue, run_id) == ["complete", "complete", "cancelled"]
+    assert run_of(queue, run_id)["state"] == "cancelled"
+    assert store.state.selections == {}
+
+
+def test_unknown_outcome_not_retried_on_resume(store):
+    provider = GatedProvider(gate={2}, fail={1: GenerationError("timed out", "unknown")})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, IDS[:3], store)
+    assert provider.started.wait(WAIT)
+    queue.pause()
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert items_of(queue, run_id) == ["unknown", "complete", "pending"]
+
+    store = reopen(store)
+    again = FakeImageProvider()
+    queue = queue_for(store, again)
+    asyncio.run(queue.reconcile())
+    queue.resume()
+    assert queue.wait_idle(WAIT)
+    try:
+        assert [r.prompt for r in again.requests] == ["draw ill-3"]
+        assert items_of(queue, run_id) == ["unknown", "complete", "complete"]
+        run = run_of(queue, run_id)
+        assert run["state"] == "unknown" and run["unknown"] == 1
+
+        queue.retry_unknown(run_id)  # only ever on the author's request
+        assert queue.wait_idle(WAIT)
+        assert [r.prompt for r in again.requests] == ["draw ill-3", "draw ill-1"]
+        assert run_of(queue, run_id)["state"] == "complete"
+        assert run_of(queue, run_id)["requests"] == 4
+    finally:
+        queue.close()
+        store.close()
+
+
+def test_auth_error_stops_run(store):
+    provider = FakeImageProvider(fail={1: GenerationError("OpenAI refused the API key", "auth")})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, IDS[:3], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert provider.calls == 1
+    assert items_of(queue, run_id) == ["failed", "cancelled", "cancelled"]
+    run = run_of(queue, run_id)
+    assert run["state"] == "failed" and run["error"] == "OpenAI refused the API key"
+
+
+def test_a_provider_that_cannot_start_fails_the_run(store):
+    def no_key():
+        raise GenerationError("No OpenAI API key. Add one in Settings.", "auth")
+
+    queue = JobQueue(store, no_key, RecordingHub(), 100, 2, backoff=FAST)
+    run_id = submit(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    run = run_of(queue, run_id)
+    assert run["state"] == "failed" and "No OpenAI API key" in run["error"]
+    assert run["requests"] == 0
+
+
+def test_edit_during_batch_result_is_stale(store):
+    first = FakeImageProvider().generate(ImageRequest("scene", "old", "", [], 8, 8))
+    staged = store.root / "old.png"
+    staged.write_bytes(first.png)
+    old = store.add_candidate(
+        Target(kind="illustration", id="ill-1"),
+        staged,
+        {"fingerprint": illustration_fingerprint(store, "ill-1")},
+    )
+    store.select("illustration/ill-1", old.id)
+
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    submit(queue, ["ill-1"], store)
+    assert provider.started.wait(WAIT)
+    store.save_revision("plan", make_plan({"ill-1": "The dragon is now purple"}))  # the author edits
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+
+    found = candidates(store, "ill-1")
+    assert len(found) == 2
+    assert store.selected("illustration/ill-1").id == old.id  # selection untouched
+    new = found[-1]
+    store.select("illustration/ill-1", new.id)
+    assert illustration_status(store, "ill-1") == "stale"
+
+
+def test_reconcile_marks_interrupted_running_as_unknown(store, tmp_path):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, IDS[:3], store)
+    assert provider.started.wait(WAIT)
+    crashed = tmp_path / "crashed"
+    shutil.copytree(store.root, crashed)  # the disk as a crash would leave it
+    provider.proceed.set()
+    queue.close()
+
+    copy = BookStore.open(crashed)
+    try:
+        again = FakeImageProvider()
+        hub = RecordingHub()
+        queue = queue_for(copy, again, hub)
+        asyncio.run(queue.reconcile())
+        assert items_of(queue, run_id) == ["unknown", "pending", "pending"]
+        run = run_of(queue, run_id)
+        assert run["state"] == "paused"  # interrupted work waits for Resume
+        assert again.calls == 0
+        assert any(e["state"] == "paused" for _, e in hub.events)
+        log = (crashed / "jobs" / f"{run_id}.jsonl").read_text().splitlines()
+        assert json.loads(log[-1])  # reconciling appends to the record
+        queue.resume()
+        assert queue.wait_idle(WAIT)
+        assert [r.prompt for r in again.requests] == ["draw ill-2", "draw ill-3"]
+        queue.close()
+    finally:
+        copy.close()
+
+
+def test_reconcile_commits_a_staged_result_once(store, tmp_path):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, ["ill-1"], store)
+    assert provider.started.wait(WAIT)
+    crashed = tmp_path / "crashed"
+    shutil.copytree(store.root, crashed)
+    provider.proceed.set()
+    queue.close()
+
+    # The picture had come back and was staged, but was not stored yet.
+    result = FakeImageProvider().generate(ImageRequest("scene", "draw ill-1", "", [], 32, 32))
+    staging = crashed / "jobs" / "staging" / run_id
+    staging.mkdir(parents=True)
+    (staging / "0.json").write_text(json.dumps({"provider": "fake", "fingerprint": "f"}))
+    (staging / "0.png").write_bytes(result.png)
+
+    copy = BookStore.open(crashed)
+    try:
+        for _ in range(2):
+            queue = queue_for(copy, FakeImageProvider())
+            asyncio.run(queue.reconcile())
+            queue.close()
+        assert items_of(queue, run_id) == ["complete"]
+        assert len(candidates(copy, "ill-1")) == 1
+        assert not staging.exists()
+    finally:
+        copy.close()
+
+
+def test_text_work_runs_counts_and_commits(store):
+    committed = []
+    queue = queue_for(store, FakeImageProvider())
+    run_id = asyncio.run(queue.submit_text("Write the story", TextWork("story", lambda: "draft", committed.append)))
+    assert queue.wait_idle(WAIT)
+    assert committed == ["draft"]
+    run = run_of(queue, run_id)
+    assert (run["state"], run["done"], run["total"], run["requests"]) == ("complete", 1, 1, 1)
+
+    def broken():
+        raise RuntimeError("model said no")
+
+    run_id = asyncio.run(queue.submit_text("Plan pages", TextWork("plan", broken, committed.append)))
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert run_of(queue, run_id)["state"] == "failed"
+    assert committed == ["draft"]
+
+
+def test_interrupted_text_work_is_failed_on_reopen_not_rerun(store, tmp_path):
+    started, proceed = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        assert proceed.wait(WAIT)
+        return "draft"
+
+    queue = queue_for(store, FakeImageProvider())
+    run_id = asyncio.run(queue.submit_text("Write the story", TextWork("story", slow, lambda r: None)))
+    assert started.wait(WAIT)
+    crashed = tmp_path / "crashed"
+    shutil.copytree(store.root, crashed)
+    proceed.set()
+    queue.close()
+
+    copy = BookStore.open(crashed)
+    try:
+        queue = queue_for(copy, FakeImageProvider())
+        asyncio.run(queue.reconcile())
+        run = run_of(queue, run_id)
+        assert run["state"] == "failed" and "Nothing was saved" in run["error"]
+        assert not queue.has_active()
+        queue.close()
+    finally:
+        copy.close()
+
+
+# ------------------------------------------------------------------ open books
+
+
+def make_ctx(root: Path) -> AppContext:
+    config = root / "config"
+    prefs = Preferences(
+        books_dir=str(root / "books"), cache_dir=str(root / "cache"), text_provider="anthropic"
+    )
+    return AppContext(
+        config_dir=config,
+        prefs=prefs,
+        secrets=Secrets(),
+        library=Library(config),
+        presets_dir=config / "presets",
+    )
+
+
+def test_open_book_finish_waits_for_the_current_item(store, tmp_path):
+    ctx = make_ctx(tmp_path)
+    ctx.prefs.openai_concurrency = 1
+    provider = GatedProvider(gate={1})
+    ctx.image_factory = lambda spec, secrets: provider
+    book = OpenBook.open(store, ctx)
+    run_id = asyncio.run(book.queue.submit_images("Pictures", [work(store, i) for i in IDS[:3]]))
+    assert provider.started.wait(WAIT)
+    assert book.has_active_jobs()
+
+    stopper = threading.Thread(target=book.stop_jobs, args=("finish",))
+    stopper.start()
+    stopper.join(0.2)
+    assert stopper.is_alive()  # it blocks until the current item is done
+    provider.proceed.set()
+    stopper.join(WAIT)
+    assert not stopper.is_alive()
+    assert len(candidates(store, "ill-1")) == 1
+    assert provider.calls == 1
+    assert run_of(book.queue, run_id)["state"] == "paused"  # resumable next time
+    assert not book.has_active_jobs()
+    book.close()
+    assert provider.released >= 1 and store.read_only
+
+
+def test_open_book_cancel_stops_pending_work(store, tmp_path):
+    ctx = make_ctx(tmp_path)
+    ctx.prefs.openai_concurrency = 1
+    provider = GatedProvider(gate={1})
+    ctx.image_factory = lambda spec, secrets: provider
+    book = OpenBook.open(store, ctx)
+    run_id = asyncio.run(book.queue.submit_images("Pictures", [work(store, i) for i in IDS[:3]]))
+    assert provider.started.wait(WAIT)
+    book.stop_jobs("cancel")
+    assert run_of(book.queue, run_id)["state"] == "cancelled"
+    provider.proceed.set()
+    assert book.queue.wait_idle(WAIT)
+    assert provider.calls == 1
+    book.close()
+
+
+def test_read_only_book_has_no_queue(store, tmp_path):
+    ctx = make_ctx(tmp_path)
+    other = BookStore.open(store.root)  # the lock is held by `store`
+    assert other.read_only
+    book = OpenBook.open(other, ctx)
+    assert book.queue is None and not book.has_active_jobs()
+    book.stop_jobs("finish")
+    book.close()
+
+
+# ------------------------------------------------------------------- GPU worker
+
+
+def gpu_request(**options) -> ImageRequest:
+    return ImageRequest("scene", "a fox", "", [], 48, 32, seed=7, options=options)
+
+
+def test_gpu_worker_roundtrip_and_crash():
+    client = GpuWorkerClient(engine=FAKE_ENGINE)
+    try:
+        result = client.generate(gpu_request(fake_delay=0.01))
+        assert result.png.startswith(b"\x89PNG")
+        assert (result.width, result.height) == (48, 32)
+        assert result.provider == "local" and result.seed == 7
+        first = client.pid
+        client.generate(gpu_request())
+        assert client.pid == first  # one process for the whole batch
+
+        with pytest.raises(GenerationError) as info:
+            client.generate(gpu_request(fake_crash=True))
+        assert info.value.kind == "unknown"
+        assert client.pid is None
+
+        client.generate(gpu_request())
+        assert client.pid not in (None, first)  # a new worker
+    finally:
+        client.release()
+    assert client.pid is None
+
+
+def test_gpu_worker_engine_errors_keep_their_kind():
+    client = GpuWorkerClient(engine=FAKE_ENGINE)
+    try:
+        with pytest.raises(GenerationError) as info:
+            client.generate(gpu_request(fake_error="invalid"))
+        assert info.value.kind == "invalid" and "fake engine refused" in info.value.message
+        assert client.generate(gpu_request()).png  # the worker is still alive and usable
+    finally:
+        client.release()
+
+
+def test_gpu_worker_reports_a_missing_engine_plainly():
+    client = GpuWorkerClient(engine="bookcreator.testing.fakes:NoSuchEngine")
+    try:
+        with pytest.raises(GenerationError) as info:
+            client.generate(gpu_request())
+        assert info.value.kind == "invalid" and "NoSuchEngine" in info.value.message
+    finally:
+        client.release()
+
+
+def test_cancel_at_quit_interrupts_local_work(store):
+    client = GpuWorkerClient(engine=FAKE_ENGINE)
+    queue = queue_for(store, client, concurrency=2)
+    slow = ImageRequest("scene", "slow", "", [], 32, 32, options={"fake_delay": 30})
+    items = [ImageWork(Target(kind="illustration", id=i), slow, "fp") for i in IDS[:2]]
+    run_id = asyncio.run(queue.submit_images("Local", items))
+    deadline = time.monotonic() + WAIT
+    while client.pid is None or items_of(queue, run_id)[0] != "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    started = time.monotonic()
+    queue.stop("cancel")
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert time.monotonic() - started < WAIT  # nobody waited for the 30 s picture
+    assert items_of(queue, run_id) == ["cancelled", "cancelled"]
+    assert run_of(queue, run_id)["state"] == "cancelled"
+    assert client.pid is None
+
+
+def test_worker_exits_when_parent_closes_stdin():
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "bookcreator.jobs.gpu_worker", "--engine", FAKE_ENGINE],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        proc.stdin.close()
+        assert proc.wait(WAIT) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+# -------------------------------------------------------------------------- API
+
+TOKEN = "t0ken"
+PORT = 5556
+BASE = f"http://127.0.0.1:{PORT}"
+NEW_BOOK = {"title": "Job Book", "format_id": "square-picture-book", "style_id": "anime-film"}
+
+
+@pytest.fixture
+def api(tmp_path):
+    ctx = make_ctx(tmp_path)
+    app = create_app(ctx, TOKEN, PORT, web_dist=tmp_path / "no-dist")
+    with TestClient(app, base_url=BASE) as client:
+        client.headers.update({"X-BookCreator-Token": TOKEN})
+        book_id = client.post("/api/books", json=NEW_BOOK).json()["book_id"]
+        book = ctx.open_books[book_id]
+        book.store.save_revision("plan", make_plan())
+        yield client, ctx, book_id, book
+    ctx.shutdown()
+
+
+def test_api_progress_events(api):
+    client, ctx, book_id, book = api
+    provider = FakeImageProvider()
+    ctx.image_factory = lambda spec, secrets: provider
+    with client.websocket_connect(f"ws://127.0.0.1:{PORT}/api/events?book_id={book_id}") as ws:
+        run_id = asyncio.run(
+            book.queue.submit_images("Pictures", [work(book.store, i) for i in IDS[:3]])
+        )
+        seen = []
+        while not seen or seen[-1]["state"] not in ("complete", "failed", "cancelled", "unknown"):
+            event = ws.receive_json()
+            assert event["type"] == "job" and event["run_id"] == run_id
+            seen.append(event)
+    assert seen[-1]["state"] == "complete", seen[-1]
+    done = [e["done"] for e in seen]
+    assert done[0] == 0 and done[-1] == 3 and done == sorted(done)
+    assert all(e["total"] == 3 and e["book_id"] == book_id for e in seen)
+
+    snapshot = client.get(f"/api/books/{book_id}/jobs").json()
+    [run] = snapshot["runs"]
+    assert (run["run_id"], run["state"], run["done"]) == (run_id, "complete", 3)
+
+
+def test_job_routes(api):
+    client, ctx, book_id, book = api
+    provider = GatedProvider(gate={1})
+    ctx.image_factory = lambda spec, secrets: provider
+    base = f"/api/books/{book_id}/jobs"
+    run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, i) for i in IDS[:2]]))
+    assert provider.started.wait(WAIT)
+
+    reload = client.post(f"/api/books/{book_id}/reload")
+    assert reload.status_code == 409 and reload.json()["code"] == "jobs_running"
+
+    paused = client.post(f"{base}/pause")
+    assert paused.status_code == 200 and paused.json()["runs"][0]["state"] == "paused"
+    provider.proceed.set()
+    assert book.queue.wait_idle(WAIT)
+    assert client.post(f"/api/books/{book_id}/reload").status_code == 200
+
+    assert client.post(f"{base}/resume").json()["runs"][0]["state"] in ("pending", "running", "complete")
+    assert book.queue.wait_idle(WAIT)
+    assert client.get(base).json()["runs"][0]["state"] == "complete"
+    assert client.post(f"{base}/cancel").status_code == 200
+
+    nothing = client.post(f"{base}/{run_id}/retry-unknown")
+    assert nothing.status_code == 409
+    missing = client.post(f"{base}/20260101-000000-abcdef/retry-unknown")
+    assert missing.status_code == 404
+    assert client.post("/api/books/nope/jobs/pause").status_code == 404
+    assert client.post("/api/gpu/release").status_code == 200

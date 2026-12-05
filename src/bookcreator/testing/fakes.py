@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+from bookcreator.images.base import GenerationError
+
 
 class ScriptExhausted(RuntimeError):
     """The scripted LLM was asked for more replies than it was given."""
@@ -22,3 +30,34 @@ class ScriptedLLM:
                 f"{len(self.replies)} replies"
             )
         return self.replies[len(self.calls) - 1]
+
+
+class SlowFakeEngine:
+    """A GPU worker engine for tests (`bookcreator.testing.fakes:SlowFakeEngine`).
+
+    Request options steer it: `fake_delay` (seconds to wait), `fake_crash` (the worker process
+    dies mid-request) and `fake_error` (raise a `GenerationError` of that kind).
+    """
+
+    def __init__(self) -> None:
+        self.released = False
+
+    def generate(self, request: dict[str, Any], staging: Path) -> dict[str, Any]:
+        from PIL import Image
+
+        options = request.get("options") or {}
+        delay = float(options.get("fake_delay") or 0)
+        if delay:
+            time.sleep(delay)
+        if options.get("fake_crash"):
+            os._exit(3)
+        if options.get("fake_error"):
+            raise GenerationError("The fake engine refused this request", options["fake_error"])
+        digest = hashlib.sha256(f"{request['prompt']}|{request.get('seed')}".encode()).digest()
+        Image.new("RGB", (request["width"], request["height"]), tuple(digest[:3])).save(
+            staging, "PNG"
+        )
+        return {"model": "slow-fake", "settings": {"delay": delay}, "seed": request.get("seed")}
+
+    def release(self) -> None:
+        self.released = True

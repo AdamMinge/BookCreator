@@ -1,0 +1,221 @@
+"""Run records: what a run is, and its append-only log in `jobs/<run_id>.jsonl`.
+
+A run is one batch the author started. Its log starts with a `created` event holding every
+item's request snapshot, then records what happened, in order:
+
+    {"event": "created", "run_id", "label", "kind", "limit", "created_at", "items": [...]}
+    {"event": "request", "item": i, "attempt": n}      before every provider call (the count)
+    {"event": "retry", "item": i, "error": "..."}      a transient failure; the item waits again
+    {"event": "item", "item": i, "state": "...", "error": ..., "candidate": ...}
+    {"event": "run", "state": "...", "error": ...}
+
+Replaying the log rebuilds the run. An item left `running` (a request without an outcome) is
+one the app was interrupted during; the queue's reconcile decides what it became.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+log = logging.getLogger(__name__)
+
+JobState = Literal["pending", "running", "paused", "cancelled", "complete", "failed", "unknown"]
+ItemState = Literal["pending", "running", "complete", "failed", "unknown", "cancelled"]
+RunKind = Literal["images", "text"]
+
+FINAL_STATES: frozenset[str] = frozenset({"cancelled", "complete", "failed", "unknown"})
+LIVE_STATES: frozenset[str] = frozenset({"pending", "running"})
+JOBS_DIR = "jobs"
+RUN_ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+
+
+def new_run_id() -> str:
+    return f"{datetime.now(UTC):%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+
+
+@dataclass
+class TextWork:
+    """Text generation: `run()` makes the result (off the event loop), `commit(result)` stores it."""
+
+    kind: str
+    run: Callable[[], object]
+    commit: Callable[[object], None]
+
+
+@dataclass
+class Item:
+    index: int
+    label: str
+    target: str | None = None  # a target key; None for text work
+    request: dict[str, Any] | None = None  # an ImageRequest snapshot
+    fingerprint: str = ""
+    state: ItemState = "pending"
+    error: str | None = None
+    candidate: str | None = None
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "target": self.target,
+            "request": self.request,
+            "fingerprint": self.fingerprint,
+        }
+
+
+@dataclass
+class Run:
+    run_id: str
+    label: str
+    kind: RunKind
+    limit: int
+    items: list[Item]
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    state: JobState = "pending"
+    error: str | None = None
+    requests: int = 0
+    seq: int = 0  # bumped on every change, so the UI can tell older news from newer
+    text: TextWork | None = None  # in memory only: text work cannot outlive the app
+
+    def count(self, state: str) -> int:
+        return sum(item.state == state for item in self.items)
+
+    def summary(self) -> dict[str, Any]:
+        """What the UI shows (also the body of a `job` event). Honest: counts, never estimates."""
+        running = [item.label for item in self.items if item.state == "running"]
+        return {
+            "run_id": self.run_id,
+            "label": self.label,
+            "kind": self.kind,
+            "state": self.state,
+            "done": self.count("complete"),
+            "total": len(self.items),
+            "current": ", ".join(running) if running else None,
+            "error": self.error,
+            "requests": self.requests,
+            "limit": self.limit,
+            "failed": self.count("failed"),
+            "unknown": self.count("unknown"),
+            "created_at": self.created_at,
+            "seq": self.seq,
+        }
+
+    def created_event(self) -> dict[str, Any]:
+        return {
+            "event": "created",
+            "run_id": self.run_id,
+            "label": self.label,
+            "kind": self.kind,
+            "limit": self.limit,
+            "created_at": self.created_at,
+            "items": [item.record() for item in self.items],
+        }
+
+
+class RunLog:
+    """The `jobs/` folder of one book: one append-only JSON-lines file per run."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+
+    def path(self, run_id: str) -> Path:
+        if not RUN_ID_PATTERN.match(run_id):
+            raise ValueError(f"Invalid run id {run_id!r}")
+        return self.folder / f"{run_id}.jsonl"
+
+    def staging(self, run_id: str) -> Path:
+        """Where results wait between coming back and being stored as candidates."""
+        if not RUN_ID_PATTERN.match(run_id):
+            raise ValueError(f"Invalid run id {run_id!r}")
+        return self.folder / "staging" / run_id
+
+    def append(self, run_id: str, event: dict[str, Any]) -> None:
+        """Add one event. Each line is written whole and flushed to disk before returning."""
+        line = json.dumps(
+            {**event, "at": datetime.now(UTC).isoformat()}, ensure_ascii=False, sort_keys=True
+        )
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with open(self.path(run_id), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+    def load_all(self) -> list[Run]:
+        """Every readable run, oldest first. Damaged lines are skipped (a crash can cut the last)."""
+        runs = []
+        for path in sorted(self.folder.glob("*.jsonl")):
+            if not RUN_ID_PATTERN.match(path.stem):
+                continue
+            try:
+                run = self._replay(path)
+            except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+                log.warning("Ignoring unreadable job record %s: %s", path.name, exc)
+                continue
+            if run is not None:
+                runs.append(run)
+        runs.sort(key=lambda r: (r.created_at, r.run_id))
+        return runs
+
+    @staticmethod
+    def _events(path: Path) -> list[dict[str, Any]]:
+        events = []
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                log.warning("Skipping damaged line %d of %s", number, path.name)
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        return events
+
+    def _replay(self, path: Path) -> Run | None:
+        events = self._events(path)
+        if not events or events[0].get("event") != "created":
+            log.warning("Job record %s has no start; ignoring it", path.name)
+            return None
+        head = events[0]
+        run = Run(
+            run_id=path.stem,
+            label=str(head["label"]),
+            kind=head["kind"],
+            limit=int(head["limit"]),
+            created_at=str(head["created_at"]),
+            items=[
+                Item(
+                    index=i,
+                    label=str(item["label"]),
+                    target=item.get("target"),
+                    request=item.get("request"),
+                    fingerprint=str(item.get("fingerprint", "")),
+                )
+                for i, item in enumerate(head["items"])
+            ],
+        )
+        for event in events[1:]:
+            kind = event.get("event")
+            if kind == "request":
+                run.requests += 1
+                run.items[event["item"]].state = "running"
+            elif kind == "retry":
+                item = run.items[event["item"]]
+                item.state, item.error = "pending", event.get("error")
+            elif kind == "item":
+                item = run.items[event["item"]]
+                item.state = event["state"]
+                item.error = event.get("error")
+                item.candidate = event.get("candidate") or item.candidate
+            elif kind == "run":
+                run.state = event["state"]
+                run.error = event.get("error")
+        return run

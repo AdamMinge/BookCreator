@@ -37,12 +37,24 @@ def closest_size(width: int, height: int) -> tuple[int, int]:
     return min(SIZES, key=lambda s: abs(s[0] / s[1] - aspect))
 
 
+# A 429 with one of these codes means the account is out of money, not busy: retrying cannot help.
+_NO_QUOTA_CODES = {"insufficient_quota", "billing_hard_limit_reached"}
+
+
 def _error_text(response: httpx.Response, api_key: str) -> str:
     try:
         reason = response.json()["error"]["message"]
     except Exception:
         reason = response.text[:200]
     return scrub(str(reason), api_key)
+
+
+def _error_codes(response: httpx.Response) -> set[str]:
+    try:
+        error = response.json()["error"]
+        return {str(error.get(field)) for field in ("code", "type") if error.get(field)}
+    except Exception:
+        return set()
 
 
 def raise_for_status(response: httpx.Response, api_key: str) -> None:
@@ -54,6 +66,12 @@ def raise_for_status(response: httpx.Response, api_key: str) -> None:
     if status in (401, 403):
         raise GenerationError(
             f"OpenAI refused the API key ({status}). Check the key in Settings.", "auth"
+        )
+    if status == 429 and _error_codes(response) & _NO_QUOTA_CODES:
+        raise GenerationError(
+            "Your OpenAI account has no remaining quota. Add credit or raise the spending limit "
+            "in your OpenAI account, then try again.",
+            "auth",
         )
     if status == 429:
         raise GenerationError(f"OpenAI is busy or rate-limiting ({status}): {reason}", "transient")

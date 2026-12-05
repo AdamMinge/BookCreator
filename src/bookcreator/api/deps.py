@@ -64,7 +64,7 @@ def open_book(ctx: AppContext, path: Path) -> OpenBook:
                 "duplicate_book_id",
                 f"Another open book already uses the id {book_id!r}. Close it first.",
             )
-        book = OpenBook(store, ctx)
+        book = OpenBook.open(store, ctx)
         ctx.open_books[book_id] = book
         return book
 
