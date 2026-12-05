@@ -63,6 +63,7 @@ def list_formats(user_dir: Path) -> list[FormatPreset]:
 
 
 def _save(user_dir: Path, kind: Kind, preset: StylePreset | FormatPreset) -> None:
+    preset = type(preset).model_validate(preset.model_dump())  # reject ids like "../x"
     directory = Path(user_dir) / _SUBDIR[kind]
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{preset.id}.yaml"

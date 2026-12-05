@@ -271,3 +271,41 @@ def test_validate_bubble_line_index_and_panel_speaker():
     )
     errors = validate_plan(spec, make_draft(1), plan)
     assert any("line_index" in e for e in errors)
+
+
+# ------------------------------------------------------------------ hardening
+
+
+@pytest.mark.parametrize(
+    "key", ["view/max/", "design/max/..", "view/max", "view/max/Face", "design/max/face",
+            "illustration/p1/face", "view/max/" + "a" * 33, "view/max/1x"]
+)
+def test_target_role_rules(key):
+    with pytest.raises(ValueError):
+        Target.parse(key)
+
+
+def test_target_role_valid():
+    assert Target.parse("view/max/face_left").role == "face_left"
+
+
+def test_numeric_bounds():
+    spec = make_spec()
+    data = spec.model_dump()
+    for field, bad in [("content_pages", 0), ("page_size", "nope"), ("age_range", (8, 3))]:
+        with pytest.raises(ValidationError):
+            BookSpec.model_validate({**data, field: bad})
+    BookSpec.model_validate({**data, "age_range": (3, 8)})
+    BookSpec.model_validate({**data, "age_range": (5, 5)})
+    for field in ["design_versions", "illustration_versions", "pilot_count",
+                  "max_requests_per_run"]:
+        with pytest.raises(ValidationError):
+            GenerationSettings.model_validate({**data["generation"], field: 0})
+    for bad in (0, -1):
+        with pytest.raises(ValidationError):
+            Illustration(id="i1", description="d", aspect_ratio=bad)
+    fmt = data["format"]
+    with pytest.raises(ValidationError):
+        FormatPreset.model_validate({**fmt, "page_sizes": {"sq": (0, 210)}})
+    with pytest.raises(ValidationError):
+        FormatPreset.model_validate({**fmt, "page_sizes": {"sq": (210, -5)}})

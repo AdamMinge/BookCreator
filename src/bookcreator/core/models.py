@@ -4,11 +4,21 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveFloat,
+    PositiveInt,
+    StringConstraints,
+    model_validator,
+)
 
 ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 
 Id = Annotated[str, StringConstraints(pattern=ID_PATTERN)]
+
+ROLE_PATTERN = r"^[a-z][a-z_]{0,31}$"
 
 TemplateId = Literal[
     "image_above_text",
@@ -69,7 +79,7 @@ class FormatPreset(_Model):
     name: str
     description: str
     kind: Literal["picture_book", "comic"]
-    page_sizes: dict[str, tuple[float, float]]  # millimetres (width, height)
+    page_sizes: dict[str, tuple[PositiveFloat, PositiveFloat]]  # millimetres (width, height)
     default_page_size: str
     bleed_mm: float = 3
     safe_margin_mm: float = 10
@@ -96,10 +106,10 @@ class GenerationSettings(_Model):
     openai_model: str
     openai_quality: Literal["low", "medium", "high"] = "medium"
     local_engine: str
-    design_versions: int = 3
-    illustration_versions: int = 3
-    pilot_count: int = 3
-    max_requests_per_run: int = 100
+    design_versions: PositiveInt = 3
+    illustration_versions: PositiveInt = 3
+    pilot_count: PositiveInt = 3
+    max_requests_per_run: PositiveInt = 100
     share_photos_with_openai: bool = False
 
 
@@ -137,7 +147,7 @@ class BookSpec(_Model):
     language: str = "en"
     audience: str = ""
     age_range: tuple[int, int] | None = None
-    content_pages: int = 12
+    content_pages: PositiveInt = 12
     page_size: str
     dedication: str = ""
     end_text: str = ""
@@ -146,6 +156,14 @@ class BookSpec(_Model):
     style: StylePreset
     format: FormatPreset
     generation: GenerationSettings
+
+    @model_validator(mode="after")
+    def _consistent(self) -> BookSpec:
+        if self.age_range is not None and self.age_range[0] > self.age_range[1]:
+            raise ValueError("age_range must be ascending")
+        if self.page_size not in self.format.page_sizes:
+            raise ValueError(f"page_size {self.page_size!r} is not a size of the format")
+        return self
 
 
 # ----------------------------------------------------------------------- story
@@ -238,7 +256,7 @@ class Illustration(_Model):
     kind: Literal["scene", "cover", "back_cover"] = "scene"
     description: str
     cast: list[CastMember] = Field(default_factory=list)
-    aspect_ratio: float
+    aspect_ratio: PositiveFloat
 
 
 class PagePlan(_Model):
@@ -252,7 +270,15 @@ class PagePlan(_Model):
 class Target(_Model):
     kind: Literal["design", "view", "illustration"]
     id: Id
-    role: str | None = None
+    role: Annotated[str, StringConstraints(pattern=ROLE_PATTERN)] | None = None
+
+    @model_validator(mode="after")
+    def _role_matches_kind(self) -> Target:
+        if self.kind == "view" and self.role is None:
+            raise ValueError("a view target needs a role")
+        if self.kind != "view" and self.role is not None:
+            raise ValueError(f"a {self.kind} target cannot have a role")
+        return self
 
     @property
     def key(self) -> str:

@@ -77,3 +77,17 @@ def test_invalid_user_file_is_skipped_with_warning(tmp_path, caplog):
     assert {s.id for s in styles} == STYLE_IDS
     assert "broken.yaml" in caplog.text
     assert "wrong-shape.yaml" in caplog.text
+
+
+def test_save_revalidates_preset(tmp_path):
+    import pydantic
+
+    user = tmp_path / "user"
+    style = list_styles(tmp_path)[0]
+    fmt = list_formats(tmp_path)[0]
+    with pytest.raises(pydantic.ValidationError):
+        save_user_style(user, style.model_copy(update={"id": "../x"}))
+    with pytest.raises(pydantic.ValidationError):
+        save_user_format(user, fmt.model_copy(update={"id": "../x"}))
+    assert not user.exists()
+    assert not (tmp_path / "x.yaml").exists()
