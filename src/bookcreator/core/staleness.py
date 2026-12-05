@@ -1,0 +1,203 @@
+"""Fingerprints and staleness: what is fresh, stale or accepted-as-is, and where the book stands.
+
+A fingerprint is a hash of only the inputs that affect a result. Staleness is fingerprint
+inequality, so changing an earlier input never deletes anything: dependent items are just marked
+stale and the user decides. "Accept as is" records the current fingerprint, which keeps a stale
+item usable until its inputs change again.
+
+Illustration candidates carry the fingerprint they were generated from in
+`metadata["fingerprint"]` (`Candidate.fingerprint` is the hash of the image bytes, used by export).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Literal
+
+from bookcreator.core.models import Character, PagePlan, StylePreset
+from bookcreator.core.store import BookError, BookStore, sha256_file
+
+PROMPT_VERSION = 1
+
+Status = Literal["missing", "fresh", "stale", "accepted"]
+
+_REFERENCES_PREFIX = "references/"
+_ILLUSTRATION_PREFIX = "illustration/"
+
+
+def fingerprint(obj: Any) -> str:
+    """SHA-256 of the canonical JSON of `obj` (sorted keys, compact, unescaped unicode)."""
+    text = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def style_image_fields(style: StylePreset) -> dict:
+    """The parts of a style that change how images look (not its name, sample or version)."""
+    return {
+        "prompt": style.prompt,
+        "avoid": style.avoid,
+        "palette": list(style.palette),
+        "local": style.local,
+        "openai_prompt": style.openai_prompt,
+    }
+
+
+# ------------------------------------------------------------------------ lookups
+
+
+def _character(store: BookStore, character_id: str) -> Character | None:
+    return next((c for c in store.spec.characters if c.id == character_id), None)
+
+
+def _current_plan(store: BookStore) -> PagePlan | None:
+    plan = store.load_revision("plan")
+    assert plan is None or isinstance(plan, PagePlan)
+    return plan
+
+
+def _photo_hash(store: BookStore, rel: str) -> str:
+    try:
+        return sha256_file(store.path(rel))
+    except (OSError, BookError):
+        return "missing"
+
+
+# ------------------------------------------------------------------ fingerprints
+
+
+def reference_inputs_fingerprint(store: BookStore, character_id: str) -> str:
+    """Inputs of a character's reference images; stored in `ReferenceSet` when approved."""
+    character = _character(store, character_id)
+    if character is None:
+        raise BookError(f"No character {character_id!r} in this book")
+    return fingerprint(
+        {
+            "description": character.description,
+            "kind": character.kind,
+            "outfits": character.outfits,
+            "photos": sorted(_photo_hash(store, rel) for rel in character.photos),
+            "style": style_image_fields(store.spec.style),
+        }
+    )
+
+
+def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
+    character = _character(store, character_id)
+    if character is None:
+        return {"character": character_id, "missing": True}
+    references = store.state.references.get(character_id)
+    return {
+        "character": character_id,
+        "description": character.description,
+        "outfit": character.outfits.get(outfit),
+        # photos shape the references, so a photo change stales the scenes with that character
+        "photos": sorted(_photo_hash(store, rel) for rel in character.photos),
+        "references": references.hashes if references else None,
+    }
+
+
+def illustration_fingerprint(store: BookStore, illustration_id: str) -> str:
+    """Inputs of one illustration. Excludes provider, model and narration on purpose."""
+    plan = _current_plan(store)
+    illustration = None
+    if plan is not None:
+        illustration = next((i for i in plan.illustrations if i.id == illustration_id), None)
+    if illustration is None:
+        raise BookError(f"No illustration {illustration_id!r} in the current page plan")
+    return fingerprint(
+        {
+            "description": illustration.description,
+            "aspect_ratio": illustration.aspect_ratio,
+            "cast": [_cast_inputs(store, m.character_id, m.outfit) for m in illustration.cast],
+            "style": style_image_fields(store.spec.style),
+            "prompt_version": PROMPT_VERSION,
+        }
+    )
+
+
+# ---------------------------------------------------------------------- statuses
+
+
+def _status(store: BookStore, key: str, recorded: str | None, current: str) -> Status:
+    if recorded is None:
+        return "missing"
+    if recorded == current:
+        return "fresh"
+    if store.state.accepted_stale.get(key) == current:
+        return "accepted"
+    return "stale"
+
+
+def references_status(store: BookStore, character_id: str) -> Status:
+    references = store.state.references.get(character_id)
+    if references is None:
+        return "missing"
+    return _status(
+        store,
+        f"{_REFERENCES_PREFIX}{character_id}",
+        references.fingerprint,
+        reference_inputs_fingerprint(store, character_id),
+    )
+
+
+def illustration_status(store: BookStore, illustration_id: str) -> Status:
+    key = f"{_ILLUSTRATION_PREFIX}{illustration_id}"
+    current = illustration_fingerprint(store, illustration_id)
+    selected = store.selected(key)
+    if selected is None:
+        return "missing"
+    # A candidate without a recorded fingerprint can never match, so it reads as stale.
+    return _status(store, key, str(selected.metadata.get("fingerprint", "")), current)
+
+
+def accept_stale(store: BookStore, target_key: str) -> None:
+    """Keep a stale item usable ("accept as is") until its inputs change again."""
+    if target_key.startswith(_REFERENCES_PREFIX):
+        character_id = target_key[len(_REFERENCES_PREFIX) :]
+        if _character(store, character_id) is None:
+            raise BookError(f"No character {character_id!r} in this book")
+        if references_status(store, character_id) == "missing":
+            raise BookError(f"{character_id} has no approved references to accept")
+        current = reference_inputs_fingerprint(store, character_id)
+    elif target_key.startswith(_ILLUSTRATION_PREFIX):
+        illustration_id = target_key[len(_ILLUSTRATION_PREFIX) :]
+        if illustration_status(store, illustration_id) == "missing":
+            raise BookError(f"Illustration {illustration_id} has no chosen image to accept")
+        current = illustration_fingerprint(store, illustration_id)
+    else:
+        raise BookError(f"Cannot accept {target_key!r} as is")
+    store.state.accepted_stale[target_key] = current
+    store.save_state()
+
+
+# ---------------------------------------------------------------------- progress
+
+
+def book_progress(store: BookStore) -> dict:
+    """Where the book stands: the next unfinished step and a one-line label for it."""
+    characters = store.spec.characters
+    ref_statuses = [references_status(store, c.id) for c in characters]
+    plan = _current_plan(store)
+    ill_statuses = [illustration_status(store, i.id) for i in plan.illustrations] if plan else []
+
+    usable = ("fresh", "accepted")
+    chars_ready = sum(s in usable for s in ref_statuses)
+    chosen = sum(s in usable for s in ill_statuses)
+    stale = sum(s == "stale" for s in ref_statuses + ill_statuses)
+
+    if not characters or chars_ready < len(characters):
+        step, done, total = "characters", chars_ready, len(characters)
+        label = f"Characters {done}/{total} ready" if characters else "Add your characters"
+    elif store.state.current.get("story") is None:
+        step, done, total, label = "story", 0, 1, "Write the story"
+    elif plan is None:
+        step, done, total, label = "pages", 0, 1, "Plan the pages"
+    elif chosen < len(ill_statuses):
+        step, done, total = "illustrations", chosen, len(ill_statuses)
+        label = f"Illustrations {done}/{total} chosen"
+    else:
+        # Nothing in the store records unfinished layout, so a complete book is ready to export.
+        step, done, total, label = "export", chosen, len(ill_statuses), "Ready to export"
+
+    return {"step": step, "chosen": done, "total": total, "stale": stale, "label": label}
