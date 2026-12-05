@@ -1,0 +1,13 @@
+id: flat-vector
+name: Flat vector
+description: Clean geometric shapes, flat bright colour and no outlines, modern and playful.
+prompt: >-
+  Modern flat vector illustration: simple geometric shapes, flat bright colour fills,
+  no outlines, minimal shading, generous clean negative space, cheerful friendly
+  characters with simplified features, tidy balanced composition.
+avoid: photorealism, gradients, heavy texture, outlines, clutter, text, watermark
+palette: ["#ff6b6b", "#ffd93d", "#6bcb77", "#4d96ff", "#fdf6ec"]
+sample: null
+local: {}
+openai_prompt: ""
+version: 1

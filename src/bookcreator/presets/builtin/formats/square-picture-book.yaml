@@ -1,0 +1,23 @@
+id: square-picture-book
+name: Square picture book
+description: A 21 x 21 cm picture book with a picture and a few lines of text on every page.
+kind: picture_book
+page_sizes:
+  21x21: [210, 210]
+default_page_size: 21x21
+bleed_mm: 3
+safe_margin_mm: 10
+templates: [image_above_text, image_beside_text, full_page_caption, spread]
+typography:
+  font: serif
+  body_pt: 16
+  min_pt: 11
+  line_height: 1.35
+comic: null
+front_matter:
+  cover: true
+  title_page: true
+  dedication: false
+  end_page: false
+  back_cover: false
+version: 1

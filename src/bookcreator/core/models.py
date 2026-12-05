@@ -1,0 +1,296 @@
+"""Pydantic models shared by the whole app: presets, book settings, story, page plan, state."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
+
+Id = Annotated[str, StringConstraints(pattern=ID_PATTERN)]
+
+TemplateId = Literal[
+    "image_above_text",
+    "image_beside_text",
+    "full_page_caption",
+    "spread",
+    "comic_1",
+    "comic_2",
+    "comic_3",
+    "comic_4",
+]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# --------------------------------------------------------------------- presets
+
+
+class StylePreset(_Model):
+    id: Id
+    name: str
+    description: str
+    prompt: str
+    avoid: str
+    palette: list[str]
+    sample: str | None = None
+    local: dict = Field(default_factory=dict)
+    openai_prompt: str = ""
+    version: int = 1
+
+
+class Typography(_Model):
+    font: Literal["serif", "sans", "comic"] = "serif"
+    body_pt: float = 16
+    min_pt: float = 11
+    line_height: float = 1.35
+
+
+class ComicSettings(_Model):
+    panels_min: int = 1
+    panels_max: int = 4
+    gutter_mm: float = 4
+    reading: Literal["ltr", "rtl"] = "ltr"
+
+
+class FrontMatter(_Model):
+    cover: bool = True
+    title_page: bool = True
+    dedication: bool = False
+    end_page: bool = False
+    back_cover: bool = False
+
+
+class FormatPreset(_Model):
+    id: Id
+    name: str
+    description: str
+    kind: Literal["picture_book", "comic"]
+    page_sizes: dict[str, tuple[float, float]]  # millimetres (width, height)
+    default_page_size: str
+    bleed_mm: float = 3
+    safe_margin_mm: float = 10
+    templates: list[TemplateId]
+    typography: Typography
+    comic: ComicSettings | None = None
+    front_matter: FrontMatter
+    version: int = 1
+
+    @model_validator(mode="after")
+    def _default_size_exists(self) -> FormatPreset:
+        if self.default_page_size not in self.page_sizes:
+            raise ValueError(f"default_page_size {self.default_page_size!r} is not in page_sizes")
+        return self
+
+
+# --------------------------------------------------------------- book settings
+
+
+class GenerationSettings(_Model):
+    text_provider: str
+    text_model: str | None = None
+    image_provider: Literal["openai", "local"]
+    openai_model: str
+    openai_quality: Literal["low", "medium", "high"] = "medium"
+    local_engine: str
+    design_versions: int = 3
+    illustration_versions: int = 3
+    pilot_count: int = 3
+    max_requests_per_run: int = 100
+    share_photos_with_openai: bool = False
+
+
+class Character(_Model):
+    id: Id
+    name: str
+    kind: Literal["human", "animal", "other"] = "human"
+    role: str = ""
+    description: str = ""
+    personality: str = ""
+    outfits: dict[str, str] = Field(default_factory=lambda: {"everyday": ""})
+    default_outfit: str = "everyday"
+    photos: list[str] = Field(default_factory=list)
+    use_photos_with_openai: bool = False
+
+    @model_validator(mode="after")
+    def _default_outfit_exists(self) -> Character:
+        if self.default_outfit not in self.outfits:
+            raise ValueError(f"default_outfit {self.default_outfit!r} is not one of the outfits")
+        return self
+
+
+class StoryInputs(_Model):
+    premise: str = ""
+    tone: str = ""
+    themes: list[str] = Field(default_factory=list)
+    must_include: list[str] = Field(default_factory=list)
+    avoid: list[str] = Field(default_factory=list)
+
+
+class BookSpec(_Model):
+    schema_version: Literal[1] = 1
+    id: Id
+    title: str
+    language: str = "en"
+    audience: str = ""
+    age_range: tuple[int, int] | None = None
+    content_pages: int = 12
+    page_size: str
+    dedication: str = ""
+    end_text: str = ""
+    story: StoryInputs
+    characters: list[Character]
+    style: StylePreset
+    format: FormatPreset
+    generation: GenerationSettings
+
+
+# ----------------------------------------------------------------------- story
+
+
+class Line(_Model):
+    speaker: Id
+    text: str
+
+
+class CastMember(_Model):
+    character_id: Id
+    outfit: str
+
+
+class OutlineBeat(_Model):
+    id: Id
+    summary: str
+
+
+class Outline(_Model):
+    title_suggestion: str
+    beats: list[OutlineBeat]
+    continuity: list[str]
+
+
+class Beat(_Model):
+    id: Id
+    narration: str = ""
+    lines: list[Line] = Field(default_factory=list)
+    action: str
+    location: str = ""
+    time: str = "day"
+    cast: list[CastMember] = Field(default_factory=list)
+
+
+class StoryDraft(_Model):
+    outline: Outline
+    beats: list[Beat]
+
+
+# ------------------------------------------------------------------- page plan
+
+Unit = Annotated[float, Field(ge=0, le=1)]
+
+
+class Crop(_Model):
+    focus_x: Unit = 0.5
+    focus_y: Unit = 0.5
+    zoom: Annotated[float, Field(ge=1, le=4)] = 1
+
+
+class Bubble(_Model):
+    """Speech bubble in normalized (0-1) panel coordinates; the body must fit in the panel."""
+
+    id: Id
+    line_index: int
+    x: Unit
+    y: Unit
+    w: Unit
+    h: Unit
+    tail_x: Unit
+    tail_y: Unit
+
+    @model_validator(mode="after")
+    def _fits_panel(self) -> Bubble:
+        if self.x + self.w > 1 + 1e-9 or self.y + self.h > 1 + 1e-9:
+            raise ValueError("bubble body must fit inside the panel")
+        return self
+
+
+class Panel(_Model):
+    id: Id
+    beat_ids: list[Id]
+    illustration_id: Id
+    narration: str = ""
+    lines: list[Line] = Field(default_factory=list)
+    bubbles: list[Bubble] = Field(default_factory=list)
+    crop: Crop = Field(default_factory=Crop)
+
+
+class Page(_Model):
+    id: Id
+    template: TemplateId
+    panels: list[Panel]
+
+
+class Illustration(_Model):
+    id: Id
+    kind: Literal["scene", "cover", "back_cover"] = "scene"
+    description: str
+    cast: list[CastMember] = Field(default_factory=list)
+    aspect_ratio: float
+
+
+class PagePlan(_Model):
+    pages: list[Page]
+    illustrations: list[Illustration]
+
+
+# ------------------------------------------------------------ candidates, state
+
+
+class Target(_Model):
+    kind: Literal["design", "view", "illustration"]
+    id: Id
+    role: str | None = None
+
+    @property
+    def key(self) -> str:
+        parts = [self.kind, self.id]
+        if self.role is not None:
+            parts.append(self.role)
+        return "/".join(parts)
+
+    @classmethod
+    def parse(cls, key: str) -> Target:
+        parts = key.split("/")
+        if len(parts) not in (2, 3):
+            raise ValueError(f"invalid target key {key!r}")
+        kind, id_, *role = parts
+        return cls.model_validate({"kind": kind, "id": id_, "role": role[0] if role else None})
+
+
+class Candidate(_Model):
+    id: Id
+    target: str
+    path: str
+    created_at: str
+    fingerprint: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ReferenceSet(_Model):
+    revision: str
+    files: dict[str, str]
+    hashes: dict[str, str]
+    fingerprint: str
+
+
+class BookState(_Model):
+    current: dict[str, str] = Field(default_factory=dict)
+    approvals: dict[str, str] = Field(default_factory=dict)
+    selections: dict[str, str] = Field(default_factory=dict)
+    selection_history: list[dict[str, str]] = Field(default_factory=list)
+    references: dict[str, ReferenceSet] = Field(default_factory=dict)
+    accepted_stale: dict[str, str] = Field(default_factory=dict)
+    pilot_ok: str | None = None

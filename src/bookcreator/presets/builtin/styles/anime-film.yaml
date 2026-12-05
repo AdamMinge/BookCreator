@@ -1,0 +1,13 @@
+id: anime-film
+name: Anime film
+description: Lush hand-painted backgrounds and expressive characters, like a cinematic animated feature.
+prompt: >-
+  Hand-painted Japanese animated film look: clean confident line work, soft cel shading,
+  large expressive eyes, lush detailed painted backgrounds with luminous skies and
+  drifting clouds, warm golden light, gentle atmospheric depth, rich but harmonious colour.
+avoid: photorealism, 3D render, harsh outlines, muddy colours, text, watermark, signature
+palette: ["#7fb7e6", "#f6d38a", "#7dbb8b", "#e98f7a", "#2f3e5c"]
+sample: null
+local: {}
+openai_prompt: ""
+version: 1

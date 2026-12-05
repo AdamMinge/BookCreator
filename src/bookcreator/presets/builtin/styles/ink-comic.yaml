@@ -1,0 +1,13 @@
+id: ink-comic
+name: Ink comic
+description: Bold black ink lines with flat colour and dynamic compositions, made for comics.
+prompt: >-
+  Comic book illustration: bold confident black ink outlines with varied line weight,
+  crisp hatching for shadow, flat saturated colours with simple cel shading, dynamic
+  camera angles, strong silhouettes and clear readable action.
+avoid: photorealism, soft blurry painting, text, speech bubbles, captions, watermark
+palette: ["#1b1b1f", "#e63946", "#f4d35e", "#2a9d8f", "#f1faee"]
+sample: null
+local: {}
+openai_prompt: ""
+version: 1

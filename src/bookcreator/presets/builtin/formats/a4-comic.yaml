@@ -1,0 +1,27 @@
+id: a4-comic
+name: A4 comic
+description: A portrait A4 comic with one to four panels per page and speech bubbles.
+kind: comic
+page_sizes:
+  A4: [210, 297]
+default_page_size: A4
+bleed_mm: 3
+safe_margin_mm: 10
+templates: [comic_1, comic_2, comic_3, comic_4]
+typography:
+  font: comic
+  body_pt: 12
+  min_pt: 11
+  line_height: 1.25
+comic:
+  panels_min: 1
+  panels_max: 4
+  gutter_mm: 4
+  reading: ltr
+front_matter:
+  cover: true
+  title_page: true
+  dedication: false
+  end_page: false
+  back_cover: false
+version: 1

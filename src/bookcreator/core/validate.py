@@ -1,0 +1,113 @@
+"""Plan validation: returns user-readable errors, never raises for plan problems."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+
+from bookcreator.core.models import BookSpec, ComicSettings, PagePlan, StoryDraft
+
+
+def _duplicates(label: str, ids: Iterable[str]) -> list[str]:
+    return [f"duplicate {label} id {i}" for i, n in Counter(ids).items() if n > 1]
+
+
+def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str]:
+    errors: list[str] = []
+    characters = {c.id: c for c in spec.characters}
+
+    # Duplicate ids
+    errors += _duplicates("character", (c.id for c in spec.characters))
+    errors += _duplicates("outline beat", (b.id for b in draft.outline.beats))
+    errors += _duplicates("beat", (b.id for b in draft.beats))
+    errors += _duplicates("page", (p.id for p in plan.pages))
+    errors += _duplicates("panel", (pn.id for p in plan.pages for pn in p.panels))
+    errors += _duplicates("illustration", (i.id for i in plan.illustrations))
+    for page in plan.pages:
+        for panel in page.panels:
+            errors += _duplicates(f"bubble in panel {panel.id},", (b.id for b in panel.bubbles))
+
+    # Speakers, cast and outfits
+    def check_cast(where: str, cast) -> None:
+        for member in cast:
+            char = characters.get(member.character_id)
+            if char is None:
+                errors.append(f"{where}: unknown character {member.character_id}")
+            elif member.outfit not in char.outfits:
+                errors.append(
+                    f"{where}: unknown outfit {member.outfit} for {member.character_id}"
+                )
+
+    def check_lines(where: str, lines) -> None:
+        for line in lines:
+            if line.speaker not in characters:
+                errors.append(f"{where}: unknown speaker {line.speaker}")
+
+    for beat in draft.beats:
+        check_lines(f"beat {beat.id}", beat.lines)
+        check_cast(f"beat {beat.id}", beat.cast)
+    for illustration in plan.illustrations:
+        check_cast(f"illustration {illustration.id}", illustration.cast)
+
+    # Pages, templates, panels
+    comic = spec.format.comic or ComicSettings()
+    illustration_ids = {i.id for i in plan.illustrations}
+    total_pages = 0
+    for page in plan.pages:
+        total_pages += 2 if page.template == "spread" else 1
+        if page.template not in spec.format.templates:
+            errors.append(f"page {page.id}: template {page.template} is not available in this format")
+        n = len(page.panels)
+        if page.template.startswith("comic_"):
+            want = int(page.template.removeprefix("comic_"))
+            if n != want:
+                errors.append(f"page {page.id}: template {page.template} needs {want} panels, has {n}")
+            if not comic.panels_min <= want <= comic.panels_max:
+                errors.append(
+                    f"page {page.id}: template {page.template} is outside the format's "
+                    f"{comic.panels_min}-{comic.panels_max} panels per page"
+                )
+        elif n != 1:
+            errors.append(f"page {page.id}: template {page.template} needs exactly 1 panel, has {n}")
+        for panel in page.panels:
+            if panel.illustration_id not in illustration_ids:
+                errors.append(f"panel {panel.id}: unknown illustration {panel.illustration_id}")
+            check_lines(f"panel {panel.id}", panel.lines)
+            for bubble in panel.bubbles:
+                if not 0 <= bubble.line_index < len(panel.lines):
+                    errors.append(
+                        f"panel {panel.id}: bubble {bubble.id} line_index {bubble.line_index} "
+                        f"has no matching line"
+                    )
+
+    if total_pages != spec.content_pages:
+        errors.append(
+            f"the plan has {total_pages} content pages but the book needs {spec.content_pages} "
+            f"(a spread counts as 2)"
+        )
+
+    # Beat coverage and order
+    beat_index = {b.id: i for i, b in enumerate(draft.beats)}
+    covered: set[str] = set()
+    last = -1
+    out_of_order = False
+    for page in plan.pages:
+        for panel in page.panels:
+            for beat_id in panel.beat_ids:
+                if beat_id not in beat_index:
+                    errors.append(f"panel {panel.id}: unknown beat {beat_id}")
+                    continue
+                covered.add(beat_id)
+                idx = beat_index[beat_id]
+                if idx < last and not out_of_order:
+                    out_of_order = True
+                    errors.append(
+                        f"panel {panel.id}: beat {beat_id} is out of order; beats must appear "
+                        f"in story order"
+                    )
+                last = max(last, idx)
+    for beat in draft.beats:
+        if beat.id not in covered:
+            errors.append(f"beat {beat.id} does not appear in any panel")
+
+    return errors

@@ -1,20 +1,20 @@
 [project]
 name = "bookcreator"
 version = "0.1.0"
-description = "Create custom printed children's picture books from a story idea and photos."
+description = "Create illustrated picture books and comics with AI, from a desktop app."
 requires-python = ">=3.12,<3.13"
 dependencies = [
-  "typer>=0.12",
-  "rich>=13",
   "pydantic>=2.6",
   "pyyaml>=6",
   "pillow>=11.3",
-  "opencv-python-headless>=4.9,<5",
-  "weasyprint>=62",
-  "anthropic>=0.40",
   "httpx>=0.27",
-  "questionary>=2.0",
-  "python-dotenv>=1.0",
+  "anthropic>=0.40",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pywebview[qt]>=5",
+  "keyring>=25",
+  "platformdirs>=4",
+  "weasyprint>=62",
 ]
 
 [project.optional-dependencies]
@@ -23,15 +23,14 @@ local = [
   "diffusers",
   "transformers",
   "accelerate",
-  "peft",
   "safetensors",
 ]
 
 [project.scripts]
-bookcreator = "bookcreator.cli:app"
+bookcreator = "bookcreator.app:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "pypdf>=4"]
+dev = ["pytest>=8", "pypdf>=4", "httpx"]
 
 [build-system]
 requires = ["hatchling"]
@@ -42,5 +41,5 @@ packages = ["src/bookcreator"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-m 'not gpu'"
+addopts = "-m 'not gpu' --import-mode=importlib"
 markers = ["gpu: needs the local GPU and downloaded models"]
