@@ -52,7 +52,8 @@ def _character(store: BookStore, character_id: str) -> Character | None:
 
 def _current_plan(store: BookStore) -> PagePlan | None:
     plan = store.load_revision("plan")
-    assert plan is None or isinstance(plan, PagePlan)
+    if plan is not None and not isinstance(plan, PagePlan):
+        raise BookError("The current page plan is not a page plan")
     return plan
 
 

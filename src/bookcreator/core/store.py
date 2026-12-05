@@ -211,6 +211,22 @@ class BookStore:
             raise
         return store
 
+    @classmethod
+    def peek(cls, root: Path) -> BookStore:
+        """Open a book read-only for a quick look: takes no lock and writes nothing.
+
+        Meant for listings (the library). It works even while another window has the book open.
+        """
+        root = Path(root)
+        try:
+            raw = (root / BOOK_FILE).read_bytes()
+        except OSError as exc:
+            raise BookError("Not a BookCreator book") from exc
+        store = cls(root, _parse_spec(raw), _sha256_bytes(raw), None)
+        store._load_state()
+        store._scan_candidates()
+        return store
+
     def close(self) -> None:
         self._closed = True
         self.read_only = True

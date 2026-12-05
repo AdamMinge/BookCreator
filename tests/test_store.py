@@ -427,3 +427,22 @@ def test_add_candidate_removes_png_when_sidecar_write_fails(tmp_path, store, mon
     monkeypatch.undo()
     assert list((store.root / "images").rglob("*.png")) == []
     assert store.candidates(ILLUSTRATION.key) == []
+
+
+def test_peek_is_read_only_and_takes_no_lock(tmp_path, spec):
+    BookStore.create(tmp_path / "peek-book", spec).close()
+    root = tmp_path / "peek-book"
+    (root / ".bookcreator.lock").unlink()
+    before = sorted(p.name for p in root.rglob("*"))
+    with BookStore.open(root) as holder:  # a writable store elsewhere does not matter
+        peeked = BookStore.peek(root)
+        assert peeked.read_only is True
+        assert peeked.spec.title == "My Book"
+        assert holder.read_only is False
+    (root / ".bookcreator.lock").unlink()
+    peeked = BookStore.peek(root)
+    assert sorted(p.name for p in root.rglob("*")) == before
+    with pytest.raises(BookError):
+        peeked.save_state()
+    with pytest.raises(BookError):
+        BookStore.peek(tmp_path / "nowhere")
