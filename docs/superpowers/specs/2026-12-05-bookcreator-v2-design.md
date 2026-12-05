@@ -1,6 +1,6 @@
 # BookCreator v2 design
 
-Status: proposed design for approval, 2026-12-05.
+Status: approved by the author, 2026-12-05.
 
 ## Purpose and agreed direction
 
