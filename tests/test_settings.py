@@ -407,7 +407,9 @@ def test_library_shows_the_chosen_cover(tmp_path, make_book):
 
 
 def test_default_context_reads_but_does_not_write(tmp_path):
-    from bookcreator.context import AppContext, BackendNotConfigured, default_context
+    from bookcreator.context import AppContext, default_context
+    from bookcreator.images.base import GenerationError
+    from bookcreator.images.openai import OpenAIImageProvider
 
     config = tmp_path / "config"
     ctx = default_context(config)
@@ -427,8 +429,23 @@ def test_default_context_reads_but_does_not_write(tmp_path):
 
     with pytest.raises(TextError, match="Anthropic"):
         ctx.text_factory(spec, NoKeys())  # the real factory: no key, so it says so
-    with pytest.raises(BackendNotConfigured):
-        ctx.image_factory(spec, ctx.secrets)
+
+    class Keys:
+        def get(self, name):
+            return "sk-test-key-123456" if name == "openai_api_key" else None
+
+    with pytest.raises(GenerationError, match="OpenAI API key") as info:
+        ctx.image_factory(spec, NoKeys())
+    assert info.value.kind == "auth"
+    provider = ctx.image_factory(spec, Keys())
+    assert isinstance(provider, OpenAIImageProvider)
+    assert (provider.model, provider.quality) == (spec.generation.openai_model, spec.generation.openai_quality)
+    assert "sk-test" not in repr(provider)
+    local = spec.model_copy(deep=True)
+    local.generation.image_provider = "local"
+    with pytest.raises(GenerationError, match="Local image engine is not installed yet") as info:
+        ctx.image_factory(local, Keys())  # never OpenAI for a local book
+    assert info.value.kind == "invalid"
     assert default_context(config).open_books is not ctx.open_books
 
 

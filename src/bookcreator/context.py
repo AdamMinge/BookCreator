@@ -1,7 +1,7 @@
 """The application context: everything the API needs, built once at startup.
 
 Backends are created per book by factories, so a book's own settings pick the provider and model.
-Until the image providers exist the default image factory raises `BackendNotConfigured`.
+The image factory never returns OpenAI for a local book.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.models import BookSpec
+from bookcreator.images.base import GenerationError
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, default_config_dir, load_prefs
 from bookcreator.settings.secrets import Secrets
@@ -33,8 +34,18 @@ def _text_backend(spec: BookSpec, secrets: Secrets) -> Any:
     return make_text_backend(spec.generation, secrets)
 
 
-def _no_image_provider(spec: BookSpec, secrets: Secrets) -> Any:
-    raise BackendNotConfigured("No image provider is configured yet.")
+def _image_provider(spec: BookSpec, secrets: Secrets) -> Any:
+    generation = spec.generation
+    if generation.image_provider == "openai":
+        from bookcreator.images.openai import OpenAIImageProvider
+
+        return OpenAIImageProvider(
+            secrets.get("openai_api_key") or "",
+            generation.openai_model,
+            generation.openai_quality,
+        )
+    # Task 17 replaces this with the local GPU engine. Never fall back to OpenAI for a local book.
+    raise GenerationError("Local image engine is not installed yet.", "invalid")
 
 
 def _no_publish(book_id: str | None, event: dict) -> None:
@@ -49,7 +60,7 @@ class AppContext:
     library: Library
     presets_dir: Path
     text_factory: BackendFactory = _text_backend
-    image_factory: BackendFactory = _no_image_provider
+    image_factory: BackendFactory = _image_provider
     # Open books by spec id. Hold `books_lock` while checking and changing the dict.
     open_books: dict[str, OpenBook] = field(default_factory=dict)
     books_lock: threading.RLock = field(default_factory=threading.RLock)

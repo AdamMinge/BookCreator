@@ -529,11 +529,46 @@ def test_secret_from_environment_is_reported(client, monkeypatch):
     }
 
 
-def test_test_images_reports_not_configured(client):
+def test_test_images_without_a_key_says_so(client):
     response = client.post("/api/settings/test-images")
     assert response.status_code == 200
     body = response.json()
-    assert body["ok"] is False and "not configured yet" in body["message"]
+    assert body["ok"] is False and "OpenAI API key" in body["message"]
+
+
+def test_test_images_for_a_local_book_says_the_engine_is_missing(client, ctx):
+    ctx.prefs = ctx.prefs.model_copy(update={"image_provider": "local"})
+    body = client.post("/api/settings/test-images").json()
+    assert body["ok"] is False and "Local image engine is not installed yet" in body["message"]
+
+
+def test_test_images_checks_model_access_and_never_generates(client, ctx):
+    import httpx
+
+    from bookcreator.images.openai import OpenAIImageProvider
+
+    client.put("/api/secrets/openai_api_key", json={"value": "sk-secret-value-1234"})
+    seen = []
+
+    def respond(request):
+        seen.append((request.method, request.url.path, request.headers["authorization"]))
+        if request.url.path.endswith("/models/refused"):
+            return httpx.Response(401, json={"error": {"message": "bad key sk-secret-value-1234"}})
+        return httpx.Response(200, json={"id": "ok"})
+
+    http = httpx.Client(transport=httpx.MockTransport(respond))
+    models = ["gpt-image-ok"]
+    ctx.image_factory = lambda spec, secrets: OpenAIImageProvider(
+        secrets.get("openai_api_key"), models[0], "low", client=http
+    )
+    body = client.post("/api/settings/test-images").json()
+    assert body["ok"] is True and "gpt-image-ok" in body["message"]
+    assert seen == [("GET", "/v1/models/gpt-image-ok", "Bearer sk-secret-value-1234")]
+
+    models[0] = "refused"
+    body = client.post("/api/settings/test-images").json()
+    assert body["ok"] is False and "401" in body["message"] and "secret" not in body["message"]
+    assert all(method == "GET" for method, _, _ in seen)
 
 
 def test_test_text_without_a_key_says_so_and_never_sends_a_prompt(client, ctx):

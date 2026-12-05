@@ -144,7 +144,13 @@ def _check(
             ctx.presets_dir,
             secrets=ctx.secrets,
         )
-        result = probe(factory(spec, ctx.secrets))
+        backend = factory(spec, ctx.secrets)
+        try:
+            result = probe(backend)
+        finally:
+            release = getattr(backend, "release", None)
+            if callable(release):
+                release()
     except BackendNotConfigured:
         return {"ok": False, "message": f"The {what} provider is not configured yet."}
     except Exception as exc:  # a provider can fail in any way; the UI shows the text
