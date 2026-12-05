@@ -1,0 +1,7 @@
+.venv/
+books/
+spike/
+__pycache__/
+*.egg-info/
+.superpowers/
+tests/data/
