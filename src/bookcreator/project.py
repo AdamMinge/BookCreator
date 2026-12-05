@@ -21,7 +21,7 @@ def _load(path: Path) -> dict:
 
 class BookProject:
     def __init__(self, root: Path):
-        self.root = Path(root)
+        self.root = Path(root).resolve()
 
     # --- construction -------------------------------------------------
     @classmethod

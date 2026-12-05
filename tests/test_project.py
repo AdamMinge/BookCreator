@@ -72,3 +72,10 @@ def test_status_suggests_next_command(tmp_path):
     assert dict(p.status())["images"] == "0/2 done"
     p.image_path(1).write_bytes(b"x"); p.image_path(2).write_bytes(b"x")
     assert "build" in nxt()
+
+
+def test_relative_root_becomes_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    p = BookProject.create(__import__("pathlib").Path("rel"), title="t")
+    assert p.root.is_absolute()
+    assert p.image_path(1).is_absolute()
