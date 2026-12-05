@@ -6,3 +6,6 @@ __pycache__/
 .superpowers/
 tests/data/
 .env
+
+spikes/local_engine/.venv/
+spikes/**/out/
