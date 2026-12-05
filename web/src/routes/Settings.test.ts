@@ -85,4 +85,32 @@ describe('Settings preferences', () => {
     await waitFor(() => expect(screen.getByText('The folder cannot be created')).toBeInTheDocument(), { timeout: 3000 })
     expect(box).toHaveValue('/nope')
   })
+
+  it('browses for the books and cache folders and saves the pick', async () => {
+    const choose = vi.fn().mockResolvedValueOnce('/picked/books').mockResolvedValueOnce('/picked/cache')
+    ;(window as any).pywebview = { api: { choose_folder: choose } }
+    vi.mocked(api.put).mockImplementation(async (_p: string, body: unknown) => ({ ...prefs, ...(body as object) }))
+    try {
+      render(Settings)
+      const books = await screen.findByLabelText('New books are created in')
+      const browse = screen.getAllByRole('button', { name: 'Browse…' })
+      expect(browse).toHaveLength(2)
+      await userEvent.click(browse[0])
+      expect(books).toHaveValue('/picked/books')
+      expect(choose).toHaveBeenCalledWith(prefs.books_dir)
+      await userEvent.click(browse[1])
+      expect(screen.getByLabelText('Cache folder')).toHaveValue('/picked/cache')
+      await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+      const sent = Object.assign({}, ...vi.mocked(api.put).mock.calls.map((c) => c[1]))
+      expect(sent).toMatchObject({ books_dir: '/picked/books', cache_dir: '/picked/cache' })
+    } finally {
+      delete (window as any).pywebview
+    }
+  })
+
+  it('has no Browse button in a plain browser', async () => {
+    render(Settings)
+    await screen.findByLabelText('New books are created in')
+    expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
+  })
 })

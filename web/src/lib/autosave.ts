@@ -10,6 +10,8 @@ export interface Autosave {
   schedule(): void
   /** Save a waiting edit now (e.g. when leaving the page). */
   flush(): Promise<void>
+  /** Forget pending edits and any error: what is on screen was just reloaded from the server. */
+  reset(): void
   destroy(): void
 }
 
@@ -73,6 +75,13 @@ export function createAutosave(fn: () => Promise<boolean | void>, delayMs = 600)
       } else if (running) {
         await running
       }
+    },
+    reset() {
+      clearTimeout(timer)
+      timer = undefined
+      editedWhileRunning = false
+      error.set(null)
+      state.set(running ? 'saving' : 'saved')
     },
     destroy() {
       clearTimeout(timer)

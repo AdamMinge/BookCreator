@@ -49,6 +49,15 @@
     loading = false
   })
 
+  const LABELS: Record<string, string> = {
+    audience: 'Audience',
+    language: 'Language',
+    content_pages: 'Number of story pages',
+  }
+  const SHOWN = new Set(['title', 'language', 'content_pages', 'format_id', 'style_id'])
+  // anything the server rejects that no field on this form displays must still be seen
+  const unplaced = $derived(Object.entries(errors).filter(([key]) => !SHOWN.has(key)))
+
   function clear(key: string): void {
     if (key in errors) {
       const { [key]: _, ...rest } = errors
@@ -135,6 +144,9 @@
       <PresetPicker label="Format" name="format" kind="format" items={formats} value={formatId} error={errors.format_id} onchange={(id) => ((formatId = id), clear('format_id'))} />
       <PresetPicker label="Art style" name="style" kind="style" items={styles} value={styleId} error={errors.style_id} onchange={(id) => ((styleId = id), clear('style_id'))} />
 
+      {#each unplaced as [key, message] (key)}
+        <div class="banner error" role="alert">{key ? `${LABELS[key] ?? key}: ${message}` : message}</div>
+      {/each}
       {#if failure}<div class="banner error" role="alert">{failure}</div>{/if}
       <div class="actions">
         <a class="btn" href="#/">Cancel</a>

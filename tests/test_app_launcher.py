@@ -217,6 +217,52 @@ def test_the_server_never_writes_an_access_log(tmp_path, monkeypatch):
     assert seen["access_log"] is False
 
 
+class DialogWindow:
+    def __init__(self, result):
+        self.result, self.calls = result, []
+
+    def create_file_dialog(self, dialog_type, directory="", **kwargs):
+        self.calls.append((dialog_type, directory, kwargs))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def test_choose_folder_returns_the_picked_folder_and_starts_where_asked(tmp_path):
+    window = DialogWindow([str(tmp_path / "picked")])
+    api = launcher.DesktopApi("FOLDER")
+    api._bind(window)
+    assert api.choose_folder(str(tmp_path)) == str(tmp_path / "picked")
+    assert window.calls == [("FOLDER", str(tmp_path), {"allow_multiple": False})]
+
+
+def test_choose_folder_starts_at_the_nearest_existing_parent(tmp_path):
+    window = DialogWindow([str(tmp_path)])
+    api = launcher.DesktopApi("FOLDER")
+    api._bind(window)
+    api.choose_folder(str(tmp_path / "not" / "there"))
+    assert window.calls[0][1] == str(tmp_path)
+    api.choose_folder(None)
+    assert window.calls[1][1] == ""
+
+
+def test_choose_folder_returns_none_when_cancelled_or_unavailable():
+    api = launcher.DesktopApi("FOLDER")
+    assert api.choose_folder(None) is None  # no window yet
+    for result in (None, [], ()):
+        api._bind(DialogWindow(result))
+        assert api.choose_folder(None) is None
+    api._bind(DialogWindow(RuntimeError("no dialog")))
+    assert api.choose_folder(None) is None
+
+
+def test_the_js_api_exposes_nothing_but_choose_folder():
+    public = [n for n in vars(launcher.DesktopApi) if not n.startswith("_")]
+    # pywebview offers every public method and attribute to the page
+    assert public == ["choose_folder"]
+    assert not [n for n in vars(launcher.DesktopApi("F")) if not n.startswith("_")]
+
+
 def test_main_opens_a_window_and_cleans_up(tmp_path, monkeypatch):
     ctx = make_ctx(tmp_path)
     monkeypatch.setattr(launcher, "default_context", lambda: ctx)
@@ -245,10 +291,14 @@ def test_main_opens_a_window_and_cleans_up(tmp_path, monkeypatch):
             url.split("/?")[0] + "/api/library", headers={"X-BookCreator-Token": token}
         ).status_code
 
-    fake = types.SimpleNamespace(create_window=create_window, start=start)
+    fake = types.SimpleNamespace(
+        create_window=create_window, start=start, FileDialog=types.SimpleNamespace(FOLDER="FOLDER")
+    )
     monkeypatch.setitem(sys.modules, "webview", fake)
     launcher.main()
     title, url, kwargs = calls["window"]
+    api = kwargs.pop("js_api")
+    assert isinstance(api, launcher.DesktopApi)
     assert title == "BookCreator" and kwargs == {"min_size": (1280, 800)}
     assert url.startswith("http://127.0.0.1:") and "/?token=" in url
     assert calls["start"] == {"gui": "qt"}
@@ -289,6 +339,7 @@ def test_main_configures_qt_before_importing_webview(tmp_path, monkeypatch):
             events=types.SimpleNamespace(closing=Closing())
         ),
         start=lambda **k: None,
+        FileDialog=types.SimpleNamespace(FOLDER="FOLDER"),
     )
     monkeypatch.setitem(sys.modules, "webview", fake)
     monkeypatch.setattr(builtins, "__import__", recording_import)

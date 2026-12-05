@@ -11,8 +11,8 @@ import { api } from '../lib/api'
 import Library from './Library.svelte'
 
 const books = [
-  { path: '/b/moon', title: 'Moon Rabbit', format_name: 'Square picture book', cover: null, progress_label: 'Illustrations 7/12 chosen', missing: false, book_id: null },
-  { path: '/b/lost', title: 'Lost Book', format_name: 'A4 comic', cover: null, progress_label: '', missing: true, book_id: null },
+  { path: '/b/moon', title: 'Moon Rabbit', format_name: 'Square picture book', content_pages: 12, cover: null, progress_label: 'Illustrations 7/12 chosen', missing: false, book_id: null },
+  { path: '/b/lost', title: 'Lost Book', format_name: 'A4 comic', content_pages: null, cover: null, progress_label: '', missing: true, book_id: null },
 ]
 
 beforeEach(() => {
@@ -27,6 +27,12 @@ describe('Library', () => {
     expect(screen.getByText('Illustrations 7/12 chosen')).toBeInTheDocument()
     expect(screen.getByText('Square picture book')).toBeInTheDocument()
     expect(api.get).toHaveBeenCalledWith('/library')
+  })
+
+  it('shows the page count on a card, and none when the book cannot be read', async () => {
+    render(Library)
+    expect(await screen.findByText('12 pages')).toBeInTheDocument()
+    expect(screen.getAllByText(/pages?$/)).toHaveLength(1)
   })
 
   it('offers Locate… for a book that moved, and not for one that is there', async () => {
@@ -59,5 +65,22 @@ describe('Library', () => {
     await userEvent.type(screen.getByLabelText('Folder'), '/new/place')
     await userEvent.click(screen.getByRole('button', { name: 'Locate' }))
     expect(api.post).toHaveBeenCalledWith('/library/relocate', { old: '/b/lost', new: '/new/place' })
+  })
+
+  it('browses for the folder with the desktop picker when there is one', async () => {
+    const choose = vi.fn().mockResolvedValue('/picked/place')
+    ;(window as any).pywebview = { api: { choose_folder: choose } }
+    vi.mocked(api.post).mockResolvedValue({ ok: true })
+    try {
+      render(Library)
+      await screen.findByText('Lost Book')
+      await userEvent.click(screen.getByRole('button', { name: /^Locate…/ }))
+      await userEvent.click(screen.getByRole('button', { name: 'Browse…' }))
+      expect(screen.getByLabelText('Folder')).toHaveValue('/picked/place')
+      await userEvent.click(screen.getByRole('button', { name: 'Locate' }))
+      expect(api.post).toHaveBeenCalledWith('/library/relocate', { old: '/b/lost', new: '/picked/place' })
+    } finally {
+      delete (window as any).pywebview
+    }
   })
 })

@@ -128,7 +128,44 @@ describe('book settings autosave', () => {
     expect(await screen.findByText('Input should be greater than 0', {}, { timeout: 3000 })).toBeInTheDocument()
   })
 
-  it('is read-only with a banner when another window has the book', () => {
+  it('offers to reload after the book changed on disk, then saves again', async () => {
+    const book = makePayload()
+    vi.mocked(api.put).mockRejectedValueOnce(
+      new ApiError(409, 'book.yaml changed on disk since it was loaded', { code: 'changed_on_disk' }),
+    )
+    const outside = makePayload({ spec: makeSpec({ title: 'Edited Outside' }) })
+    vi.mocked(api.post).mockResolvedValue(outside)
+    const onsaved = vi.fn()
+    render(BookSettings, { bookId: 'moon-rabbit', book, onsaved })
+
+    await userEvent.type(screen.getByLabelText('Dedication'), 'For Mia')
+    expect(await screen.findByText(/changed outside BookCreator/, {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Could not save')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reload book' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/reload')
+    await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('Edited Outside'))
+    expect(screen.queryByText(/changed outside BookCreator/)).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent('Saved')
+    expect(onsaved).toHaveBeenCalledWith(outside)
+
+    vi.mocked(api.put).mockClear()
+    await userEvent.type(screen.getByLabelText('Dedication'), 'Again')
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    expect((vi.mocked(api.put).mock.calls[0][1] as { title: string }).title).toBe('Edited Outside')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved'))
+  })
+
+  it('says so when the reload itself fails', async () => {
+    vi.mocked(api.put).mockRejectedValueOnce(new ApiError(409, 'changed', { code: 'changed_on_disk' }))
+    vi.mocked(api.post).mockRejectedValue(new ApiError(400, 'book.yaml is damaged'))
+    render(BookSettings, { bookId: 'moon-rabbit', book: makePayload(), onsaved: vi.fn() })
+    await userEvent.type(screen.getByLabelText('Dedication'), 'x')
+    await userEvent.click(await screen.findByRole('button', { name: 'Reload book' }, { timeout: 3000 }))
+    expect(await screen.findByText('book.yaml is damaged')).toBeInTheDocument()
+  })
+
+  it('is read-only when another window has the book', () => {
     render(BookSettings, { bookId: 'moon-rabbit', book: makePayload({ read_only: true }), onsaved: vi.fn() })
     expect(screen.getByLabelText('Title')).toBeDisabled()
   })

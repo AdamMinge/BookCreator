@@ -30,6 +30,7 @@ class LibraryEntry:
     cover: str | None  # book-relative path of the chosen cover image, if there is one
     progress_label: str
     missing: bool
+    content_pages: int | None = None  # None when the book cannot be read
 
 
 def normalize_path(path: Path | str) -> Path:
@@ -70,6 +71,7 @@ def _entry(path: Path) -> LibraryEntry:
             cover=_cover(store),
             progress_label=book_progress(store)["label"],
             missing=False,
+            content_pages=store.spec.content_pages,
         )
     except (BookError, OSError, ValidationError, ValueError) as exc:
         log.warning("Cannot read book %s: %s", path, exc)

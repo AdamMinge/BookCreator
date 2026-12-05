@@ -325,6 +325,30 @@ def test_external_edit_returns_409(client, ctx):
     assert "changed on disk" in body["message"]
 
 
+def test_reload_picks_up_an_external_edit_and_saving_works_again(client, ctx):
+    book_id = create_book(client)
+    book_file = Path(ctx.prefs.books_dir) / book_id / BOOK_FILE
+    book_file.write_text(book_file.read_text().replace("title: My Book", "title: Edited Outside"))
+    spec = client.get(f"/api/books/{book_id}").json()["spec"]
+    spec["dedication"] = "x"
+    assert client.put(f"/api/books/{book_id}/spec", json=spec).status_code == 409
+
+    reloaded = client.post(f"/api/books/{book_id}/reload")
+    assert reloaded.status_code == 200
+    assert reloaded.json()["spec"]["title"] == "Edited Outside"
+    spec = reloaded.json()["spec"]
+    spec["dedication"] = "x"
+    saved = client.put(f"/api/books/{book_id}/spec", json=spec)
+    assert saved.status_code == 200 and saved.json()["spec"]["dedication"] == "x"
+    assert client.post("/api/books/nope/reload").status_code == 404
+
+
+def test_library_lists_the_page_count(client):
+    create_book(client, content_pages=8)
+    [book] = client.get("/api/library").json()["books"]
+    assert book["content_pages"] == 8
+
+
 def test_second_instance_read_only(client, ctx, tmp_path, web_dist):
     book_id = create_book(client)
     path = str(Path(ctx.prefs.books_dir) / book_id)

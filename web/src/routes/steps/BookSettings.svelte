@@ -53,6 +53,27 @@
     }
     return Object.keys(problems).length === 0 && Object.keys(serverErrors).length === 0
   })
+  let reloading = $state(false)
+  let reloadError = $state<string | null>(null)
+
+  /** After the book changed on disk: take the disk's version and start again from it. */
+  async function reload(): Promise<void> {
+    reloading = true
+    reloadError = null
+    try {
+      const payload = await api.post<BookPayload>(`/books/${bookId}/reload`)
+      saved = payload.spec
+      draft = toDraft(payload.spec)
+      serverErrors = {}
+      conflict = false
+      autosave.reset()
+      onsaved(payload)
+    } catch (e) {
+      reloadError = e instanceof Error ? e.message : 'Could not reload the book.'
+    } finally {
+      reloading = false
+    }
+  }
   const saveState = autosave.state
   const saveError = autosave.error
 
@@ -88,7 +109,10 @@
 
   {#if conflict}
     <div class="banner warning" role="alert">
-      The book was changed outside BookCreator, so your last edit was not saved. Reload the page, then repeat it.
+      The book was changed outside BookCreator, so your last edit was not saved. Reload the book to see
+      its current version, then repeat your edit.
+      <button type="button" class="btn small" disabled={reloading} onclick={reload}>Reload book</button>
+      {#if reloadError}<p class="reload-error">{reloadError}</p>{/if}
     </div>
   {/if}
   {#if errors['']}<div class="banner error" role="alert">{errors['']}</div>{/if}
@@ -279,6 +303,10 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
     gap: 1rem 1.25rem;
+  }
+  .reload-error {
+    color: var(--danger);
+    margin-top: 0.4rem;
   }
   .ages {
     display: grid;

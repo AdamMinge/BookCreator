@@ -131,6 +131,14 @@ def save_spec(
     return _payload(book)
 
 
+@router.post("/books/{book_id}/reload")
+def reload_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """Re-read the book from disk (after something else changed it) and return it."""
+    book = get_book(ctx, book_id)
+    book.store.reload()
+    return _payload(book)
+
+
 @router.post("/books/{book_id}/close")
 def close_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, bool]:
     with ctx.books_lock:

@@ -58,4 +58,17 @@ describe('NewBook', () => {
     expect(await screen.findByText('Input should be greater than 0')).toBeInTheDocument()
     expect(window.location.hash).toBe('#/new')
   })
+
+  it('shows errors for fields the form does not display, so a failure is never silent', async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError(422, 'Some values are not valid.', {
+        fields: { audience: 'Input should be a valid string', '': 'The book could not be set up' },
+      }),
+    )
+    render(NewBook)
+    await userEvent.type(await screen.findByLabelText('Title'), 'X')
+    await userEvent.click(screen.getByRole('button', { name: 'Create book' }))
+    expect(await screen.findByText(/Audience: Input should be a valid string/)).toBeInTheDocument()
+    expect(screen.getByText('The book could not be set up')).toBeInTheDocument()
+  })
 })

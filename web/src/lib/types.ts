@@ -84,6 +84,7 @@ export interface LibraryBook {
   path: string
   title: string
   format_name: string
+  content_pages: number | null
   cover: string | null
   progress_label: string
   missing: boolean

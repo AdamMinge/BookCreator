@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
+  import FolderInput from '../components/FolderInput.svelte'
   import { api, ApiError } from '../lib/api'
   import { hrefFor, navigate } from '../lib/stores'
   import type { LibraryBook } from '../lib/types'
@@ -117,6 +118,9 @@
             {:else}
               <p class="progress">{book.progress_label}</p>
             {/if}
+            {#if book.content_pages}
+              <p class="muted">{book.content_pages} {book.content_pages === 1 ? 'page' : 'pages'}</p>
+            {/if}
           </div>
           <div class="actions">
             {#if book.missing}
@@ -186,13 +190,13 @@
 
 {#snippet folderField()}
   <label class="folder-label" for="library-folder">Folder</label>
-  <input
+  <FolderInput
     id="library-folder"
-    class="input"
+    name="folder"
     bind:value={folder}
     placeholder="/home/you/Documents/BookCreator/my-book"
-    aria-invalid={!!dialogError}
-    aria-describedby={dialogError ? 'library-folder-error' : undefined}
+    invalid={!!dialogError}
+    describedby={dialogError ? 'library-folder-error' : undefined}
     onkeydown={(e) => e.key === 'Enter' && choose(dialog?.kind === 'locate' ? 'locate' : 'open')}
   />
   {#if dialogError}<p id="library-folder-error" class="dialog-error" role="alert">{dialogError}</p>{/if}

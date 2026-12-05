@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
+  import FolderInput from '../components/FolderInput.svelte'
   import FormField from '../components/FormField.svelte'
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
@@ -248,12 +249,12 @@
         <div class="grid">
           <FormField label="New books are created in" id="s-books-dir" error={err('books_dir')}>
             {#snippet children({ id, invalid, describedby })}
-              <input {id} name="books_dir" class="input" bind:value={draft.books_dir} aria-invalid={invalid} aria-describedby={describedby} />
+              <FolderInput {id} name="books_dir" bind:value={draft.books_dir} {invalid} {describedby} />
             {/snippet}
           </FormField>
           <FormField label="Cache folder" id="s-cache-dir" error={err('cache_dir')} hint="Thumbnails and downloaded models live here. Books never do.">
             {#snippet children({ id, invalid, describedby })}
-              <input {id} name="cache_dir" class="input" bind:value={draft.cache_dir} aria-invalid={invalid} aria-describedby={describedby} />
+              <FolderInput {id} name="cache_dir" bind:value={draft.cache_dir} {invalid} {describedby} />
             {/snippet}
           </FormField>
         </div>

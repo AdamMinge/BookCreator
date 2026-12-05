@@ -11,6 +11,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 import uvicorn
@@ -86,6 +87,40 @@ def start_server(ctx: AppContext, token: str | None = None) -> RunningServer:
             raise RuntimeError("The local BookCreator server did not start")
         time.sleep(0.02)
     return RunningServer(server, thread, port, token)
+
+
+class DesktopApi:
+    """What the page may ask of the desktop shell (pywebview `js_api`).
+
+    Everything public here is callable from the page, so it holds only what the UI needs, and its
+    state is private (pywebview would otherwise expose it too).
+    """
+
+    def __init__(self, folder_dialog: Any):
+        self._folder_dialog = folder_dialog
+        self._window: Any = None
+
+    def _bind(self, window: Any) -> None:
+        self._window = window
+
+    def choose_folder(self, start: str | None = None) -> str | None:
+        """Show the system folder picker; the chosen folder, or None if cancelled."""
+        if self._window is None:
+            return None
+        directory = ""
+        if start:
+            nearest = Path(start).expanduser()
+            while not nearest.is_dir() and nearest != nearest.parent:
+                nearest = nearest.parent
+            directory = str(nearest) if nearest.is_dir() else ""
+        try:
+            chosen = self._window.create_file_dialog(
+                self._folder_dialog, directory=directory, allow_multiple=False
+            )
+        except Exception:  # no dialog is not a reason to fail; the text box still works
+            log.warning("Could not show the folder picker", exc_info=True)
+            return None
+        return str(chosen[0]) if chosen else None
 
 
 class CloseGuard:
@@ -168,9 +203,12 @@ def main() -> None:
     ctx = default_context()
     server = start_server(ctx)
     try:
+        dialogs = getattr(webview, "FileDialog", None)
+        api = DesktopApi(dialogs.FOLDER if dialogs else webview.FOLDER_DIALOG)
         window = webview.create_window(
-            WINDOW_TITLE, server.window_url, min_size=MIN_WINDOW_SIZE
+            WINDOW_TITLE, server.window_url, min_size=MIN_WINDOW_SIZE, js_api=api
         )
+        api._bind(window)
         window.events.closing += CloseGuard(window, ctx).on_closing
         webview.start(gui="qt")
     finally:

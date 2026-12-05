@@ -265,6 +265,7 @@ def test_library_missing_and_relocate(tmp_path, make_book):
     assert entry.missing is False
     assert entry.progress_label == "Add your characters"
     assert entry.cover is None
+    assert entry.content_pages == 12
     assert entry.path == book
 
     moved = tmp_path / "moved"
@@ -272,6 +273,7 @@ def test_library_missing_and_relocate(tmp_path, make_book):
     [entry] = library.entries()
     assert entry.missing is True
     assert entry.title == "book"  # nothing to read; falls back to the folder name
+    assert entry.content_pages is None
 
     library.relocate(book, moved)
     [entry] = library.entries()
