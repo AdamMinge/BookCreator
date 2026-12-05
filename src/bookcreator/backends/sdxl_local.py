@@ -16,7 +16,7 @@ STEPS, CFG = 30, 6.0
 
 
 class SdxlLocalBackend:
-    def __init__(self, lora_weight: float = 0.9, ip_scale: float = 0.5):
+    def __init__(self, lora_weight: float = 1.0, ip_scale: float = 0.4):
         self.lora_weight = lora_weight
         self.ip_scale = ip_scale
         self._pipe = None

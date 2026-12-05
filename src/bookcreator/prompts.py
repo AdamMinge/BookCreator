@@ -6,9 +6,11 @@ from bookcreator.schemas import CharacterSpec, Position, Scene
 
 STYLE_TRIGGER = "studghib"
 STYLE_SUFFIX = ("simple flat colors, soft shapes, minimal detail, clean children's picture book "
-                "illustration, gentle pastel palette")
+                "illustration, gentle pastel palette, 2d hand-drawn anime film cel, flat shading, "
+                "soft painted background, big simple eyes, no skin texture")
 NEGATIVE_PROMPT = ("photo, photorealistic, 3d render, realistic, detailed texture, deformed, text, "
-                   "watermark, dark, harsh outlines")
+                   "watermark, dark, harsh outlines, realistic skin, pores, photographic lighting, "
+                   "3d, detailed face, wrinkles")
 _ORDER: list[Position] = ["left", "center", "right"]
 
 
