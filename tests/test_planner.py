@@ -149,7 +149,7 @@ def test_outline_prompt_carries_the_book(tmp_path):
     generate_outline(spec, llm)
     system, user = llm.calls[0]
     text = system + user
-    for needle in ("A boy flies to the moon", "a red balloon", "spiders", "toddlers", "pl",
+    for needle in ("A boy flies to the moon", "a red balloon", "spiders", "toddlers", "Polish (pl)",
                    "max", "pyjamas", "12", "picture_book"):
         assert needle in text
     assert "English" in text
@@ -334,4 +334,12 @@ def test_prompts_state_the_language_and_artwork_rules(tmp_path):
     llm = ScriptedLLM([story_reply(1)])
     write_story(spec, draft.outline, llm)
     text = llm.calls[0][0] + llm.calls[0][1]
-    assert "de" in text and "max" in text and "declared" in text
+    assert "German (de)" in text and "max" in text and "declared" in text
+
+
+def test_language_is_named_with_its_code_and_falls_back_to_the_code(tmp_path):
+    for code, expected in (("pl", "Polish (pl)"), ("pt-BR", "Portuguese (pt-BR)"), ("zz", "zz")):
+        llm = ScriptedLLM([OUTLINE])
+        generate_outline(make_spec(tmp_path, language=code), llm)
+        text = "".join(llm.calls[0])
+        assert f"Book language: {expected}\n" in text

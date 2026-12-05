@@ -117,8 +117,21 @@ Rules that always apply:
 - Answer with one JSON object and nothing else."""
 
 
+_LANGUAGE_NAMES = {
+    "en": "English", "de": "German", "fr": "French", "es": "Spanish", "it": "Italian",
+    "pt": "Portuguese", "nl": "Dutch", "pl": "Polish", "cs": "Czech", "sk": "Slovak",
+    "uk": "Ukrainian", "ru": "Russian", "sv": "Swedish", "da": "Danish", "no": "Norwegian",
+    "nb": "Norwegian", "fi": "Finnish", "hu": "Hungarian", "ro": "Romanian", "el": "Greek",
+    "tr": "Turkish", "ar": "Arabic", "he": "Hebrew", "hi": "Hindi", "ja": "Japanese",
+    "ko": "Korean", "zh": "Chinese", "vi": "Vietnamese", "id": "Indonesian",
+}  # fmt: skip
+
+
 def _language_name(spec: BookSpec) -> str:
-    return f"language code '{spec.language}'"
+    """The language by name and code, e.g. "Polish (pl)"; just the code when the name is unknown."""
+    code = spec.language
+    name = _LANGUAGE_NAMES.get(code.lower().split("-")[0].split("_")[0])
+    return f"{name} ({code})" if name else code
 
 
 def _characters_block(spec: BookSpec) -> str:

@@ -15,7 +15,8 @@ class TextBackend(Protocol):
 
 
 # Provider keys start like this ("sk-", "sk-proj-", "sk-ant-"); providers sometimes echo part of one.
-_KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_*\-]*")
+# The lookbehind keeps ordinary words that end in "sk" ("risk-free", "task-force") intact.
+_KEY_LIKE = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_*\-]+")
 
 
 def scrub(message: str, *keys: str | None) -> str:

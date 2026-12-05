@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from bookcreator.text.base import TextError
+from bookcreator.text.base import TextError, scrub
 
 INSTALL_HINT = (
     "The `codex` command was not found. Install Codex CLI and log in (run `codex` once), "
@@ -38,6 +38,6 @@ class CodexCliBackend:
             except OSError as e:
                 raise TextError(f"Codex could not be started: {e.strerror or e}") from None
             if r.returncode != 0 or not out.is_file():
-                detail = (r.stderr or r.stdout).strip()[-400:]
+                detail = scrub((r.stderr or r.stdout).strip()[-400:])
                 raise TextError(f"Codex failed (exit {r.returncode}): {detail}")
             return out.read_text(encoding="utf-8")

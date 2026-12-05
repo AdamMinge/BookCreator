@@ -5,7 +5,7 @@ import pytest
 
 from bookcreator.core.models import GenerationSettings
 from bookcreator.text.anthropic import AnthropicTextBackend
-from bookcreator.text.base import TextError
+from bookcreator.text.base import TextError, scrub
 from bookcreator.text.codex import CodexCliBackend
 from bookcreator.text.factory import available_text_providers, make_text_backend
 from bookcreator.text.ollama import OllamaTextBackend
@@ -201,3 +201,19 @@ def test_codex_reads_the_answer_file(tmp_path):
     )
     script.chmod(0o755)
     assert CodexCliBackend(executable=str(script)).complete("s", "u").strip() == "an answer"
+
+
+def test_scrub_removes_keys_but_not_ordinary_words():
+    assert scrub("a risk-free, disk-based task-force") == "a risk-free, disk-based task-force"
+    assert scrub("key sk-proj-abc_DEF-123 end") == "key *** end"
+    assert scrub("(sk-ant-abc123)") == "(***)"
+    assert scrub("token sk-abc and own", "own") == "token *** and ***"
+
+
+def test_codex_failure_detail_is_scrubbed(tmp_path):
+    script = tmp_path / "codex"
+    script.write_text("#!/bin/sh\necho 'bad key sk-proj-abc123SECRET' >&2\nexit 3\n")
+    script.chmod(0o755)
+    with pytest.raises(TextError) as info:
+        CodexCliBackend(executable=str(script)).complete("s", "u")
+    assert "sk-" not in str(info.value) and "bad key" in str(info.value)
