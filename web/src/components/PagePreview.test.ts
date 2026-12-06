@@ -125,6 +125,51 @@ describe('PagePreview', () => {
     expect(frame().style.height).toBe('660px')
   })
 
+  describe('a reload of the same page', () => {
+    const overlay = createRawSnippet<[string]>((id) => ({ render: () => `<span data-testid="over">${id()}</span>` }))
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+
+    /** The frame's document: one page and the given panels, where the frame is not the wide one. */
+    async function load(panelIds: string[]) {
+      const markup = '<section class="page"></section>' + panelIds.map((id) => `<div class="panel" data-panel-id="${id}"></div>`).join('')
+      const doc = new DOMParser().parseFromString(markup, 'text/html')
+      doc.querySelector<HTMLElement>('.page')!.getBoundingClientRect = () => rect(30, 30, 400, 600)
+      doc.querySelectorAll<HTMLElement>('.panel').forEach((el, i) => {
+        el.getBoundingClientRect = () => rect(40, 40 + i * 150, 380, 140)
+      })
+      Object.defineProperty(frame(), 'contentDocument', { value: doc, configurable: true })
+      await fireEvent.load(frame())
+    }
+
+    it('with identical HTML keeps the measured size and the panels (no load comes, so nothing is measured again)', async () => {
+      vi.mocked(api.text).mockResolvedValue('<p>same</p>')
+      const { rerender } = render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay })
+      await waitFor(() => expect(frame().srcdoc).toBe('<p>same</p>'))
+      await load(['panel-1'])
+      await waitFor(() => expect(frame().style.width).toBe('462px'))
+      await rerender({ bookId: 'a', page: 3, version: 1, label: 'page 1', panel: overlay })
+      await waitFor(() => expect(api.text).toHaveBeenCalledTimes(2))
+      await new Promise((r) => setTimeout(r, 30))
+      expect(frame().style.width).toBe('462px') // not left at the 4000 px of the measuring frame
+      expect(document.querySelectorAll('.layer')).toHaveLength(1)
+    })
+
+    it('with changed HTML (a new template) is measured again and its panels replace the old ones', async () => {
+      vi.mocked(api.text).mockResolvedValueOnce('<p>two panels</p>').mockResolvedValueOnce('<p>four panels</p>')
+      const { rerender } = render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay })
+      await waitFor(() => expect(frame().srcdoc).toBe('<p>two panels</p>'))
+      await load(['panel-1', 'panel-2'])
+      await waitFor(() => expect(document.querySelectorAll('.layer')).toHaveLength(2))
+      await rerender({ bookId: 'a', page: 3, version: 1, label: 'page 1', panel: overlay })
+      await waitFor(() => expect(frame().srcdoc).toBe('<p>four panels</p>'))
+      expect(frame().style.width).toBe('4000px') // being measured
+      await load(['panel-1', 'panel-2', 'panel-3', 'panel-4'])
+      await waitFor(() => expect(frame().style.width).toBe('462px'))
+      expect([...document.querySelectorAll('.layer')].map((l) => l.textContent)).toEqual(['panel-1', 'panel-2', 'panel-3', 'panel-4'])
+    })
+  })
+
   describe('over the panels of a comic page', () => {
     const overlay = createRawSnippet<[string]>((id) => ({ render: () => `<span data-testid="over">${id()}</span>` }))
 

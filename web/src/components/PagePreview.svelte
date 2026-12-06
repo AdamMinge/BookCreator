@@ -59,8 +59,12 @@
     api.text(`/books/${encodeURIComponent(id)}/preview?page=${n}`).then(
       (text) => {
         if (mine !== epoch) return
-        html = text
-        natural = null // every page is measured again, in the wide frame: it may be a spread now
+        if (text !== html) {
+          // New content makes the frame load again, and it is measured again in the wide frame (it
+          // may be a spread now). The same content does not reload, so it keeps what was measured.
+          html = text
+          natural = null
+        }
         loading = false
       },
       (e: unknown) => {
