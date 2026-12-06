@@ -28,6 +28,7 @@ from bookcreator.core.staleness import (
     references_status,
 )
 from bookcreator.core.store import BookError, BookStore, sha256_file
+from bookcreator.images.fake import FakeImageProvider
 from bookcreator.presets.loader import list_formats, list_styles
 
 MAX_DESC = "A tall boy with red hair"
@@ -452,7 +453,7 @@ def test_switching_provider_keeps_photo_characters_fresh(store, tmp_path):
         assert references_status(store, "max") == "fresh"
         assert illustration_status(store, "ill-max") == "fresh"
         assert statuses(store) == ("fresh", "fresh", "fresh", "fresh")
-        scene_request(store.spec, store, "ill-max", roles=("face",))  # no BookError
+        scene_request(store.spec, store, "ill-max", roles=("face",), capabilities=FakeImageProvider.capabilities)  # no BookError
 
 
 def test_new_designs_use_the_current_provider_photos(store, tmp_path):

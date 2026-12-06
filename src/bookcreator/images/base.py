@@ -88,14 +88,26 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _openai_scene_roles() -> dict[str, tuple[str, ...]]:
+    return {"character": ("face", "body", "three_quarter"), "item": ("canonical",)}
+
+
 @dataclass
 class Capabilities:
-    """What a provider can do. `sizes` is None when any size works."""
+    """What a provider can do. `sizes` is None when any size works.
+
+    `scene_roles` says which approved reference images of each kind of subject go into a scene
+    ("character": a character's views; "item": a place or a thing's one design). `light_roles` is
+    the shorter set of a character's views for a picture that asks for light references. The
+    defaults are OpenAI's, so a provider that does not care (a test's fake) gets them.
+    """
 
     max_references: int
     kinds: set[str]
     sizes: list[tuple[int, int]] | None
     seeds: bool
+    scene_roles: dict[str, tuple[str, ...]] = field(default_factory=_openai_scene_roles)
+    light_roles: tuple[str, ...] = ("body",)
 
     def check(self, request: ImageRequest, kinds: list[str]) -> None:
         """Raise `GenerationError(kind="invalid")` if the provider cannot honor `request`.
@@ -105,11 +117,10 @@ class Capabilities:
         """
         count = len(request.references)
         if count > self.max_references:
-            characters = len({r.character_id for r in request.references})
             raise GenerationError(
-                f"This picture needs {count} reference images ({characters} characters) but the "
-                f"image engine takes at most {self.max_references}. Remove a character from this "
-                "scene or choose an engine that takes more references.",
+                f"This picture needs {count} reference images but the image engine takes at most "
+                f"{self.max_references}. Take a character, place or thing out of this picture, or "
+                "use one image per character for it.",
                 "invalid",
             )
         unsupported = sorted(set(kinds) - self.kinds)

@@ -134,7 +134,14 @@ def local_capabilities(engine_name: str, ref_size: int = 512) -> Capabilities:
             f"one local engine, {ENGINE_NAME} ({ENGINE_ID!r}). Choose it in the book's settings.",
             "invalid",
         )
-    return Capabilities(max_references(ref_size), set(KINDS), None, True)
+    return Capabilities(
+        max_references(ref_size),
+        set(KINDS),
+        None,
+        True,
+        scene_roles={"character": LOCAL_ROLES, "item": ("canonical",)},
+        light_roles=("canonical",),
+    )
 
 
 def quality_settings(generation: GenerationSettings) -> dict[str, Any]:

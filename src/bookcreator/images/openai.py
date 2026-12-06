@@ -82,7 +82,14 @@ def raise_for_status(response: httpx.Response, api_key: str) -> None:
 
 class OpenAIImageProvider:
     name = "openai"
-    capabilities = Capabilities(16, {"human", "animal", "other"}, list(SIZES), False)
+    capabilities = Capabilities(
+        16,
+        {"human", "animal", "other"},
+        list(SIZES),
+        False,
+        scene_roles={"character": ("face", "body", "three_quarter"), "item": ("canonical",)},
+        light_roles=("body",),
+    )
 
     def __init__(
         self,

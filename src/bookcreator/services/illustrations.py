@@ -13,6 +13,7 @@ mark holds only while the pilot scenes and their characters are as they were.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,14 +23,13 @@ from bookcreator.core.models import CastMember, Illustration, PagePlan, StoryDra
 from bookcreator.core.staleness import (
     accept_stale as _accept_stale,
     fingerprint,
-    illustration_fingerprint,
-    illustration_stale_reason,
     illustration_status,
-    made_from_current_inputs,
 )
+from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError
 from bookcreator.core.validate import validate_plan
 from bookcreator.images import prompts
+from bookcreator.images.base import Capabilities, GenerationError, ImageRequest
 from bookcreator.jobs.queue import ImageWork, JobError, JobRunning
 from bookcreator.services import Conflict, NotFound, OpenBook, locked
 from bookcreator.services import plan as plan_service
@@ -156,17 +156,17 @@ def pilot_ids(plan: PagePlan, count: int, story: StoryDraft | None = None) -> li
     return [i.id for i in picked[:count]]
 
 
-def _pilot_digest(book: OpenBook, ids: list[str]) -> str:
-    return fingerprint({i: illustration_fingerprint(book.store, i) for i in ids})
+def _pilot_digest(view: StalenessView, ids: list[str]) -> str:
+    return fingerprint({i: view.illustration_fingerprint(i) for i in ids})
 
 
-def pilot_ok(book: OpenBook) -> bool:
+def pilot_ok(book: OpenBook, view: StalenessView | None = None) -> bool:
     """True while the pilot is marked OK and nothing it was made from has changed since."""
     state = book.store.state
     if not state.pilot_ok or not state.pilot_ids:
         return False
     try:
-        return _pilot_digest(book, state.pilot_ids) == state.pilot_ok
+        return _pilot_digest(view or StalenessView(book.store), state.pilot_ids) == state.pilot_ok
     except BookError:  # a pilot scene left the plan
         return False
 
@@ -198,7 +198,7 @@ def mark_pilot_ok(book: OpenBook) -> None:
             f"The chosen picture for {', '.join(stale)} is out of date. Make new versions and "
             "choose one, or accept it as it is, then mark the pilot OK.",
         )
-    store.state.pilot_ok = _pilot_digest(book, ids)
+    store.state.pilot_ok = _pilot_digest(StalenessView(store), ids)
     store.save_state()
 
 
@@ -287,33 +287,62 @@ def approve_current(book: OpenBook) -> None:
             raise Conflict("cannot_approve", str(exc)) from exc
 
 
-def _already_made(book: OpenBook, illustration_id: str, current: str) -> bool:
+def _already_made(view: StalenessView, illustration_id: str, current: str) -> bool:
     return any(
-        made_from_current_inputs(book.store, illustration_id, c.metadata, current)
-        for c in book.store.candidates(f"{_KEY}{illustration_id}")
+        view.made_from_current_inputs(illustration_id, c.metadata, current)
+        for c in view.store.candidates(f"{_KEY}{illustration_id}")
     )
 
 
-def remaining_ids(book: OpenBook) -> list[str]:
+def remaining_ids(book: OpenBook, view: StalenessView | None = None) -> list[str]:
     """The pictures "Generate all" would make: those with no version made from what they are now.
     A picture that has one (even if the author has not chosen it yet), and one accepted as it is,
     is not paid for twice, and neither is one that a run still going (or paused) will make."""
-    store = book.store
+    view = view or StalenessView(book.store)
+    plan = view.plan
+    if plan is None:
+        raise Conflict("no_plan", _NEEDS_PLAN)
     on_the_way = book.queue.pending_targets() if book.queue is not None else set()
     left = []
-    for illustration in _ordered(book.require_plan(_NEEDS_PLAN)):
+    for illustration in _ordered(plan):
         if f"{_KEY}{illustration.id}" in on_the_way:
             continue
-        current = illustration_fingerprint(store, illustration.id)
-        if _already_made(book, illustration.id, current):
+        current = view.illustration_fingerprint(illustration.id)
+        if _already_made(view, illustration.id, current):
             continue
-        if illustration_status(store, illustration.id) == "accepted":
+        if view.illustration_status(illustration.id) == "accepted":
             continue
         left.append(illustration.id)
     return left
 
 
 # ------------------------------------------------------------------- generating
+
+
+def _build_requests(
+    book: OpenBook, chosen: list[Illustration], plan: PagePlan
+) -> tuple[list[ImageRequest], Capabilities]:
+    """Every picture's request, built before any is queued, with what the image engine takes.
+    Blocking (it reads the plan, photos and reference images), so callers run it off the event
+    loop."""
+    queue = book.require_queue()
+    try:
+        capabilities = queue.capabilities()
+    except GenerationError as exc:  # no key, the local engine is not installed
+        raise BookError(exc.message) from None
+    store = book.store
+    view = StalenessView(store)  # one plan load and one hash per photo for the whole batch
+    requests = []
+    for illustration in chosen:  # all of them, before any is queued
+        try:
+            requests.append(
+                prompts.scene_request(
+                    store.spec, store, illustration.id, capabilities=capabilities, view=view
+                )
+            )
+        except BookError as exc:
+            raise BookError(f"{_label(plan, illustration)}: {exc}") from None
+    return requests, capabilities
 
 
 async def _submit(
@@ -325,16 +354,13 @@ async def _submit(
     approve: bool,
 ) -> str:
     queue = book.require_queue()
-    plan, store = book.require_plan(_NEEDS_PLAN), book.store
+    plan = book.require_plan(_NEEDS_PLAN)
     if approve:
         check_approvable(book)  # a plan that cannot be approved stops everything before it starts
-    requests = []
-    for illustration in chosen:  # all of them, before any is queued
-        try:
-            requests.append(prompts.scene_request(store.spec, store, illustration.id))
-        except BookError as exc:
-            raise BookError(f"{_label(plan, illustration)}: {exc}") from None
-    await check_requests_async(book, [(_label(plan, i), r) for i, r in zip(chosen, requests, strict=True)])
+    requests, capabilities = await asyncio.to_thread(_build_requests, book, chosen, plan)
+    await check_requests_async(
+        book, [(_label(plan, i), r) for i, r in zip(chosen, requests, strict=True)], capabilities
+    )
     items = [
         ImageWork(
             Target(kind="illustration", id=illustration.id),
@@ -448,7 +474,8 @@ def _candidate_info(candidate: Any) -> dict[str, Any]:
 def list_view(book: OpenBook) -> dict[str, Any]:
     """Every picture, cover first, with its status, its chosen version and the pilot's state."""
     store, spec = book.store, book.store.spec
-    plan = store.current_plan()
+    view = StalenessView(store)  # the plan and the photo hashes are read once for the whole page
+    plan = view.plan
     generation = spec.generation
     shared = {
         "image_provider": generation.image_provider,
@@ -469,7 +496,7 @@ def list_view(book: OpenBook) -> dict[str, Any]:
     items = []
     for illustration in _ordered(plan):
         key = f"{_KEY}{illustration.id}"
-        current = illustration_fingerprint(store, illustration.id)
+        current = view.illustration_fingerprint(illustration.id)
         candidates = store.candidates(key)
         chosen = store.selected(key)
         items.append(
@@ -480,12 +507,12 @@ def list_view(book: OpenBook) -> dict[str, Any]:
                 "description": illustration.description,
                 "cast": [m.model_dump() for m in illustration.cast],
                 "aspect_ratio": illustration.aspect_ratio,
-                "status": illustration_status(store, illustration.id),
-                "stale_reason": illustration_stale_reason(store, illustration.id),
+                "status": view.illustration_status(illustration.id),
+                "stale_reason": view.illustration_stale_reason(illustration.id),
                 "selected": _candidate_info(chosen) if chosen else None,
                 "candidate_count": len(candidates),
                 "stale_candidates": sum(
-                    not made_from_current_inputs(store, illustration.id, c.metadata, current)
+                    not view.made_from_current_inputs(illustration.id, c.metadata, current)
                     for c in candidates
                 ),
                 "pilot": illustration.id in pilot,
@@ -494,8 +521,8 @@ def list_view(book: OpenBook) -> dict[str, Any]:
     return {
         "plan_revision": store.state.current.get("plan"),
         "illustrations": items,
-        "pilot": {"ids": list(pilot), "ok": pilot_ok(book), "count": generation.pilot_count},
-        "remaining": remaining_ids(book),
+        "pilot": {"ids": list(pilot), "ok": pilot_ok(book, view), "count": generation.pilot_count},
+        "remaining": remaining_ids(book, view),
         **shared,
     }
 

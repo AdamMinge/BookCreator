@@ -17,12 +17,7 @@ from bookcreator.api.deps import (
     writable_book,
 )
 from bookcreator.context import AppContext
-from bookcreator.core.staleness import (
-    book_progress,
-    illustration_status,
-    references_stale_reason,
-    references_status,
-)
+from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.services import OpenBook, settings_update
@@ -47,22 +42,23 @@ class NewBookBody(BaseModel):
 
 def book_payload(book: OpenBook) -> dict[str, Any]:
     store = book.store
-    plan = store.current_plan()
+    view = StalenessView(store)  # one plan load and one hash per photo for the whole payload
+    plan = view.plan
     return {
         "spec": store.spec.model_dump(mode="json"),
         "state": store.state.model_dump(mode="json"),
         "read_only": store.read_only,
-        "progress": book_progress(store),
+        "progress": view.progress(),
         "statuses": {
-            "references": {c.id: references_status(store, c.id) for c in store.spec.characters},
+            "references": {c.id: view.references_status(c.id) for c in store.spec.characters},
             # why a character's references are stale, in words for the author
             "reference_reasons": {
                 c.id: reason
                 for c in store.spec.characters
-                if (reason := references_stale_reason(store, c.id)) is not None
+                if (reason := view.references_stale_reason(c.id)) is not None
             },
             "illustrations": (
-                {i.id: illustration_status(store, i.id) for i in plan.illustrations}
+                {i.id: view.illustration_status(i.id) for i in plan.illustrations}
                 if plan is not None
                 else {}
             ),

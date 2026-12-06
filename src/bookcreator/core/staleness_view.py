@@ -1,0 +1,372 @@
+"""One request's view of what is fresh, stale or accepted: the work of `staleness`, done once.
+
+A page that shows a whole book asks for many statuses, and each one needs the page plan, the
+photo hashes of its characters and the chosen pictures. Asked one by one that re-parses the plan
+and re-reads every photo for every picture. A `StalenessView` is built for one request or
+operation and shares that work between its answers:
+
+- the story and the page plan are loaded once, on first use;
+- a photo is hashed once per `(path, mtime_ns, size)`, so a photo that is replaced in place (a
+  new size or modified time) is read again, and nothing else is.
+
+It must not outlive the request it was made for: the plan is not looked at again, so a view kept
+across a change to the book would answer from the old plan. Nothing here is a global or a
+process-wide cache. The module-level functions in `staleness` build a fresh view for one answer.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from bookcreator.core.models import Candidate, Illustration, PagePlan, StoryDraft, Target
+from bookcreator.core.staleness import (
+    _ILLUSTRATION_PREFIX,
+    _REFERENCES_PREFIX,
+    PROMPT_VERSION,
+    Status,
+    fingerprint,
+    local_quality,
+    photo_paths_used,
+    recorded_provider,
+    recorded_quality,
+    style_image_fields,
+)
+from bookcreator.core.store import BookError, BookStore, sha256_file
+from bookcreator.core.subjects import NotFound, find_character
+
+_INPUT_WORDS = {
+    "description": "description",
+    "kind": "kind",
+    "outfits": "outfits",
+    "default_outfit": "default outfit",
+    "photos": "photos",
+    "photos_used": "photo use",
+    "style": "art style",
+}
+
+_UNSET: Any = object()
+
+
+def _join(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
+
+
+class StalenessView:
+    """The statuses and fingerprints of one book, as they are while this view lives."""
+
+    def __init__(self, store: BookStore) -> None:
+        self.store = store
+        self._plan: PagePlan | None = _UNSET
+        self._story: StoryDraft | None = _UNSET
+        self._by_id: dict[str, Illustration] | None = None
+        self._photo_hashes: dict[tuple[str, int, int], str] = {}
+
+    # ------------------------------------------------------------------ what is loaded once
+
+    @property
+    def plan(self) -> PagePlan | None:
+        if self._plan is _UNSET:
+            self._plan = self.store.current_plan()
+        return self._plan
+
+    @property
+    def story(self) -> StoryDraft | None:
+        if self._story is _UNSET:
+            self._story = self.store.current_story()
+        return self._story
+
+    def illustration(self, illustration_id: str) -> Illustration:
+        if self._by_id is None:
+            plan = self.plan
+            self._by_id = {i.id: i for i in plan.illustrations} if plan is not None else {}
+        found = self._by_id.get(illustration_id)
+        if found is None:
+            raise BookError(f"No illustration {illustration_id!r} in the current page plan")
+        return found
+
+    def photo_hash(self, rel: str) -> str:
+        """The SHA-256 of a book file, "missing" when it cannot be read; read once per
+        `(path, mtime_ns, size)`."""
+        try:
+            path = self.store.path(rel)
+            info = path.stat()
+            key = (str(path), info.st_mtime_ns, info.st_size)
+            found = self._photo_hashes.get(key)
+            if found is None:
+                found = self._photo_hashes[key] = sha256_file(path)
+            return found
+        except (OSError, BookError):
+            return "missing"
+
+    # ----------------------------------------------------------------------- references
+
+    def _reference_inputs(self, character_id: str, provider: str | None = None) -> dict:
+        spec = self.store.spec
+        character = find_character(spec, character_id)
+        photos = photo_paths_used(spec, character, provider)
+        return {
+            "description": character.description,
+            "kind": character.kind,
+            "outfits": character.outfits,
+            "default_outfit": character.default_outfit,  # the references show this outfit
+            # only photos that are really used count, and so does the fact that they are used
+            "photos_used": bool(photos),
+            "photos": sorted(self.photo_hash(rel) for rel in photos),
+            "style": style_image_fields(spec.style),
+        }
+
+    def reference_inputs_fingerprint(self, character_id: str, provider: str | None = None) -> str:
+        """Inputs of a character's reference images; stored in `ReferenceSet` when approved.
+
+        `provider` is the one the images are made under; None is the current one (new designs)."""
+        return fingerprint(self._reference_inputs(character_id, provider))
+
+    def reference_input_parts(
+        self, character_id: str, provider: str | None = None
+    ) -> dict[str, str]:
+        """One hash per input of the references (kept in `ReferenceSet.inputs` to explain
+        staleness)."""
+        inputs = self._reference_inputs(character_id, provider)
+        return {key: fingerprint(value) for key, value in inputs.items()}
+
+    def _status(
+        self, key: str, recorded: str | None, current: str, candidate_id: str | None = None
+    ) -> Status:
+        if recorded is None:
+            return "missing"
+        if recorded == current:
+            return "fresh"
+        accepted = self.store.state.accepted_stale.get(key)
+        if (
+            accepted is not None
+            and accepted.fingerprint == current
+            and accepted.candidate_id == candidate_id
+        ):
+            return "accepted"
+        return "stale"
+
+    def references_status(self, character_id: str) -> Status:
+        store = self.store
+        references = store.state.references.get(character_id)
+        if references is None:
+            return "missing"
+        recorded = references.fingerprint
+        # judged as it was made: a switch of image provider changes nothing about these references
+        made_under = recorded_provider(store, character_id)
+        current = self.reference_inputs_fingerprint(character_id, made_under)
+        if recorded != current and self._approved_before_quality_left(character_id, made_under):
+            recorded = current
+        return self._status(f"{_REFERENCES_PREFIX}{character_id}", recorded, current)
+
+    def _approved_before_quality_left(self, character_id: str, made_under: str | None) -> bool:
+        """An approval from the first local build, which counted the quality setting in the
+        references: fresh when every other input is what it is now."""
+        inputs = dict(self.store.state.references[character_id].inputs)
+        if inputs.pop("quality", None) is None:
+            return False
+        return inputs == self.reference_input_parts(character_id, made_under)
+
+    def references_stale_reason(self, character_id: str) -> str | None:
+        """Why the approved references are stale, in words for the author; None unless they are."""
+        if self.references_status(character_id) != "stale":
+            return None
+        approved = self.store.state.references[character_id].inputs
+        current = self.reference_input_parts(character_id, recorded_provider(self.store, character_id))
+        # only inputs both sides have: an older approval simply lacks the ones added since
+        changed = [
+            _INPUT_WORDS.get(key, key)
+            for key in current
+            if key in approved and approved[key] != current[key]
+        ]
+        if "photo use" in changed and "photos" in changed:
+            changed.remove("photos")  # one clear word for turning photos on or off
+        if not changed:  # approved before the inputs were kept, or from candidates made earlier
+            return (
+                "The chosen pictures were made before the description, outfits, photos or art "
+                "style changed."
+            )
+        return f"The {_join(changed)} changed after these references were approved."
+
+    # ------------------------------------------------------------------- illustrations
+
+    def _cast_inputs(self, character_id: str, outfit: str) -> dict:
+        store = self.store
+        try:
+            character = find_character(store.spec, character_id)
+        except NotFound:
+            return {"character": character_id, "missing": True}
+        references = store.state.references.get(character_id)
+        return {
+            "character": character_id,
+            "description": character.description,
+            "outfit": character.outfits.get(outfit),
+            # photos shape the references, so a change of the photos in use stales the scenes too
+            "photos": sorted(
+                self.photo_hash(rel)
+                for rel in photo_paths_used(
+                    store.spec, character, recorded_provider(store, character_id)
+                )
+            ),
+            "references": references.hashes if references else None,
+        }
+
+    def _illustration_inputs(self, illustration_id: str) -> dict:
+        illustration = self.illustration(illustration_id)
+        return {
+            "description": illustration.description,
+            "aspect_ratio": illustration.aspect_ratio,
+            "cast": [self._cast_inputs(m.character_id, m.outfit) for m in illustration.cast],
+            "style": style_image_fields(self.store.spec.style),
+            "prompt_version": PROMPT_VERSION,
+        }
+
+    def illustration_fingerprint(self, illustration_id: str) -> str:
+        """Inputs of one illustration. Excludes provider, model and narration on purpose.
+
+        The local quality setting is not in it either: it counts only between a picture the local
+        engine made and a local book (see `illustration_keys`), so switching providers stales
+        nothing."""
+        return fingerprint(self._illustration_inputs(illustration_id))
+
+    def illustration_input_parts(self, illustration_id: str) -> dict[str, str]:
+        """One hash per input of an illustration (kept with each picture, to explain staleness):
+        the description, the shape, the art style, and one for each character in the picture."""
+        inputs = self._illustration_inputs(illustration_id)
+        cast = inputs.pop("cast")
+        parts = {key: fingerprint(value) for key, value in inputs.items()}
+        by_character: dict[str, list] = {}
+        for entry in cast:
+            by_character.setdefault(entry["character"], []).append(entry)
+        for character_id, entries in by_character.items():
+            parts[f"cast:{character_id}"] = fingerprint(entries)
+        parts["cast"] = fingerprint([e["character"] for e in cast])  # who is in it, and in what order
+        return parts
+
+    def illustration_keys(
+        self, illustration_id: str, metadata: dict, current: str | None = None
+    ) -> tuple[str, str]:
+        """(made from, now) for one picture of an illustration: equal when it is up to date.
+
+        Both are the illustration fingerprint, unless the picture was made locally at another
+        quality than a local book now asks for: then each side also carries its quality."""
+        if current is None:
+            current = self.illustration_fingerprint(illustration_id)
+        recorded = str(metadata.get("fingerprint", ""))  # none recorded never matches
+        then, now = recorded_quality(metadata), local_quality(self.store.spec)
+        if then is not None and now is not None and then != now:
+            return fingerprint([recorded, then]), fingerprint([current, now])
+        return recorded, current
+
+    def made_from_current_inputs(
+        self, illustration_id: str, metadata: dict, current: str | None = None
+    ) -> bool:
+        """True when a picture (chosen or not) was made from what the illustration is now."""
+        recorded, now = self.illustration_keys(illustration_id, metadata, current)
+        return recorded == now
+
+    def illustration_status(self, illustration_id: str) -> Status:
+        key = f"{_ILLUSTRATION_PREFIX}{illustration_id}"
+        current = self.illustration_fingerprint(illustration_id)
+        selected = self.store.selected(key)
+        if selected is None:
+            return "missing"
+        # A candidate without a recorded fingerprint can never match, so it reads as stale.
+        recorded, now = self.illustration_keys(illustration_id, selected.metadata, current)
+        return self._status(key, recorded, now, selected.id)
+
+    def illustration_stale_reason(self, illustration_id: str) -> str | None:
+        """Why the chosen picture is stale, in words for the author; None unless it is."""
+        if self.illustration_status(illustration_id) != "stale":
+            return None
+        store = self.store
+        selected = store.selected(f"{_ILLUSTRATION_PREFIX}{illustration_id}")
+        made_from = selected.metadata.get("fingerprint_parts") if selected else None
+        if not isinstance(made_from, dict):  # made before the inputs were kept
+            return "This picture was made before the scene, its characters or the art style changed."
+        current = self.illustration_input_parts(illustration_id)
+        names = {c.id: c.name for c in store.spec.characters}
+        changed: list[str] = []
+        then, now = recorded_quality(selected.metadata), local_quality(store.spec)  # type: ignore[union-attr]
+        if then is not None and now is not None and then != now:
+            changed.append("quality setting")
+        for key in dict.fromkeys([*current, *made_from]):
+            if current.get(key) == made_from.get(key):
+                continue
+            if key == "description":
+                changed.append("scene description")
+            elif key == "aspect_ratio":
+                changed.append("picture shape")
+            elif key == "style":
+                changed.append("art style")
+            elif key.startswith("cast:"):
+                if key in current and key in made_from:  # the same character, changed
+                    who = key.removeprefix("cast:")
+                    changed.append(f"look of {names.get(who, who)}")
+                else:
+                    changed.append("characters in the scene")
+            elif key == "cast":
+                changed.append("characters in the scene")
+        if not changed:
+            return "This picture was made before the scene, its characters or the art style changed."
+        return f"The {_join(list(dict.fromkeys(changed)))} changed after this picture was made."
+
+    # -------------------------------------------------------------------- candidates
+
+    def candidate_is_stale(self, candidate: Candidate) -> bool:
+        """True when what the candidate was made from has changed since.
+
+        A picture is judged by the illustration's inputs. A design or a view is judged under the
+        *current* image provider, not the one it was made under: that is intended, because a new
+        design would use the photos the current provider allows, so a candidate made without them
+        reads as out of date once they count. (The approved references are the other way round:
+        they are judged as they were made, see `references_status`.) A candidate whose character
+        or picture is gone is not stale."""
+        target = Target.parse(candidate.target)
+        try:
+            if target.kind == "illustration":
+                return not self.made_from_current_inputs(target.id, candidate.metadata)
+            current = self.reference_inputs_fingerprint(target.id)
+        except BookError:
+            return False  # the character or picture it belonged to is gone
+        return candidate.metadata.get("fingerprint") != current
+
+    # ---------------------------------------------------------------------- progress
+
+    def _story_written(self) -> bool:
+        """A story with beats; an outline alone is only the first half of the Story step."""
+        draft = self.story
+        return draft is not None and bool(draft.beats)
+
+    def progress(self) -> dict:
+        """Where the book stands: the next unfinished step and a one-line label for it."""
+        characters = self.store.spec.characters
+        ref_statuses = [self.references_status(c.id) for c in characters]
+        plan = self.plan
+        ill_statuses = [self.illustration_status(i.id) for i in plan.illustrations] if plan else []
+
+        usable = ("fresh", "accepted")
+        chars_ready = sum(s in usable for s in ref_statuses)
+        chosen = sum(s in usable for s in ill_statuses)
+        stale = sum(s == "stale" for s in ref_statuses + ill_statuses)
+
+        if not characters or chars_ready < len(characters):
+            step, done, total = "characters", chars_ready, len(characters)
+            label = f"Characters {done}/{total} ready" if characters else "Add your characters"
+        elif not self._story_written():
+            step, done, total, label = "story", 0, 1, "Write the story"
+        elif plan is None:
+            step, done, total, label = "pages", 0, 1, "Plan the pages"
+        elif chosen < len(ill_statuses):
+            step, done, total = "illustrations", chosen, len(ill_statuses)
+            label = f"Illustrations {done}/{total} chosen"
+        else:
+            # Nothing in the store records unfinished layout, so a complete book is ready to export.
+            step, done, total, label = "export", chosen, len(ill_statuses), "Ready to export"
+
+        return {"step": step, "chosen": done, "total": total, "stale": stale, "label": label}
+
+
+def candidate_is_stale(view: StalenessView, candidate: Candidate) -> bool:
+    """True when what `candidate` was made from has changed since (see
+    `StalenessView.candidate_is_stale` for how designs and views are judged)."""
+    return view.candidate_is_stale(candidate)

@@ -327,6 +327,17 @@ def test_a_plan_without_scenes_has_no_pilot(ctx, client):
 # ------------------------------------------------------------------ checks and counts
 
 
+def test_an_engine_that_cannot_be_made_refuses_the_batch_with_its_own_message(ctx, book):
+    def no_key(spec, secrets):
+        raise GenerationError("No OpenAI API key. Add one in Settings.", "auth")
+
+    ctx.image_factory = no_key
+    with pytest.raises(BookError) as failed:
+        run(illustrations.generate(book, ["ill-1-1"], 1))
+    assert str(failed.value) == "No OpenAI API key. Add one in Settings."
+    assert book.queue.snapshot()["runs"] == []
+
+
 def test_capability_failure_queues_nothing(ctx, client, provider):
     casts = [["max"], ["max", "zoe", "rosa", "omar"], ["zoe"]]
     book_id, book = make_book(ctx, client, casts=casts, locations=["a", "b", "c"], people=("max", "zoe", "rosa", "omar"))

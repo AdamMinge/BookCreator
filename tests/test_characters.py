@@ -24,6 +24,7 @@ from bookcreator.core.staleness import (
     references_status,
 )
 from bookcreator.core.store import BookError, BookStore
+from bookcreator.images.fake import FakeImageProvider
 from bookcreator.images.prompts import scene_request
 from bookcreator.services import Conflict, NotFound, OpenBook, characters
 from bookcreator.settings.library import Library
@@ -205,7 +206,7 @@ def test_scene_request_after_approval_uses_new_reference_hashes(book):
             illustrations=[Illustration(id="ill-1", description="Max waves", cast=cast, aspect_ratio=1.0)],
         ),
     )  # fmt: skip
-    first = scene_request(store.spec, store, "ill-1")
+    first = scene_request(store.spec, store, "ill-1", capabilities=FakeImageProvider.capabilities)
     old = store.state.references["max"]
     assert [r.sha256 for r in first.references] == [old.hashes[role] for role in ROLES]
     first_fingerprint = illustration_fingerprint(store, "ill-1")
@@ -215,7 +216,7 @@ def test_scene_request_after_approval_uses_new_reference_hashes(book):
     characters.approve_references(book, "max")
     new = store.state.references["max"]
     assert new.revision != old.revision and new.hashes != old.hashes
-    second = scene_request(store.spec, store, "ill-1")
+    second = scene_request(store.spec, store, "ill-1", capabilities=FakeImageProvider.capabilities)
     assert [r.sha256 for r in second.references] == [new.hashes[role] for role in ROLES]
     assert illustration_fingerprint(store, "ill-1") != first_fingerprint
     assert (store.root / old.files["face"]).is_file()  # the old revision is kept

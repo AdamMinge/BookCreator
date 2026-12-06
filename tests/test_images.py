@@ -32,6 +32,7 @@ from bookcreator.core.staleness import (
 from bookcreator.core.store import BookError, BookStore, sha256_file
 from bookcreator.images.base import GenerationError, ImageRequest, Reference
 from bookcreator.images.fake import FakeImageProvider
+from bookcreator.images.local import local_capabilities
 from bookcreator.images.openai import OpenAIImageProvider
 from bookcreator.images.prompts import (
     NO_TEXT,
@@ -43,6 +44,7 @@ from bookcreator.images.prompts import (
 from bookcreator.presets.loader import list_formats, list_styles
 
 KEY = "sk-proj-SECRETKEY1234567890"
+OPENAI_CAPS = OpenAIImageProvider.capabilities
 
 
 # ---------------------------------------------------------------------- helpers
@@ -416,7 +418,7 @@ def store(tmp_path):
 
 
 def test_scene_request_includes_every_cast_member_labeled(store):
-    request = scene_request(store.spec, store, "ill-both")
+    request = scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
     assert len(request.references) == 6
     assert {r.character_id for r in request.references} == {"max", "leo"}
     assert [(r.character_id, r.role) for r in request.references] == [
@@ -439,7 +441,7 @@ def test_scene_request_includes_every_cast_member_labeled(store):
 
 
 def test_scene_request_works_end_to_end_with_openai_edits(store):
-    request = scene_request(store.spec, store, "ill-both")
+    request = scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
     provider, seen = provider_with(lambda r: ok_response())
     provider.generate(request)
     assert len(re.findall(rb'name="image\[\]"', seen[0].content)) == 6
@@ -449,7 +451,7 @@ def test_scene_request_works_end_to_end_with_openai_edits(store):
 def test_scene_request_blocks_unapproved_character(store):
     del store.state.references["leo"]
     with pytest.raises(BookError, match="Leo") as info:
-        scene_request(store.spec, store, "ill-both")
+        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
     assert "approved" in str(info.value)
 
 
@@ -458,41 +460,41 @@ def test_scene_request_blocks_stale_references(store):
     spec.characters[0].description = "Now with a blue beard"
     store.save_spec(spec)
     with pytest.raises(BookError, match="Max") as info:
-        scene_request(store.spec, store, "ill-both")
+        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
     assert "again" in str(info.value)
-    scene_request(store.spec, store, "ill-zoe")  # others are unaffected
+    scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)  # others are unaffected
 
 
 def test_scene_request_blocks_incomplete_or_changed_reference_files(store):
     del store.state.references["max"].files["body"]
     with pytest.raises(BookError, match="Max.*body"):
-        scene_request(store.spec, store, "ill-both")
+        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
     approve(store, "max")
     make_png(store.root / store.state.references["max"].files["face"], "black")
     with pytest.raises(BookError, match="Max.*changed after it was approved"):
-        scene_request(store.spec, store, "ill-both")
+        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
 
 
 def test_scene_request_cover_and_empty_cast(store):
-    cover = scene_request(store.spec, store, "cover")
+    cover = scene_request(store.spec, store, "cover", capabilities=OPENAI_CAPS)
     assert cover.operation == "cover" and len(cover.references) == 6
     assert cover.prompt.endswith(NO_TEXT) and (cover.width, cover.height) == (1024, 1024)
-    empty = scene_request(store.spec, store, "empty")
+    empty = scene_request(store.spec, store, "empty", capabilities=OPENAI_CAPS)
     assert empty.references == [] and empty.prompt.endswith(NO_TEXT)
-    portrait = scene_request(store.spec, store, "ill-zoe")
+    portrait = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)
     assert (portrait.width, portrait.height) == (1024, 1536)
     with pytest.raises(BookError, match="nope"):
-        scene_request(store.spec, store, "nope")
+        scene_request(store.spec, store, "nope", capabilities=OPENAI_CAPS)
 
 
 def test_scene_request_openai_prompt_and_avoid_are_inline_and_local_uses_roles(store):
-    request = scene_request(store.spec, store, "ill-zoe")
+    request = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)
     assert "Gentle OpenAI tweak." in request.prompt and "Avoid: gore" in request.prompt
     assert request.prompt.endswith(NO_TEXT) and request.avoid == "gore"
 
     local = store.spec.model_copy(deep=True)
     local.generation.image_provider = "local"
-    request = scene_request(local, store, "ill-both", roles=["face"])
+    request = scene_request(local, store, "ill-both", roles=["face"], capabilities=local_capabilities(""))
     assert [(r.character_id, r.role) for r in request.references] == [("max", "face"), ("leo", "face")]
     assert "Gentle OpenAI tweak." not in request.prompt and "Avoid:" not in request.prompt
     assert request.avoid == "gore" and request.prompt.endswith(NO_TEXT)
@@ -559,7 +561,7 @@ def test_view_request_only_canonical_reference(store, tmp_path):
 
 
 def test_scene_fingerprint_matches_a_candidate_stored_with_it(store, tmp_path):
-    request = scene_request(store.spec, store, "ill-zoe")
+    request = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)
     target = Target(kind="illustration", id="ill-zoe")
     candidate = store.add_candidate(
         target, make_png(tmp_path / "s.png", "green"), {"fingerprint": request.options["fingerprint"]}
@@ -580,7 +582,7 @@ def test_aspect_size():
 
 
 def test_scene_prompt_calls_a_non_default_outfit_a_change_of_clothes(store):
-    prompt = scene_request(store.spec, store, "ill-both").prompt  # Max in pyjamas, Leo as usual
+    prompt = scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS).prompt  # Max in pyjamas, Leo as usual
     assert "Wearing (pj), a change of clothes from the reference images: blue pyjamas" in prompt
     assert "Wearing (everyday): " in prompt  # Leo keeps the outfit of his references
     assert "same face, body and identity" in prompt
@@ -588,7 +590,7 @@ def test_scene_prompt_calls_a_non_default_outfit_a_change_of_clothes(store):
     assert "colours and outfit" not in prompt
     assert "keeps the outfit shown in its references" in prompt
 
-    plain = scene_request(store.spec, store, "ill-zoe").prompt  # everyone in the default outfit
+    plain = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS).prompt  # everyone in the default outfit
     assert "change of clothes" not in plain and "same face, hair, body shape, colours and outfit" in plain
 
 

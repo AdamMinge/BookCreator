@@ -29,7 +29,13 @@ from bookcreator.core.models import (
 )
 from bookcreator.core.staleness import reference_input_parts, reference_inputs_fingerprint
 from bookcreator.core.store import BookStore, sha256_file
-from bookcreator.images.local import MODELS_DIR_ENV, LocalImageProvider, default_models_dir, model_status
+from bookcreator.images.local import (
+    MODELS_DIR_ENV,
+    LocalImageProvider,
+    default_models_dir,
+    local_capabilities,
+    model_status,
+)
 from bookcreator.images.local_setup import readiness
 from bookcreator.images.prompts import design_request, scene_request, view_request
 from bookcreator.presets.loader import list_formats, list_styles
@@ -134,7 +140,7 @@ def test_real_engine_generates_two_character_scene(tmp_path):
             )  # fmt: skip
             store.save_state()
 
-        request = scene_request(store.spec, store, "lantern")
+        request = scene_request(store.spec, store, "lantern", capabilities=local_capabilities(""))
         assert [(r.character_id, r.role) for r in request.references] == [
             ("tom", "canonical"), ("tom", "face"), ("kuba", "canonical"), ("kuba", "face"),
         ]  # fmt: skip

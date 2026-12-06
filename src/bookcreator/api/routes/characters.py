@@ -25,8 +25,7 @@ from bookcreator.api.deps import (
 from bookcreator.api.routes.books import book_payload
 from bookcreator.context import AppContext
 from bookcreator.core.models import Candidate, Target
-from bookcreator.core.staleness import made_from_current_inputs, reference_inputs_fingerprint
-from bookcreator.core.store import BookError, BookStore
+from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.subjects import find_character
 from bookcreator.services import characters
 
@@ -198,18 +197,6 @@ def approve(book_id: str, character_id: str, ctx: AppContext = Depends(get_ctx))
 # ----------------------------------------------------------------- candidates
 
 
-def _is_stale(store: BookStore, candidate: Candidate) -> bool:
-    """True when what the candidate was made from has changed since."""
-    target = Target.parse(candidate.target)
-    try:
-        if target.kind == "illustration":
-            return not made_from_current_inputs(store, target.id, candidate.metadata)
-        current = reference_inputs_fingerprint(store, target.id)
-    except BookError:
-        return False  # the character or picture it belonged to is gone
-    return candidate.metadata.get("fingerprint") != current
-
-
 def _made_from(candidate: Candidate, designs: dict[str, str]) -> str | None:
     refs = [r.get("sha256") for r in candidate.metadata.get("references", [])]
     return designs.get(refs[0]) if len(refs) == 1 else None
@@ -221,6 +208,7 @@ def list_candidates(
 ) -> dict[str, Any]:
     store = get_book(ctx, book_id).store
     found = store.candidates(target)  # a bad target is a 400
+    view = StalenessView(store)
     chosen = store.selected(target)
     parsed = Target.parse(target)
     designs: dict[str, str] = {}
@@ -236,7 +224,7 @@ def list_candidates(
                 "created_at": c.created_at,
                 "provider": c.metadata.get("provider"),
                 "model": c.metadata.get("model"),
-                "stale": _is_stale(store, c),
+                "stale": view.candidate_is_stale(c),
                 **(
                     {"from_design": _made_from(c, designs)} if parsed.kind == "view" else {}
                 ),

@@ -61,6 +61,7 @@ from bookcreator.settings.prefs import Preferences
 from bookcreator.settings.secrets import Secrets
 
 WAIT = 10.0
+LOCAL_CAPS = local_capabilities(ENGINE_ID)
 REVISION = "0123456789abcdef0123456789abcdef01234567"  # a full commit id
 COLORS = {"canonical": "red", "face": "green", "body": "blue", "three_quarter": "yellow"}
 
@@ -196,7 +197,7 @@ def make_store(tmp_path, provider="local", style_local=None) -> BookStore:
 
 def choose(store: BookStore, tmp_path: Path) -> None:
     target = Target(kind="illustration", id="ill-both")
-    request = scene_request(store.spec, store, "ill-both")
+    request = scene_request(store.spec, store, "ill-both", capabilities=LOCAL_CAPS)
     staged = png(tmp_path / "chosen.png", "purple")
     metadata = {
         "fingerprint": request.options["fingerprint"],
@@ -246,7 +247,7 @@ def test_no_reference_request_skips_adapter(tmp_path):
 
 def test_approved_references_passed_in_order_with_labels(tmp_path):
     with make_store(tmp_path) as store:
-        request = scene_request(store.spec, store, "ill-both")
+        request = scene_request(store.spec, store, "ill-both", capabilities=LOCAL_CAPS)
         roles = [(r.character_id, r.role) for r in request.references]
         assert LOCAL_ROLES == ("canonical", "face")  # one full design and one face per character
         assert roles == [("max", "canonical"), ("max", "face"), ("leo", "canonical"), ("leo", "face")]
@@ -304,7 +305,8 @@ def test_a_scene_with_too_many_characters_is_refused_before_anything_is_queued(t
             refs.append(Reference(str(path), sha256_file(path), f"c{i}", role))
     with pytest.raises(GenerationError) as info:
         caps.check(ImageRequest("scene", "x", "", refs, 1024, 1024), ["human"])
-    assert f"{characters} characters" in info.value.message
+    assert f"needs {len(refs)} reference images" in info.value.message
+    assert "Take a character, place or thing out of this picture" in info.value.message
 
 
 def test_out_of_memory_is_a_clear_error_and_the_engine_carries_on(tmp_path):
@@ -885,7 +887,7 @@ def test_stale_references_say_why_when_a_picture_needs_them(tmp_path):
     with make_store(tmp_path) as store:
         edit_description(store, "max", "A tall boy with blue hair")
         with pytest.raises(BookError) as info:
-            scene_request(store.spec, store, "ill-both")
+            scene_request(store.spec, store, "ill-both", capabilities=LOCAL_CAPS)
     assert "The description changed after these references were approved." in str(info.value)
     assert "Max" in str(info.value)
 

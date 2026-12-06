@@ -10,17 +10,23 @@ from __future__ import annotations
 import asyncio
 
 from bookcreator.core.store import BookError
-from bookcreator.images.base import GenerationError, ImageRequest
+from bookcreator.images.base import Capabilities, GenerationError, ImageRequest
 from bookcreator.services import OpenBook
 
 
-def check_requests(book: OpenBook, checks: list[tuple[str, ImageRequest]]) -> None:
-    """Raise `BookError("<name>: <what is wrong>")` for the first request the engine refuses."""
-    queue = book.require_queue()
-    try:
-        capabilities = queue.capabilities()
-    except GenerationError as exc:
-        raise BookError(exc.message) from None
+def check_requests(
+    book: OpenBook,
+    checks: list[tuple[str, ImageRequest]],
+    capabilities: Capabilities | None = None,
+) -> None:
+    """Raise `BookError("<name>: <what is wrong>")` for the first request the engine refuses.
+
+    `capabilities` are what the caller already asked the queue for; None asks it here."""
+    if capabilities is None:
+        try:
+            capabilities = book.require_queue().capabilities()
+        except GenerationError as exc:
+            raise BookError(exc.message) from None
     for name, request in checks:
         try:
             capabilities.check(request, list(request.options.get("kinds", [])))
@@ -28,6 +34,10 @@ def check_requests(book: OpenBook, checks: list[tuple[str, ImageRequest]]) -> No
             raise BookError(f"{name}: {exc.message}") from None
 
 
-async def check_requests_async(book: OpenBook, checks: list[tuple[str, ImageRequest]]) -> None:
+async def check_requests_async(
+    book: OpenBook,
+    checks: list[tuple[str, ImageRequest]],
+    capabilities: Capabilities | None = None,
+) -> None:
     """The same, off the event loop (making the engine may take a moment)."""
-    await asyncio.to_thread(check_requests, book, checks)
+    await asyncio.to_thread(check_requests, book, checks, capabilities)

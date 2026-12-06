@@ -11,22 +11,14 @@ import math
 from collections.abc import Sequence
 
 from bookcreator.core.models import BookSpec, Character
-from bookcreator.core.staleness import (
-    illustration_fingerprint,
-    illustration_input_parts,
-    photo_paths_used,
-    reference_inputs_fingerprint,
-    references_stale_reason,
-    references_status,
-)
+from bookcreator.core.staleness import photo_paths_used, reference_inputs_fingerprint
+from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore, sha256_file
 from bookcreator.core.subjects import find_character
-from bookcreator.images.base import GenerationError, ImageRequest, Reference
-from bookcreator.images.local import LOCAL_ROLES
-from bookcreator.images.local import local_options as _local_options
+from bookcreator.images.base import Capabilities, ImageRequest, Reference
+from bookcreator.images.engine_options import engine_options
 
 NO_TEXT = "Render no text, letters, captions or speech bubbles."
-OPENAI_ROLES = ("face", "body", "three_quarter")
 
 _ROLE_LABELS = {
     "face": "face",
@@ -67,23 +59,8 @@ def aspect_size(aspect: float, provider: str, edge: int = 1024) -> tuple[int, in
 
 
 def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
-    provider = _provider(spec)
-    if provider == "local":
-        return aspect_size(aspect, provider, local_options(spec)["size"])
-    return aspect_size(aspect, provider)
-
-
-def local_options(spec: BookSpec) -> dict:
-    """The local engine's options, or `BookError` saying what in the book it cannot use."""
-    try:
-        return _local_options(spec)
-    except GenerationError as exc:
-        raise BookError(exc.message) from None
-
-
-def _engine_options(spec: BookSpec) -> dict:
-    """What only the local engine reads: its quality setting and the style's LoRA."""
-    return {"local": local_options(spec)} if _provider(spec) == "local" else {}
+    edge = engine_options(spec).get("local", {}).get("size")  # a local engine's quality sets it
+    return aspect_size(aspect, _provider(spec), *([edge] if edge else []))
 
 
 # --------------------------------------------------------------------- helpers
@@ -175,7 +152,7 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
             "kinds": [character.kind],
             "character_id": character_id,
             "outfit": character.default_outfit,
-            **_engine_options(spec),
+            **engine_options(spec),
         },
     )
 
@@ -219,7 +196,7 @@ def view_request(
             "character_id": character_id,
             "role": role,
             "canonical": canonical_candidate_id,
-            **_engine_options(spec),
+            **engine_options(spec),
         },
     )
 
@@ -228,16 +205,17 @@ def view_request(
 
 
 def _approved_references(
-    store: BookStore, character: Character, roles: Sequence[str]
+    view: StalenessView, character: Character, roles: Sequence[str]
 ) -> list[Reference]:
-    status = references_status(store, character.id)
+    store = view.store
+    status = view.references_status(character.id)
     if status == "missing":
         raise BookError(
             f"{character.name} ({character.id}) has no approved reference images yet. "
             "Approve this character's references before making pictures with them."
         )
     if status == "stale":
-        reason = references_stale_reason(store, character.id)
+        reason = view.references_stale_reason(character.id)
         raise BookError(
             f"The reference images of {character.name} ({character.id}) are out of date: {reason} "
             "Approve them again, or accept them as they are, before making pictures with them."
@@ -266,21 +244,23 @@ def scene_request(
     store: BookStore,
     illustration_id: str,
     *,
+    capabilities: Capabilities,
     roles: Sequence[str] | None = None,
+    view: StalenessView | None = None,
 ) -> ImageRequest:
     """A scene or cover with every cast member's approved references attached, labeled in order.
 
-    OpenAI always gets face, body and three_quarter. A local engine gets `roles` if given, else
-    `LOCAL_ROLES` (the canonical design and the face). Raises `BookError` naming a character whose
-    references are missing, stale or incomplete; nothing is ever left out silently.
+    Each character brings the reference roles the image engine asks for
+    (`capabilities.scene_roles["character"]`), or `roles` if given. Raises `BookError` naming a
+    character whose references are missing, stale or incomplete; nothing is ever left out
+    silently. A caller that makes many requests passes one `view`, so that the page plan and the
+    photo hashes are read once.
     """
     provider = _provider(spec)
-    plan = store.current_plan()
-    if plan is None:
+    view = view or StalenessView(store)
+    if view.plan is None:
         raise BookError("This book has no page plan yet")
-    illustration = next((i for i in plan.illustrations if i.id == illustration_id), None)
-    if illustration is None:
-        raise BookError(f"No illustration {illustration_id!r} in the current page plan")
+    illustration = view.illustration(illustration_id)
 
     members = []
     for member in illustration.cast:
@@ -308,8 +288,9 @@ def scene_request(
         if character.id in done:
             continue
         done.add(character.id)
-        wanted = OPENAI_ROLES if provider == "openai" else (roles or LOCAL_ROLES)
-        references += _approved_references(store, character, wanted)
+        references += _approved_references(
+            view, character, roles or capabilities.scene_roles["character"]
+        )
 
     if illustration.kind == "cover":
         framing = "A picture-book cover illustration with a clear focal point"
@@ -342,11 +323,11 @@ def scene_request(
         height=height,
         seed=None,
         options={
-            "fingerprint": illustration_fingerprint(store, illustration_id),
-            "fingerprint_parts": illustration_input_parts(store, illustration_id),
+            "fingerprint": view.illustration_fingerprint(illustration_id),
+            "fingerprint_parts": view.illustration_input_parts(illustration_id),
             "kinds": sorted({c.kind for c, _, _ in members}),
             "illustration_id": illustration_id,
             "characters": [c.id for c, _, _ in members],
-            **_engine_options(spec),
+            **engine_options(spec),
         },
     )
