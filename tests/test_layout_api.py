@@ -2,7 +2,9 @@
 
 import io
 import logging
+import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -587,3 +589,103 @@ def test_test_mode_makes_a_whole_book_whose_pdf_holds_the_chosen_pictures_and_te
                         assert not near(mean_colour((root / other["path"]).read_bytes())), (illustration, other["id"])
     finally:
         ctx.shutdown()
+
+
+# ------------------------------------------------------------------------- fix round 1
+
+
+def test_a_text_edit_while_a_plan_job_runs_is_refused(client, ctx, book_id):
+    gated = GatedLLM(["{}"])
+    ctx.text_factory = lambda spec, secrets: gated
+    assert client.post(url(book_id, "plan/generate")).status_code == 200
+    assert gated.started.wait(WAIT)
+    body = {"beats": [{"id": "b1", "narration": "Late", "lines": []}]}
+    refused = client.put(url(book_id, "layout/panels/panel-1-1/text"), json=body)
+    assert refused.status_code == 409 and refused.json()["code"] == "job_running"
+    assert store_of(ctx, book_id).load_revision("story").beats[0].narration == "Narration b1"
+    gated.proceed.set()
+    assert ctx.open_books[book_id].queue.wait_idle(WAIT)
+
+
+def test_a_crop_edit_and_a_text_edit_at_the_same_time_both_survive(client, ctx, book_id):
+    """Both read the plan, change it and write it back. Without one lock around that, the second
+    writer replaces what the first just saved."""
+    store = store_of(ctx, book_id)
+    real_load = store.load_revision
+    armed = threading.Event()
+    taken = threading.Lock()
+
+    def load(kind, *args, **kwargs):
+        found = real_load(kind, *args, **kwargs)
+        # The first plan read after arming is the crop edit's (it is started first): it is held
+        # up after reading, so the text edit would run completely in that time.
+        if kind == "plan" and armed.is_set() and taken.acquire(blocking=False):
+            time.sleep(0.4)
+        return found
+
+    store.load_revision = load
+    results = {}
+
+    def crop():
+        armed.set()
+        results["crop"] = client.put(
+            url(book_id, "layout/panels/panel-1-1"), json={"crop": {"focus_x": 0.2, "focus_y": 0.8, "zoom": 2}}
+        )
+
+    def text():
+        time.sleep(0.1)
+        results["text"] = client.put(
+            url(book_id, "layout/panels/panel-1-1/text"),
+            json={"beats": [{"id": "b1", "narration": "Both survive", "lines": []}]},
+        )
+
+    threads = [threading.Thread(target=crop), threading.Thread(target=text)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(WAIT)
+    store.load_revision = real_load
+    assert results["crop"].status_code == 200 and results["text"].status_code == 200
+    panel = store.load_revision("plan").pages[0].panels[0]
+    assert panel.crop.zoom == 2 and panel.crop.focus_x == 0.2
+    assert panel.narration == "Both survive"
+    assert store.load_revision("story").beats[0].narration == "Both survive"
+
+
+def test_a_story_edit_during_a_plan_commit_reaches_the_new_plan(client, ctx, book_id, monkeypatch):
+    """The plan is made from the story as it was. If the story is edited while the plan lands, the
+    landed plan must still end up with the edited text."""
+    from bookcreator.services import story as story_service
+
+    plan_reply = json.dumps(
+        {
+            "pages": [
+                {
+                    "template": "image_above_text",
+                    "panels": [{"beats": [f"b{i}"], "illustration": {"description": f"Scene {i}", "cast": []}}],
+                }
+                for i in (1, 2, 3)
+            ],
+            "cover": {"description": "The cover", "cast": []},
+        }
+    )
+    ctx.text_factory = lambda spec, secrets: ScriptedLLM([plan_reply])
+    inside = threading.Event()
+    real_follow = story_service.follow_story
+
+    def slow_follow(book, new_plan):
+        followed = real_follow(book, new_plan)
+        inside.set()
+        time.sleep(0.5)  # a story edit arriving now used to be lost
+        return followed
+
+    monkeypatch.setattr(story_service, "follow_story", slow_follow)
+    assert client.post(url(book_id, "plan/generate")).status_code == 200
+    assert inside.wait(WAIT)
+    edited = client.get(url(book_id, "story")).json()["draft"]
+    edited["beats"][0]["narration"] = "Edited while the plan landed"
+    assert client.put(url(book_id, "story"), json=edited).status_code == 200
+    assert ctx.open_books[book_id].queue.wait_idle(WAIT)
+    store = store_of(ctx, book_id)
+    assert store.load_revision("story").beats[0].narration == "Edited while the plan landed"
+    assert store.load_revision("plan").pages[0].panels[0].narration == "Edited while the plan landed"

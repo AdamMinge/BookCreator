@@ -309,9 +309,22 @@
       return true
     } catch (e) {
       actionError = detail(e)
+      putBack(entry) // the server refused: the screen shows what the server has
       return false
     } finally {
       applying = false
+    }
+  }
+
+  /** An undo or redo did not reach the server: show again what the server has, and forget the edit. */
+  function putBack(entry: Entry): void {
+    if (entry.kind === 'crop') {
+      const panel = findPanel(entry.panelId)
+      if (panel && savedCrops[entry.panelId]) panel.crop = { ...savedCrops[entry.panelId] }
+      dirtyCrops.delete(entry.panelId)
+    } else if (entry.kind === 'text') {
+      if (savedTexts[entry.panelId] !== undefined) texts[entry.panelId] = JSON.parse(savedTexts[entry.panelId])
+      dirtyTexts.delete(entry.panelId)
     }
   }
 
@@ -491,7 +504,7 @@
               {:else}
                 <p class="muted nopicture"><strong>No picture yet</strong> <a href="#/book/{encodeURIComponent(bookId)}/illustrations?focus=illustration%2F{encodeURIComponent(panel.illustration_id)}">Make the pictures</a></p>
               {/if}
-              {#if texts[panel.id]}
+              {#if texts[panel.id]?.length}
                 <TextEditor
                   bind:beats={texts[panel.id]}
                   characters={book.spec.characters}
@@ -500,8 +513,13 @@
                   onedit={() => typed(panel.id)}
                   onleave={() => void textSave.flush()}
                 />
-              {:else}
+              {:else if panel.beat_ids.length === 0}
                 <p class="muted">This panel has no story text to edit.</p>
+              {:else}
+                <p class="banner warning" role="status">
+                  This page's text no longer matches the story, because the beats it shows were replaced, so it cannot be edited here.
+                  <a href="#/book/{encodeURIComponent(bookId)}/pages">Plan the pages again</a> to bring it in line.
+                </p>
               {/if}
             </section>
           {/each}

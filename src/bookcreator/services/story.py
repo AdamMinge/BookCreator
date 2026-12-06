@@ -18,7 +18,7 @@ from bookcreator.core.models import Character, PagePlan, StoryDraft
 from bookcreator.core.store import BookError, RevisionKind
 from bookcreator.core.validate import validate_plan
 from bookcreator.jobs.queue import JobError, JobRunning, TextWork
-from bookcreator.services import Conflict, OpenBook
+from bookcreator.services import Conflict, OpenBook, locked
 from bookcreator.services.plan import (
     RUNNING_MESSAGE,
     follow_story,
@@ -182,10 +182,11 @@ async def write_story(book: OpenBook) -> str:
         return _asking(lambda: planner.write_story_with_suggestions(spec, outline, _llm(book)))
 
     def commit(result: Any) -> None:
-        book.store.save_revision(
-            "story", result.draft.model_copy(update={"suggested_characters": result.suggested_characters})
-        )
-        sync_text(book)
+        with book.write_lock:
+            book.store.save_revision(
+                "story", result.draft.model_copy(update={"suggested_characters": result.suggested_characters})
+            )
+            sync_text(book)
 
     return await _submit(book, "Story", "story", run, commit)
 
@@ -201,7 +202,8 @@ async def generate_plan(book: OpenBook) -> str:
 
     def commit(plan: Any) -> None:
         # The story may have been edited while this ran: the plan lands with its current text.
-        book.store.save_revision("plan", follow_story(book, plan))
+        with book.write_lock:  # the story may change between following it and saving
+            book.store.save_revision("plan", follow_story(book, plan))
 
     return await _submit(book, "Pages", "plan", run, commit)
 
@@ -209,6 +211,7 @@ async def generate_plan(book: OpenBook) -> str:
 # ------------------------------------------------------------- edits and history
 
 
+@locked
 def update_story(book: OpenBook, draft: StoryDraft) -> None:
     """Inline edits: a new working revision (nothing when nothing changed)."""
     require_no_live_run(book, "story")
@@ -217,6 +220,7 @@ def update_story(book: OpenBook, draft: StoryDraft) -> None:
     sync_text(book)
 
 
+@locked
 def restore(book: OpenBook, kind: RevisionKind, rev: str) -> None:
     """Make an earlier revision current again. The ones after it stay in the history."""
     require_no_live_run(book, kind)

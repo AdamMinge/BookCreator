@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from bookcreator.core.models import Page, PagePlan, Panel, StoryDraft, TemplateId
 from bookcreator.core.validate import validate_plan
-from bookcreator.services import Conflict, NotFound, OpenBook
+from bookcreator.services import Conflict, NotFound, OpenBook, locked
 from bookcreator.story.planner import default_bubbles, panel_aspect, panel_text
 
 _COUNT = re.compile(r"^the plan has (\d+) content pages but the book needs (\d+)")
@@ -103,6 +103,7 @@ def _refresh_aspects(book: OpenBook, plan: PagePlan) -> None:
                 illustration.aspect_ratio = panel_aspect(book.store.spec, page.template, index)
 
 
+@locked
 def save_plan(
     book: OpenBook, plan: PagePlan, current: PagePlan | None = None, *, dry_run: bool = False
 ) -> PagePlan:
@@ -126,12 +127,14 @@ def save_plan(
     return plan
 
 
+@locked
 def replace_plan(book: OpenBook, plan: PagePlan) -> None:
     """The author's edit of the whole plan (descriptions, cast, ...)."""
     require_no_live_run(book, "plan")
     save_plan(book, plan, _current(book))
 
 
+@locked
 def approve_plan(book: OpenBook) -> None:
     current = _current(book)
     if current is None:
@@ -180,6 +183,7 @@ def _commit(book: OpenBook, plan: PagePlan, dry_run: bool = False) -> PagePlan:
     return save_plan(book, plan, _current(book), dry_run=dry_run)
 
 
+@locked
 def move_page(book: OpenBook, page_id: str, to_index: int) -> None:
     plan = _working_copy(book)
     start = _page_index(plan, page_id)
@@ -189,6 +193,7 @@ def move_page(book: OpenBook, page_id: str, to_index: int) -> None:
     _commit(book, plan)
 
 
+@locked
 def set_template(book: OpenBook, page_id: str, template: TemplateId, *, dry_run: bool = False) -> PagePlan:
     """Change a page's template. With `dry_run` it is only checked, and the plan that would result
     is returned (the Layout step asks before it changes a picture's shape)."""
@@ -202,6 +207,7 @@ def _panel_text(draft: StoryDraft, beat_ids: list[str]) -> dict[str, Any]:
     return {"narration": narration, "lines": lines}
 
 
+@locked
 def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
     """Split a page in two. A comic page splits between panels (`at` panels stay on the first
     page); a picture-book page splits its beats, and the second page starts from a copy of the
@@ -246,6 +252,7 @@ def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
     _commit(book, plan)
 
 
+@locked
 def merge_pages(book: OpenBook, page_id: str, with_page_id: str) -> None:
     """Merge two neighbouring pages into the first one. Comic panels are put together on one
     page; a picture-book page keeps its first picture and shows both pages' beats."""
@@ -306,6 +313,7 @@ def follow_story(book: OpenBook, plan: PagePlan) -> PagePlan:
     return new
 
 
+@locked
 def sync_text(book: OpenBook) -> bool:
     """Make the current plan say what the current story says. True if a new plan revision was made.
 

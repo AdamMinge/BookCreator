@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import functools
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.store import BookStore
@@ -40,6 +43,11 @@ class OpenBook:
     store: BookStore
     ctx: AppContext
     queue: JobQueue | None = None
+    # Held around every read-modify-write of the story and the page plan, so that two edits (a
+    # crop and a text, a story edit and a plan landing) never write over each other. Re-entrant,
+    # because the operations call each other. Never held while calling a provider or waiting for
+    # the queue: only for the short read, change and save of the files.
+    write_lock: threading.RLock = field(default_factory=threading.RLock)
 
     @classmethod
     def open(cls, store: BookStore, ctx: AppContext) -> OpenBook:
@@ -77,3 +85,14 @@ class OpenBook:
         if self.queue is not None:
             self.queue.close()
         self.store.close()
+
+
+def locked[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    """Run a service function (its first argument is the `OpenBook`) under the book's write lock."""
+
+    @functools.wraps(fn)
+    def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        with args[0].write_lock:  # type: ignore[attr-defined]
+            return fn(*args, **kwargs)
+
+    return run

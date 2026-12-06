@@ -16,7 +16,7 @@ from typing import Any
 
 from bookcreator.core.models import Bubble, Crop, Line, PagePlan, Panel, StoryDraft, TemplateId
 from bookcreator.core.staleness import illustration_status
-from bookcreator.services import Conflict, NotFound, OpenBook
+from bookcreator.services import Conflict, NotFound, OpenBook, locked
 from bookcreator.services import plan as plan_service
 from bookcreator.services import story as story_service
 from bookcreator.services.export import sheet_list
@@ -49,6 +49,7 @@ def _find_panel(plan: PagePlan, panel_id: str) -> Panel:
 # ---------------------------------------------------------------------------- crop, bubbles
 
 
+@locked
 def edit_panel(book: OpenBook, panel_id: str, crop: Crop | None, bubbles: list[Bubble] | None) -> None:
     """Set a panel's crop and/or bubbles through the validated plan save."""
     plan_service.require_no_live_run(book, "plan")
@@ -65,6 +66,7 @@ def edit_panel(book: OpenBook, panel_id: str, crop: Crop | None, bubbles: list[B
 # ---------------------------------------------------------------------------- template
 
 
+@locked
 def change_template(
     book: OpenBook, page_id: str, template: TemplateId, dry_run: bool = False
 ) -> list[str]:
@@ -84,11 +86,13 @@ def change_template(
 # ---------------------------------------------------------------------------- text
 
 
+@locked
 def edit_text(book: OpenBook, panel_id: str, beats: list[BeatText]) -> None:
     """Change the narration and lines of some of the beats a panel shows.
 
     Goes through the story's own save: a new story revision, then the plan follows it. The
     pictures are not touched (narration is not part of what a picture is made from)."""
+    plan_service.require_no_live_run(book, "plan")
     plan = _plan(book)
     panel = _find_panel(plan, panel_id)
     ids = [b.beat_id for b in beats]

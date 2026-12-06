@@ -31,7 +31,7 @@ from bookcreator.core.store import BookError
 from bookcreator.core.validate import validate_plan
 from bookcreator.images import prompts
 from bookcreator.jobs.queue import ImageWork, JobError, JobRunning
-from bookcreator.services import Conflict, NotFound, OpenBook
+from bookcreator.services import Conflict, NotFound, OpenBook, locked
 from bookcreator.services import plan as plan_service
 from bookcreator.services import story as story_service
 from bookcreator.services.precheck import check_requests_async
@@ -525,6 +525,7 @@ def pilot_scope(book: OpenBook) -> list[str]:
 # ----------------------------------------------------------------- edits, accepting
 
 
+@locked
 def edit_illustration(
     book: OpenBook,
     illustration_id: str,

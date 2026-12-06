@@ -348,6 +348,58 @@ describe('Layout', () => {
     expect(field).toHaveValue('Zażółć gęślą jaźń!')
   })
 
+  it('a crop undo the server refuses (409) leaves the screen as the server has it, with the reason', async () => {
+    vi.mocked(api.put).mockResolvedValueOnce(view())
+    show()
+    const zoom = await screen.findByRole('slider', { name: 'Zoom, page 1' })
+    await fireEvent.input(zoom, { target: { value: '2' } })
+    await waitFor(() => expect(puts()).toHaveLength(1), { timeout: 3000 })
+    expect(screen.getByText('2.00×')).toBeInTheDocument()
+
+    vi.mocked(api.put).mockRejectedValueOnce(new ApiError(409, 'The text for this step is being generated right now.', { code: 'job_running' }))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('being generated right now')
+    expect(screen.getByText('2.00×')).toBeInTheDocument() // what the server has: the undo did not happen
+    expect(zoom).toHaveValue('2')
+    await new Promise((r) => setTimeout(r, 900)) // no autosave is left over to send the undone value
+    expect(puts()).toHaveLength(2)
+    // and the undo can be tried again
+    vi.mocked(api.put).mockResolvedValueOnce(view())
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(screen.getByText('1.00×')).toBeInTheDocument())
+    expect(puts()).toHaveLength(3)
+  }, 10000)
+
+  it('a text undo the server refuses (422) leaves the text as the server has it, with the reason', async () => {
+    vi.mocked(api.put).mockResolvedValueOnce(view())
+    show()
+    const field = await screen.findByRole('textbox', { name: 'Narration' })
+    await userEvent.type(field, '!')
+    await userEvent.tab()
+    await waitFor(() => expect(puts()).toHaveLength(1))
+
+    vi.mocked(api.put).mockRejectedValueOnce(
+      new ApiError(422, 'Some values are not valid.', { detail: [{ loc: [], msg: 'Beat b1: ghost is not a character of this book', page_id: null }] }),
+    )
+    await userEvent.click(document.body)
+    await userEvent.keyboard('{Control>}z{/Control}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('ghost is not a character')
+    expect(screen.getByRole('textbox', { name: 'Narration' })).toHaveValue('Zażółć gęślą jaźń!')
+    await new Promise((r) => setTimeout(r, 1000))
+    expect(puts()).toHaveLength(2)
+  })
+
+  it('a panel whose beats are gone from the story gets a message, not an empty editor', async () => {
+    const gone = view()
+    gone.beats['panel-2'] = []
+    gone.out_of_date_pages = ['page-2']
+    show({ view: gone })
+    await userEvent.click(await screen.findByRole('button', { name: /Page 2/ }))
+    expect(await screen.findByText(/no longer matches the story/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Plan the pages again/ })).toHaveAttribute('href', '#/book/moon-rabbit/pages')
+    expect(screen.queryByRole('textbox', { name: 'Narration' })).not.toBeInTheDocument()
+  })
+
   it('says what to do when there are no pages yet', async () => {
     show({ view: view({ plan: null, pages: [], beats: {}, pictures: {} }) })
     expect(await screen.findByText(/Plan the pages first/)).toBeInTheDocument()
