@@ -90,7 +90,9 @@ class Run:
     seq: int = 0  # bumped on every change, so the UI can tell older news from newer
     text: TextWork | None = None  # in memory only: text work cannot outlive the app
     # What the run is for, so the UI can find its runs without reading labels: "story" or "plan"
-    # for text work, None for pictures (their items carry their own targets).
+    # for text work; "illustrations" (a batch), "illustration:<id>" (more versions of one picture)
+    # or "character:<id>" for pictures. A target has one live run at a time. Each picture item
+    # also carries its own target key (the candidate target it will be stored under).
     target: str | None = None
 
     def count(self, state: str) -> int:

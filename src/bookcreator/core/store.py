@@ -11,8 +11,10 @@ Layout (all paths relative to the book root):
     characters/<id>/views/<role>/<cand>.png|.json
     images/<id>/<cand>.png|.json                illustration candidates
 
-Rules: every write is atomic (temp file + os.replace); candidates and revisions are immutable and
-never deleted; a selection is only a pointer; stored paths are relative and stay inside the book.
+Rules: every write is atomic (temp file + os.replace); candidates and revisions are immutable;
+revisions are never deleted, and a candidate only by the author's "clean up unused images"
+(`delete_candidate`, which refuses anything chosen now or in the selection history); a selection
+is only a pointer; stored paths are relative and stay inside the book.
 """
 
 from __future__ import annotations
@@ -464,6 +466,11 @@ class BookStore:
     def _all_candidates(self) -> list[Candidate]:
         return [c for group in self._candidates.values() for c in group]
 
+    def all_candidates(self) -> list[Candidate]:
+        """Every candidate of every target (designs, views and illustrations)."""
+        with self._mutex:
+            return self._all_candidates()
+
     def _scan_candidates(self) -> None:
         found: dict[str, list[Candidate]] = {}
         for pattern in _CANDIDATE_GLOBS:
@@ -493,6 +500,33 @@ class BookStore:
         """Candidates for a target, oldest first."""
         with self._mutex:
             return list(self._candidates.get(self._parse_target(target_key).key, []))
+
+    def delete_candidate(self, target_key: str, candidate_id: str) -> None:
+        """Delete one candidate that is not chosen and was never chosen (undo must keep working).
+
+        Safe if interrupted: the sidecar goes first, so the picture stops being a candidate in
+        one step; an image left without its sidecar is ignored when the folder is read."""
+        with self._mutex:
+            self._require_writable()
+            key = self._parse_target(target_key).key
+            found = next((c for c in self._candidates.get(key, []) if c.id == candidate_id), None)
+            if found is None:
+                raise BookError(f"No candidate {candidate_id} for {key}")
+            if self.state.selections.get(key) == candidate_id or any(
+                entry["target"] == key and candidate_id in (entry["from"], entry["to"])
+                for entry in self.state.selection_history
+            ):
+                raise BookError("A picture that is chosen, or was chosen, is never deleted")
+            png = self.path(found.path)
+            try:
+                png.with_suffix(".json").unlink(missing_ok=True)
+            except OSError as exc:
+                raise BookError(f"Cannot delete {found.path}: {exc.strerror}") from exc
+            self._candidates[key] = [c for c in self._candidates[key] if c.id != candidate_id]
+            try:
+                png.unlink(missing_ok=True)
+            except OSError:
+                log.warning("Could not delete %s (its sidecar is gone, so it is ignored)", png)
 
     # --------------------------------------------------------------- selection
 

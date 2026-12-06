@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from bookcreator.core.models import BookSpec, Character, PagePlan, StylePreset
+from bookcreator.core.models import Accepted, BookSpec, Character, PagePlan, StylePreset
 from bookcreator.core.store import BookError, BookStore, sha256_file
 
 PROMPT_VERSION = 1
@@ -121,34 +121,54 @@ def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
     }
 
 
-def illustration_fingerprint(store: BookStore, illustration_id: str) -> str:
-    """Inputs of one illustration. Excludes provider, model and narration on purpose."""
+def _illustration_inputs(store: BookStore, illustration_id: str) -> dict:
     plan = _current_plan(store)
     illustration = None
     if plan is not None:
         illustration = next((i for i in plan.illustrations if i.id == illustration_id), None)
     if illustration is None:
         raise BookError(f"No illustration {illustration_id!r} in the current page plan")
-    return fingerprint(
-        {
-            "description": illustration.description,
-            "aspect_ratio": illustration.aspect_ratio,
-            "cast": [_cast_inputs(store, m.character_id, m.outfit) for m in illustration.cast],
-            "style": style_image_fields(store.spec.style),
-            "prompt_version": PROMPT_VERSION,
-        }
-    )
+    return {
+        "description": illustration.description,
+        "aspect_ratio": illustration.aspect_ratio,
+        "cast": [_cast_inputs(store, m.character_id, m.outfit) for m in illustration.cast],
+        "style": style_image_fields(store.spec.style),
+        "prompt_version": PROMPT_VERSION,
+    }
+
+
+def illustration_fingerprint(store: BookStore, illustration_id: str) -> str:
+    """Inputs of one illustration. Excludes provider, model and narration on purpose."""
+    return fingerprint(_illustration_inputs(store, illustration_id))
+
+
+def illustration_input_parts(store: BookStore, illustration_id: str) -> dict[str, str]:
+    """One hash per input of an illustration (kept with each picture, to explain staleness):
+    the description, the shape, the art style, and one for each character in the picture."""
+    inputs = _illustration_inputs(store, illustration_id)
+    cast = inputs.pop("cast")
+    parts = {key: fingerprint(value) for key, value in inputs.items()}
+    by_character: dict[str, list] = {}
+    for entry in cast:
+        by_character.setdefault(entry["character"], []).append(entry)
+    for character_id, entries in by_character.items():
+        parts[f"cast:{character_id}"] = fingerprint(entries)
+    parts["cast"] = fingerprint([e["character"] for e in cast])  # who is in it, and in what order
+    return parts
 
 
 # ---------------------------------------------------------------------- statuses
 
 
-def _status(store: BookStore, key: str, recorded: str | None, current: str) -> Status:
+def _status(
+    store: BookStore, key: str, recorded: str | None, current: str, candidate_id: str | None = None
+) -> Status:
     if recorded is None:
         return "missing"
     if recorded == current:
         return "fresh"
-    if store.state.accepted_stale.get(key) == current:
+    accepted = store.state.accepted_stale.get(key)
+    if accepted is not None and accepted.fingerprint == current and accepted.candidate_id == candidate_id:
         return "accepted"
     return "stale"
 
@@ -201,11 +221,49 @@ def illustration_status(store: BookStore, illustration_id: str) -> Status:
     if selected is None:
         return "missing"
     # A candidate without a recorded fingerprint can never match, so it reads as stale.
-    return _status(store, key, str(selected.metadata.get("fingerprint", "")), current)
+    return _status(store, key, str(selected.metadata.get("fingerprint", "")), current, selected.id)
+
+
+def illustration_stale_reason(store: BookStore, illustration_id: str) -> str | None:
+    """Why the chosen picture is stale, in words for the author; None unless it is."""
+    if illustration_status(store, illustration_id) != "stale":
+        return None
+    selected = store.selected(f"{_ILLUSTRATION_PREFIX}{illustration_id}")
+    made_from = selected.metadata.get("fingerprint_parts") if selected else None
+    if not isinstance(made_from, dict):  # made before the inputs were kept
+        return "This picture was made before the scene, its characters or the art style changed."
+    current = illustration_input_parts(store, illustration_id)
+    names = {c.id: c.name for c in store.spec.characters}
+    changed: list[str] = []
+    for key in dict.fromkeys([*current, *made_from]):
+        if current.get(key) == made_from.get(key):
+            continue
+        if key == "description":
+            changed.append("scene description")
+        elif key == "aspect_ratio":
+            changed.append("picture shape")
+        elif key == "style":
+            changed.append("art style")
+        elif key.startswith("cast:"):
+            if key in current and key in made_from:  # the same character, changed
+                who = key.removeprefix("cast:")
+                changed.append(f"look of {names.get(who, who)}")
+            else:
+                changed.append("characters in the scene")
+        elif key == "cast":
+            changed.append("characters in the scene")
+    if not changed:
+        return "This picture was made before the scene, its characters or the art style changed."
+    changed = list(dict.fromkeys(changed))
+    text = changed[0] if len(changed) == 1 else ", ".join(changed[:-1]) + f" and {changed[-1]}"
+    return f"The {text} changed after this picture was made."
 
 
 def accept_stale(store: BookStore, target_key: str) -> None:
-    """Keep a stale item usable ("accept as is") until its inputs change again."""
+    """Keep a stale item usable ("accept as is") until its inputs change again.
+
+    A picture is accepted as it is now: only the chosen candidate, under today's inputs."""
+    candidate_id = None
     if target_key.startswith(_REFERENCES_PREFIX):
         character_id = target_key[len(_REFERENCES_PREFIX) :]
         if _character(store, character_id) is None:
@@ -218,10 +276,17 @@ def accept_stale(store: BookStore, target_key: str) -> None:
         if illustration_status(store, illustration_id) == "missing":
             raise BookError(f"Illustration {illustration_id} has no chosen image to accept")
         current = illustration_fingerprint(store, illustration_id)
+        candidate_id = store.selected(target_key).id  # type: ignore[union-attr]
     else:
         raise BookError(f"Cannot accept {target_key!r} as is")
-    store.state.accepted_stale[target_key] = current
+    store.state.accepted_stale[target_key] = Accepted(fingerprint=current, candidate_id=candidate_id)
     store.save_state()
+
+
+def forget_acceptance(store: BookStore, target_key: str) -> None:
+    """Clear "accept as is" (making new versions of a picture ends it)."""
+    if store.state.accepted_stale.pop(target_key, None) is not None:
+        store.save_state()
 
 
 # ---------------------------------------------------------------------- progress

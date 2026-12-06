@@ -767,3 +767,42 @@ def test_import_never_writes_through_a_symlinked_character_folder(book, tmp_path
     new_id = characters.import_character(book, build_package(tmp_path / "p.zip", None))
     assert new_id == "max-3"  # a taken name is skipped, even one that is a link
     assert list(outside.iterdir()) == []
+
+
+# ------------------------------------------- the same early checks as for illustrations
+
+
+def test_designs_and_views_fail_before_anything_is_queued_when_the_engine_cannot_draw_them(book):
+    from bookcreator.images.base import Capabilities
+
+    designs = make_designs(book, count=1)
+    book.provider.capabilities = Capabilities(16, {"animal"}, None, True)  # Max is a human
+    calls = book.provider.calls
+    with pytest.raises(BookError) as failed:
+        asyncio.run(characters.generate_designs(book, "max", 2))
+    assert "Max" in str(failed.value) and "kind human" in str(failed.value)
+    with pytest.raises(BookError) as failed:
+        asyncio.run(characters.generate_views(book, "max", designs[0].id))
+    assert "Max" in str(failed.value)
+    runs = book.queue.snapshot()["runs"]
+    assert len(runs) == 1 and book.provider.calls == calls  # only the first designs run exists
+    assert book.store.selected("design/max") is None  # a refused views run records no canonical choice
+
+
+def test_too_many_references_fail_views_early_naming_the_character(book):
+    from bookcreator.images.base import Capabilities
+
+    made = make_designs(book, count=1)
+    designs_before = len(book.queue.snapshot()["runs"])
+    book.provider.capabilities = Capabilities(0, {"human", "animal", "other"}, None, True)
+    with pytest.raises(BookError) as failed:
+        asyncio.run(characters.generate_views(book, "max", made[0].id))
+    assert "Max" in str(failed.value) and "at most 0" in str(failed.value)
+    assert len(book.queue.snapshot()["runs"]) == designs_before  # no views run was started
+    assert book.store.selected("design/max") is None
+
+
+def test_character_runs_have_a_target_and_one_live_run_per_character(book):
+    run_id = asyncio.run(characters.generate_designs(book, "max", 1))
+    assert book.queue.wait_idle(WAIT)
+    assert next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)["target"] == "character:max"

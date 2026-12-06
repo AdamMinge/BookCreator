@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from '../lib/api'
+  import { isLive, runKey, runsFor } from '../lib/stepRuns'
   import type { BookPayload, CandidateList, Character, ItemStatus, JobRun, ViewRole } from '../lib/types'
   import CandidateGrid from './CandidateGrid.svelte'
 
@@ -41,11 +42,11 @@
   let working = $state(false)
 
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
-  const making = $derived(
-    runs.some((r) => ['pending', 'running', 'paused'].includes(r.state) && r.label.endsWith(character.name)),
-  )
+  // The runs of this character, found by their target (never by their label: two characters can
+  // share a name, and a label is for people).
+  const making = $derived(isLive(runsFor(runs, `character:${character.id}`)))
   // Pictures change when a run of this book moves on, so the lists are fetched again then.
-  const runKey = $derived(runs.map((r) => `${r.run_id}:${r.state}:${r.done}`).join('|'))
+  const progress = $derived(runKey(runs))
 
   const complete = $derived(
     designs.selected !== null && VIEWS.every(({ role }) => views[role].selected !== null),
@@ -79,7 +80,7 @@
   }
 
   $effect(() => {
-    runKey
+    progress
     character.id
     void refresh()
   })

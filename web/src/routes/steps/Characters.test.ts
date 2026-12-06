@@ -194,9 +194,28 @@ describe('Characters', () => {
     const { rerender } = render(Characters, { bookId: 'moon-rabbit', book, runs: [], onbook: vi.fn() })
     await screen.findByText('No designs yet.')
     serve({ 'design/max': list('design/max', ['d1'], null) })
-    const run: JobRun = { run_id: 'r1', label: 'Designs for Max', state: 'complete', done: 1, total: 1, current: null, error: null }
+    const run: JobRun = { run_id: 'r1', label: 'Designs for Max', state: 'complete', done: 1, total: 1, current: null, error: null, target: 'character:max' }
     await rerender({ bookId: 'moon-rabbit', book, runs: [run], onbook: vi.fn() })
     expect(await screen.findByRole('button', { name: 'Choose design 1' })).toBeInTheDocument()
+  })
+
+  it('finds its own runs by their target, never by their label', async () => {
+    const zoe = { ...max, id: 'zoe', name: 'Zoe' }
+    const twin = { ...max, id: 'max-2', name: 'Max' } // the same name, another character
+    const book = makePayload({
+      spec: makeSpec({ characters: [max, twin, zoe] }),
+      statuses: { references: { max: 'missing', 'max-2': 'missing', zoe: 'missing' }, illustrations: {} },
+    })
+    const run: JobRun = { run_id: 'r1', label: 'Designs for Max', state: 'running', done: 0, total: 3, current: null, error: null, target: 'character:max-2' }
+    show(book, [run])
+    const cards = await screen.findAllByRole('article')
+    // only the character the run is for is busy, although another one has the same name
+    await waitFor(() => expect(within(cards[1]).getByText('Making pictures…')).toBeInTheDocument())
+    expect(within(cards[0]).queryByText('Making pictures…')).not.toBeInTheDocument()
+    expect(within(cards[2]).queryByText('Making pictures…')).not.toBeInTheDocument()
+    expect(within(cards[0]).getByRole('button', { name: 'Generate designs' })).toBeEnabled()
+    expect(within(cards[1]).getByRole('button', { name: 'Generate designs' })).toBeDisabled()
+    expect(within(cards[2]).getByRole('button', { name: 'Generate designs' })).toBeEnabled()
   })
 
   it('compares two to four candidates side by side', async () => {

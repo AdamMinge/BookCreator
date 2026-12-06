@@ -9,6 +9,7 @@
   import BookSettings from './steps/BookSettings.svelte'
   import Characters from './steps/Characters.svelte'
   import ComingSoon from './steps/ComingSoon.svelte'
+  import Illustrations from './steps/Illustrations.svelte'
   import Pages from './steps/Pages.svelte'
   import Story from './steps/Story.svelte'
 
@@ -24,7 +25,6 @@
   const label = $derived(STEPS.find((s) => s.id === current)?.label ?? '')
 
   const INTRO: Record<string, string> = {
-    illustrations: 'Make and choose the pictures.',
     layout: 'Arrange text and pictures on the pages.',
     export: 'Make the finished book as a PDF.',
   }
@@ -138,6 +138,15 @@
         />
       {:else if current === 'pages'}
         <Pages
+          bookId={id}
+          {book}
+          {runs}
+          onbook={(payload) => {
+            book = payload
+          }}
+        />
+      {:else if current === 'illustrations'}
+        <Illustrations
           bookId={id}
           {book}
           {runs}

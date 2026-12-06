@@ -382,3 +382,34 @@ def test_progress_counts_stale_and_goes_back(store):
     progress = book_progress(store)
     assert progress["step"] == "characters"
     assert progress["stale"] == 2  # rosa's references and her scene
+
+
+def test_accept_as_is_applies_to_the_accepted_picture_only(store, tmp_path):
+    old = store.selected("illustration/ill-max")  # made from the inputs before the edit
+    other_old = store.add_candidate(
+        Target(kind="illustration", id="ill-max"),
+        png(tmp_path / "other.png", "red"),
+        {"fingerprint": old.metadata["fingerprint"]},
+    )
+    store.save_revision("plan", make_plan(max_desc="Max sits on the hill at night"))
+    accept_stale(store, "illustration/ill-max")
+    assert illustration_status(store, "ill-max") == "accepted"
+
+    store.select("illustration/ill-max", other_old.id)  # same old inputs, but not the accepted picture
+    assert illustration_status(store, "ill-max") == "stale"
+    store.select("illustration/ill-max", old.id)
+    assert illustration_status(store, "ill-max") == "accepted"
+    store.reload()
+    assert illustration_status(store, "ill-max") == "accepted"  # survives a restart
+    assert store.state.accepted_stale["illustration/ill-max"].candidate_id == old.id
+
+    store.save_revision("plan", make_plan(max_desc="Max naps on the hill"))  # inputs changed again
+    assert illustration_status(store, "ill-max") == "stale"
+
+
+def test_a_book_saved_with_the_old_acceptance_format_still_opens(store, tmp_path):
+    from bookcreator.core.models import BookState
+
+    state = BookState.model_validate({"accepted_stale": {"references/max": "abc"}})
+    assert state.accepted_stale["references/max"].fingerprint == "abc"
+    assert state.accepted_stale["references/max"].candidate_id is None

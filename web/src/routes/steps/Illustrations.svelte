@@ -1,0 +1,244 @@
+<script lang="ts">
+  import BatchConfirm from '../../components/BatchConfirm.svelte'
+  import ContinuityView from '../../components/ContinuityView.svelte'
+  import IllustrationCard from '../../components/IllustrationCard.svelte'
+  import IllustrationDetail from '../../components/IllustrationDetail.svelte'
+  import { api } from '../../lib/api'
+  import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
+  import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
+
+  let {
+    bookId,
+    book,
+    runs,
+    onbook,
+  }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void } = $props()
+
+  const base = $derived(`/books/${encodeURIComponent(bookId)}`)
+  const readOnly = $derived(book.read_only)
+  const batch = $derived(runsFor(runs, 'illustrations').filter((r) => ['pending', 'running', 'paused'].includes(r.state)))
+  const batching = $derived(isLive(batch))
+
+  let view = $state<IllustrationsView | null>(null)
+  let loadError = $state<string | null>(null)
+  let actionError = $state<string | null>(null)
+  let working = $state(false)
+  let openId = $state<string | null>(null)
+  let continuity = $state(false)
+  let confirm = $state<{ scope: BatchScope; skipPilot: boolean; estimate: BatchEstimate } | null>(null)
+  let detail = $state<{ flush: () => Promise<boolean> } | undefined>()
+
+  // Bumped each time the screen takes the server's list; an answer to a request that started
+  // before that is out of date and is ignored.
+  let epoch = 0
+
+  function adopt(next: IllustrationsView): void {
+    epoch += 1
+    view = next
+    if (openId && !next.illustrations.some((i) => i.id === openId)) openId = null // replanned away
+  }
+
+  async function load(): Promise<void> {
+    const started = epoch
+    try {
+      const next = await api.get<IllustrationsView>(`${base}/illustrations`)
+      if (started !== epoch) return
+      adopt(next)
+      loadError = null
+    } catch (e) {
+      loadError = e instanceof Error ? e.message : 'Could not load the illustrations.'
+    }
+  }
+
+  // Runs moving on, a new plan or story, and choices made elsewhere change what is shown.
+  const key = $derived(
+    `${runKey(pictureRuns(runs))}|${book.state.current.plan ?? ''}|${book.state.current.story ?? ''}|` +
+      Object.entries(book.statuses.illustrations).map(([id, s]) => `${id}:${s}`).join(','),
+  )
+  $effect(() => {
+    key
+    void load()
+  })
+
+  async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
+    actionError = null
+    working = true
+    try {
+      return await work()
+    } catch (e) {
+      actionError = e instanceof Error ? e.message : 'That did not work.'
+      return undefined
+    } finally {
+      working = false
+    }
+  }
+
+  /** An edit waiting in the open picture is saved before anything is made from it. */
+  async function savedFirst(): Promise<boolean> {
+    return detail ? await detail.flush() : true
+  }
+
+  async function ask(scope: BatchScope, ids?: string[], skipPilot = false): Promise<void> {
+    if (!(await savedFirst())) return
+    const estimate = await attempt(() =>
+      api.post<BatchEstimate>(`${base}/illustrations/estimate`, scope === 'ids' ? { scope, ids } : { scope }),
+    )
+    if (estimate) confirm = { scope, skipPilot, estimate }
+  }
+
+  async function decided(choice: 'cancel' | 'go' | 'approve'): Promise<void> {
+    const asked = confirm
+    confirm = null
+    if (!asked || choice === 'cancel') return
+    const { estimate, scope, skipPilot } = asked
+    // exactly the number that was shown
+    const body = { versions: estimate.versions, approve: choice === 'approve' }
+    const started = await attempt(() => {
+      if (scope === 'pilot') return api.post(`${base}/illustrations/pilot`, body)
+      if (scope === 'remaining') return api.post(`${base}/illustrations/remaining`, { skip_pilot: skipPilot, ...body })
+      return api.post(`${base}/illustrations/generate`, { ids: estimate.ids, ...body })
+    })
+    if (started) await load()
+  }
+
+  async function markPilotOk(): Promise<void> {
+    const next = await attempt(() => api.post<IllustrationsView>(`${base}/illustrations/pilot-ok`))
+    if (!next) return
+    adopt(next)
+    if (next.book) onbook(next.book)
+  }
+
+  function opened(id: string): void {
+    openId = openId === id ? null : id
+  }
+
+  const scenes = $derived((view?.illustrations ?? []).filter((i) => i.kind === 'scene'))
+  const pilotMade = $derived((view?.pilot.ids.length ?? 0) > 0)
+  const pilotOk = $derived(view?.pilot.ok ?? false)
+  const left = $derived(view?.remaining.length ?? 0)
+  const locked = $derived(readOnly || working || batching)
+  const openInfo = $derived(view?.illustrations.find((i) => i.id === openId) ?? null)
+  const progress = $derived(batch.reduce((n, r) => n + r.done, 0))
+  const total = $derived(batch.reduce((n, r) => n + r.total, 0))
+</script>
+
+<section class="illustrations">
+  <header>
+    <div>
+      <h1>Illustrations</h1>
+      <p class="muted">
+        Make the pictures, look at every version and choose the one you like. Nothing is chosen for you.
+        {#if view}
+          {view.paid ? 'Pictures are made by OpenAI and every request is paid.' : 'Pictures are made on this computer.'}
+        {/if}
+      </p>
+    </div>
+  </header>
+
+  {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
+  {#if actionError}<div class="banner error" role="alert">{actionError}</div>{/if}
+
+  {#if view}
+    <div class="toolbar card">
+      <div class="row">
+        <button type="button" class="btn primary" disabled={locked || scenes.length === 0} onclick={() => ask('pilot')}>Generate pilot</button>
+        {#if pilotMade && !pilotOk}
+          <button type="button" class="btn" disabled={locked} onclick={markPilotOk}>The pilot looks right</button>
+        {:else if pilotOk}
+          <span class="badge done">Pilot marked OK</span>
+        {/if}
+        <button type="button" class="btn primary" disabled={locked || !pilotOk || left === 0} onclick={() => ask('remaining')}>Generate all</button>
+        {#if !pilotOk}
+          <button type="button" class="btn small quiet" disabled={locked || left === 0} onclick={() => ask('remaining', undefined, true)}>Skip the pilot…</button>
+        {/if}
+        <span class="grow"></span>
+        <button type="button" class="btn" aria-pressed={continuity} onclick={() => (continuity = !continuity)}>Continuity view</button>
+      </div>
+      {#if scenes.length === 0}
+        <p class="muted hint">
+          No pictures to make yet. <a href="#/book/{encodeURIComponent(bookId)}/pages">Plan the pages</a> first; every page gets a picture.
+        </p>
+      {:else if !pilotMade}
+        <p class="muted hint">
+          Start with a pilot: a few pictures that show the characters in different scenes. Check that they look right before the whole book is made.
+        </p>
+      {:else if !pilotOk}
+        <p class="muted hint">Choose the picture you like for each pilot scene, then mark the pilot OK to make the rest.</p>
+      {/if}
+      {#if batching}
+        <p class="muted" role="status">Making pictures: {progress} of {total} done</p>
+      {/if}
+    </div>
+
+    {#if openInfo}
+      {#key openInfo.id}
+        <IllustrationDetail
+          bind:this={detail}
+          {bookId}
+          info={openInfo}
+          characters={book.spec.characters}
+          {readOnly}
+          {runs}
+          {onbook}
+          onview={adopt}
+          onchanged={() => void load()}
+          onmore={(id) => ask('ids', [id])}
+          onclose={() => (openId = null)}
+        />
+      {/key}
+    {/if}
+
+    {#if continuity}
+      <ContinuityView {bookId} items={view.illustrations} />
+    {:else}
+      <div class="grid">
+        {#each view.illustrations as info (info.id)}
+          <IllustrationCard {bookId} {info} open={info.id === openId} onopen={opened} />
+        {/each}
+      </div>
+    {/if}
+  {:else if !loadError}
+    <p class="muted" aria-live="polite">Loading the illustrations…</p>
+  {/if}
+</section>
+
+{#if confirm}
+  <BatchConfirm estimate={confirm.estimate} skipPilot={confirm.skipPilot} onchoose={decided} />
+{/if}
+
+<style>
+  .illustrations {
+    display: grid;
+    gap: 1.1rem;
+    max-width: 72rem;
+  }
+  h1 {
+    margin: 0 0 0.25rem;
+  }
+  .toolbar {
+    padding: 0.8rem 1rem;
+    display: grid;
+    gap: 0.5rem;
+  }
+  .row {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .grow {
+    flex: 1;
+  }
+  .hint {
+    margin: 0;
+    font-size: 0.9rem;
+  }
+  p {
+    margin: 0;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+    gap: 0.9rem;
+  }
+</style>

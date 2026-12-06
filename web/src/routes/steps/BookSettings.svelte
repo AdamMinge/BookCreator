@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import FormField from '../../components/FormField.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
   import { DRAFT_ERROR_KEY, buildSpec, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
   import { FONTS, IMAGE_PROVIDERS, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
-  import type { BookPayload, BookSpec } from '../../lib/types'
+  import type { BookPayload, BookSpec, CleanupAnswer } from '../../lib/types'
   import { errorFor, type Errors } from '../../lib/validate'
 
   let {
@@ -94,6 +95,48 @@
   })
 
   const err = (key: string) => errorFor(errors, key) ?? null
+
+  // Clean up unused images: count first, delete only after the author confirms.
+  let cleaning = $state(false)
+  let cleanupAsk = $state<CleanupAnswer | null>(null)
+  let cleanupMessage = $state<string | null>(null)
+  let cleanupError = $state<string | null>(null)
+
+  const plural = (n: number) => `${n} unused ${n === 1 ? 'picture' : 'pictures'}`
+  function sizeOf(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  }
+
+  async function cleanup(dry_run: boolean): Promise<CleanupAnswer | undefined> {
+    cleanupError = null
+    cleaning = true
+    try {
+      return await api.post<CleanupAnswer>(`/books/${encodeURIComponent(bookId)}/images/cleanup`, { dry_run })
+    } catch (e) {
+      cleanupError = e instanceof Error ? e.message : 'Could not clean up the pictures.'
+      return undefined
+    } finally {
+      cleaning = false
+    }
+  }
+
+  async function startCleanup(): Promise<void> {
+    cleanupMessage = null
+    const found = await cleanup(true)
+    if (!found) return
+    if (found.count === 0) cleanupMessage = 'There are no unused pictures to delete.'
+    else cleanupAsk = found
+  }
+
+  async function confirmCleanup(choice: string): Promise<void> {
+    const asked = cleanupAsk
+    cleanupAsk = null
+    if (choice !== 'delete' || !asked) return
+    const done = await cleanup(false)
+    if (done) cleanupMessage = `Deleted ${plural(done.count)} (${sizeOf(done.bytes)}).`
+  }
 </script>
 
 <form class="settings" oninput={edited} onchange={edited} onsubmit={(e) => e.preventDefault()} novalidate>
@@ -270,7 +313,31 @@
       </FormField>
     </div>
   </fieldset>
+
+  <fieldset disabled={readOnly}>
+    <legend><h2>Pictures</h2></legend>
+    <p class="muted note">
+      Every version of every picture is kept until you clean up. Cleaning up deletes the versions you did not choose; the
+      ones you chose, and the ones you could still go back to with Undo, stay.
+    </p>
+    <button type="button" class="btn" disabled={readOnly || cleaning} onclick={startCleanup}>Clean up unused images…</button>
+    {#if cleanupMessage}<p class="cleanup-note" role="status">{cleanupMessage}</p>{/if}
+    {#if cleanupError}<p class="reload-error" role="alert">{cleanupError}</p>{/if}
+  </fieldset>
 </form>
+
+{#if cleanupAsk}
+  <ConfirmDialog
+    title="Delete {plural(cleanupAsk.count)}?"
+    message="They take up {sizeOf(cleanupAsk.bytes)}. Chosen pictures, pictures you could still go back to with Undo, approved character references and pictures still being made are never deleted. This cannot be undone."
+    dismissId="keep"
+    onchoose={confirmCleanup}
+    choices={[
+      { id: 'keep', label: 'Keep them' },
+      { id: 'delete', label: `Delete ${cleanupAsk.count} ${cleanupAsk.count === 1 ? 'picture' : 'pictures'}`, kind: 'danger' },
+    ]}
+  />
+{/if}
 
 <style>
   .settings {
@@ -307,6 +374,9 @@
   .reload-error {
     color: var(--danger);
     margin-top: 0.4rem;
+  }
+  .cleanup-note {
+    margin: 0.7rem 0 0;
   }
   .ages {
     display: grid;

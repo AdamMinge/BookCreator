@@ -2,9 +2,15 @@ import type { JobRun } from './types'
 
 const LIVE = ['pending', 'running', 'paused']
 
-/** The runs that make text for a step: matched on the run's `target`, never on its label. */
-export function runsFor(runs: JobRun[], target: 'story' | 'plan'): JobRun[] {
+/** The runs made for a target ("story", "plan", "character:max", ...): matched on the run's
+ * `target`, never on its label. */
+export function runsFor(runs: JobRun[], target: string): JobRun[] {
   return runs.filter((r) => r.target === target)
+}
+
+/** The runs whose target is `illustrations` (a batch) or `illustration:<id>`. */
+export function pictureRuns(runs: JobRun[]): JobRun[] {
+  return runs.filter((r) => r.target === 'illustrations' || r.target?.startsWith('illustration:'))
 }
 
 export const isLive = (runs: JobRun[]) => runs.some((r) => LIVE.includes(r.state))

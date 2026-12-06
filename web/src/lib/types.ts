@@ -156,7 +156,11 @@ export interface JobRun {
   current: string | null
   error: string | null
   kind?: 'images' | 'text'
-  /** What a text run is for: "story" or "plan". Pictures have none. */
+  /**
+   * What the run is for, so that it is found without reading its label: "story" or "plan" for
+   * text, "illustrations" for a batch, "illustration:<id>" for more versions of one picture,
+   * "character:<id>" for a character's designs and views.
+   */
   target?: string | null
   requests?: number
   limit?: number
@@ -303,4 +307,79 @@ export interface PlanView {
   /** Pages that show a beat the story no longer has: their text could not follow the story. */
   out_of_date_pages: string[]
   book: BookPayload
+}
+
+// ------------------------------------------------------------------- illustrations
+
+/** The chosen version of a picture, as `GET /illustrations` lists it. */
+export interface ChosenPicture {
+  id: string
+  path: string
+  created_at: string
+  provider: string | null
+  model: string | null
+}
+
+export interface IllustrationInfo {
+  id: string
+  kind: 'scene' | 'cover' | 'back_cover'
+  /** "Cover", "Back cover", "Page 3": what the author calls it. */
+  name: string
+  description: string
+  cast: CastMember[]
+  aspect_ratio: number
+  status: ItemStatus
+  /** Why the chosen picture is out of date, in words; null unless it is. */
+  stale_reason: string | null
+  selected: ChosenPicture | null
+  candidate_count: number
+  /** Versions made from older inputs than the picture is now. */
+  stale_candidates: number
+  pilot: boolean
+}
+
+export interface ApprovalsNeeded {
+  needed: boolean
+  story: ApprovalStatus
+  plan: ApprovalStatus
+}
+
+/** `GET /api/books/{id}/illustrations`; every change answers with the same shape. */
+export interface IllustrationsView {
+  plan_revision: string | null
+  illustrations: IllustrationInfo[]
+  pilot: { ids: string[]; ok: boolean; count: number }
+  /** The pictures "Generate all" would make now (the ones with no version yet). */
+  remaining: string[]
+  image_provider: 'openai' | 'local'
+  paid: boolean
+  versions: number
+  limit: number
+  approvals: ApprovalsNeeded
+  book?: BookPayload
+}
+
+/** `POST /illustrations/estimate`: what a batch would do, exactly as it will be submitted. */
+export interface BatchEstimate {
+  ids: string[]
+  scenes: number
+  versions: number
+  requests: number
+  provider: 'openai' | 'local'
+  paid: boolean
+  limit: number
+  over_limit: boolean
+  /** How many requests come after the run's limit and would not be made. */
+  after_limit: number
+  approvals: ApprovalsNeeded
+  pilot_ok: boolean
+}
+
+export type BatchScope = 'ids' | 'pilot' | 'remaining'
+
+/** `POST /images/cleanup`. */
+export interface CleanupAnswer {
+  count: number
+  bytes: number
+  deleted: boolean
 }

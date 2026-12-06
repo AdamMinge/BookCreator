@@ -1,0 +1,494 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/api')>()),
+  api: { get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), upload: vi.fn() },
+}))
+
+import { api, ApiError } from '../../lib/api'
+import type {
+  BatchEstimate,
+  BookPayload,
+  CandidateList,
+  IllustrationInfo,
+  IllustrationsView,
+  ItemStatus,
+  JobRun,
+} from '../../lib/types'
+import { makePayload, makeSpec } from '../../test-fixtures'
+import Illustrations from './Illustrations.svelte'
+
+const max = {
+  id: 'max',
+  name: 'Max',
+  kind: 'human' as const,
+  role: '',
+  description: 'A boy',
+  personality: '',
+  outfits: { everyday: '', pyjamas: 'blue pyjamas' },
+  default_outfit: 'everyday',
+  photos: [] as string[],
+  use_photos_with_openai: false,
+}
+
+function book(readOnly = false, provider: 'openai' | 'local' = 'openai'): BookPayload {
+  const payload = makePayload({ spec: makeSpec({ characters: [max], content_pages: 3 }), read_only: readOnly })
+  payload.spec.generation.image_provider = provider
+  return payload
+}
+
+function ill(id: string, name: string, over: Partial<IllustrationInfo> = {}): IllustrationInfo {
+  return {
+    id,
+    kind: id === 'cover' ? 'cover' : 'scene',
+    name,
+    description: `${name} scene`,
+    cast: [{ character_id: 'max', outfit: 'everyday' }],
+    aspect_ratio: 1,
+    status: 'missing',
+    stale_reason: null,
+    selected: null,
+    candidate_count: 0,
+    stale_candidates: 0,
+    pilot: false,
+    ...over,
+  }
+}
+
+const chosen = (id: string) => ({ id, path: `images/x/${id}.png`, created_at: '2026-12-06T10:00:00', provider: 'fake', model: 'fake' })
+
+function view(over: Partial<IllustrationsView> = {}): IllustrationsView {
+  return {
+    plan_revision: 'p1',
+    illustrations: [ill('cover', 'Cover'), ill('ill-1-1', 'Page 1'), ill('ill-2-1', 'Page 2'), ill('ill-3-1', 'Page 3')],
+    pilot: { ids: [], ok: false, count: 3 },
+    remaining: ['cover', 'ill-1-1', 'ill-2-1', 'ill-3-1'],
+    image_provider: 'openai',
+    paid: true,
+    versions: 3,
+    limit: 100,
+    approvals: { needed: false, story: 'approved', plan: 'approved' },
+    book: book(),
+    ...over,
+  }
+}
+
+function estimate(over: Partial<BatchEstimate> = {}): BatchEstimate {
+  return {
+    ids: ['ill-1-1', 'ill-2-1', 'ill-3-1'],
+    scenes: 3,
+    versions: 3,
+    requests: 9,
+    provider: 'openai',
+    paid: true,
+    limit: 100,
+    over_limit: false,
+    after_limit: 0,
+    approvals: { needed: false, story: 'approved', plan: 'approved' },
+    pilot_ok: false,
+    ...over,
+  }
+}
+
+function candidates(target: string, ids: string[], selected: string | null): CandidateList {
+  return {
+    target,
+    selected,
+    candidates: ids.map((id) => ({
+      id,
+      path: `images/${target.split('/')[1]}/${id}.png`,
+      created_at: '2026-12-06T10:00:00',
+      provider: 'fake',
+      model: 'fake',
+      stale: false,
+    })),
+  }
+}
+
+/** What the server answers: the grid, and the versions of whichever picture is asked for. */
+function serve(current: IllustrationsView, lists: Record<string, CandidateList> = {}) {
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    if (path.includes('/candidates')) {
+      const target = decodeURIComponent(path.split('target=')[1] ?? '')
+      return lists[target] ?? candidates(target, [], null)
+    }
+    return current
+  })
+}
+
+function show(options: { view?: IllustrationsView; runs?: JobRun[]; readOnly?: boolean; lists?: Record<string, CandidateList> } = {}) {
+  const current = options.view ?? view()
+  serve(current, options.lists)
+  const onbook = vi.fn()
+  const result = render(Illustrations, {
+    bookId: 'moon-rabbit',
+    book: book(options.readOnly, current.image_provider),
+    runs: options.runs ?? [],
+    onbook,
+  })
+  return { onbook, ...result }
+}
+
+const run = (over: Partial<JobRun> = {}): JobRun => ({
+  run_id: 'r1',
+  label: 'Illustrations',
+  state: 'running',
+  done: 2,
+  total: 9,
+  current: null,
+  error: null,
+  target: 'illustrations',
+  ...over,
+})
+
+beforeEach(() => {
+  vi.resetAllMocks()
+})
+
+describe('Illustrations grid', () => {
+  it('shows the cover first, with a status badge on every picture', async () => {
+    const statuses: [string, ItemStatus][] = [['ill-1-1', 'fresh'], ['ill-2-1', 'stale'], ['ill-3-1', 'accepted']]
+    show({
+      view: view({
+        illustrations: [
+          ill('cover', 'Cover'),
+          ill('ill-1-1', 'Page 1', { status: statuses[0][1], selected: chosen('a'), candidate_count: 3 }),
+          ill('ill-2-1', 'Page 2', { status: statuses[1][1], selected: chosen('b'), candidate_count: 2, stale_reason: 'The scene description changed after this picture was made.' }),
+          ill('ill-3-1', 'Page 3', { status: statuses[2][1], selected: chosen('c'), candidate_count: 1 }),
+        ],
+      }),
+    })
+    const cards = await screen.findAllByRole('article')
+    expect(cards.map((c) => c.getAttribute('aria-label'))).toEqual(['Cover', 'Page 1', 'Page 2', 'Page 3'])
+    expect(within(cards[0]).getByText('Not made')).toBeInTheDocument()
+    expect(within(cards[1]).getByText('Chosen')).toBeInTheDocument()
+    expect(within(cards[2]).getByText('Out of date')).toBeInTheDocument()
+    expect(within(cards[3]).getByText('Accepted as is')).toBeInTheDocument()
+    expect(within(cards[1]).getByRole('img', { name: 'Page 1, the chosen version' })).toBeInTheDocument()
+  })
+
+  it('says "Choose one" for a picture with versions and none chosen', async () => {
+    show({ view: view({ illustrations: [ill('ill-1-1', 'Page 1', { candidate_count: 2 })] }) })
+    expect(await screen.findByText('Choose one')).toBeInTheDocument()
+  })
+
+  it('works without a cover', async () => {
+    show({ view: view({ illustrations: [ill('ill-1-1', 'Page 1')] }) })
+    expect(await screen.findAllByRole('article')).toHaveLength(1)
+  })
+
+  it('tells the author to plan the pages when there is no plan', async () => {
+    show({ view: view({ plan_revision: null, illustrations: [], remaining: [] }) })
+    expect(await screen.findByText(/No pictures to make yet/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Plan the pages' })).toHaveAttribute('href', '#/book/moon-rabbit/pages')
+    expect(screen.getByRole('button', { name: 'Generate pilot' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate all' })).toBeDisabled()
+  })
+})
+
+describe('Batches ask first, and tell the truth about the cost', () => {
+  it('shows the request count and "paid" for OpenAI before the pilot starts', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate())
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'pilot' })
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('This will make 9 image requests to OpenAI (paid).')).toBeInTheDocument()
+    expect(within(dialog).getByText(/3 pictures, 3 versions each/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/A run stops after 100 requests/)).toBeInTheDocument()
+    expect(api.post).toHaveBeenCalledTimes(1) // nothing was started yet
+
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r1', ids: [], requests: 9 })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Make 9 pictures' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', { versions: 3, approve: false })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('says it is free when the images are made on this computer', async () => {
+    show({ view: view({ image_provider: 'local', paid: false }) })
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ provider: 'local', paid: false }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('This will make 9 image requests on this computer (free).')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/paid/)).not.toBeInTheDocument()
+  })
+
+  it('says one request in the singular', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1'], scenes: 1, versions: 1, requests: 1 }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    expect(await screen.findByText('This will make 1 image request to OpenAI (paid).')).toBeInTheDocument()
+  })
+
+  it('warns before starting when the count is over the run limit', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ requests: 9, limit: 5, over_limit: true, after_limit: 4 }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'This is more than the limit of 5 requests for one run. The run will stop after 5 requests and the other 4 will not be made.',
+    )
+  })
+
+  it('cancelling starts nothing', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate())
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(api.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks once to approve the changes, and sends the answer with the request', async () => {
+    const unapproved = { needed: true, story: 'changes_not_approved' as const, plan: 'not_approved' as const }
+    show({ view: view({ approvals: unapproved }) })
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ approvals: unapproved }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Approve these changes and generate?' })
+    expect(within(dialog).getByText(/The story has changes you have not approved/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/The page plan has not been approved/)).toBeInTheDocument()
+
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r1', ids: [], requests: 9 })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Approve and generate' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', { versions: 3, approve: true })
+  })
+
+  it('can generate without approving', async () => {
+    const unapproved = { needed: true, story: 'not_approved' as const, plan: 'not_approved' as const }
+    show({ view: view({ approvals: unapproved }) })
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ approvals: unapproved }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r1', ids: [], requests: 9 })
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate without approving' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', { versions: 3, approve: false })
+  })
+
+  it('shows what the server refused and keeps the screen usable', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate())
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiError(400, 'Page 2 (ill-2-1): This picture needs 12 reference images'))
+    await userEvent.click(await screen.findByRole('button', { name: 'Make 9 pictures' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Page 2 (ill-2-1): This picture needs 12 reference images')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Generate pilot' })).toBeEnabled()
+  })
+})
+
+describe('The pilot', () => {
+  it('keeps Generate all off until the pilot is marked OK', async () => {
+    show({ view: view({ pilot: { ids: ['ill-1-1'], ok: false, count: 3 } }) })
+    expect(await screen.findByRole('button', { name: 'Generate all' })).toBeDisabled()
+    expect(screen.getByText(/Choose the picture you like for each pilot scene/)).toBeInTheDocument()
+  })
+
+  it('marks the pilot OK, then Generate all asks for the rest', async () => {
+    const pending = view({ pilot: { ids: ['ill-1-1'], ok: false, count: 3 } })
+    show({ view: pending })
+    const ok = view({ pilot: { ids: ['ill-1-1'], ok: true, count: 3 } })
+    vi.mocked(api.post).mockResolvedValueOnce(ok)
+    await userEvent.click(await screen.findByRole('button', { name: 'The pilot looks right' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/pilot-ok')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate all' })).toBeEnabled())
+
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['cover', 'ill-2-1'], scenes: 2, requests: 6, pilot_ok: true }))
+    await userEvent.click(screen.getByRole('button', { name: 'Generate all' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'remaining' })
+    expect(await screen.findByText('This will make 6 image requests to OpenAI (paid).')).toBeInTheDocument()
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r2', ids: [], requests: 6 })
+    await userEvent.click(screen.getByRole('button', { name: 'Make 6 pictures' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/remaining', { skip_pilot: false, versions: 3, approve: false })
+  })
+
+  it('shows the server\'s reason when the pilot cannot be marked OK yet', async () => {
+    show({ view: view({ pilot: { ids: ['ill-1-1'], ok: false, count: 3 } }) })
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiError(409, 'Choose the version you like for Page 1 (ill-1-1) before marking the pilot OK.', { code: 'pilot_unchosen' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'The pilot looks right' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose the version you like for Page 1')
+  })
+
+  it('skipping the pilot needs a confirmation that says so', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['cover', 'ill-1-1', 'ill-2-1', 'ill-3-1'], scenes: 4, requests: 12 }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Skip the pilot…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/You are skipping the pilot/)).toBeInTheDocument()
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r2', ids: [], requests: 12 })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Make 12 pictures' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/remaining', { skip_pilot: true, versions: 3, approve: false })
+  })
+
+  it('has nothing to generate when every picture already has versions', async () => {
+    show({ view: view({ remaining: [], pilot: { ids: ['ill-1-1'], ok: true, count: 3 } }) })
+    expect(await screen.findByRole('button', { name: 'Generate all' })).toBeDisabled()
+  })
+})
+
+describe('While pictures are being made', () => {
+  it('shows the progress of the batch and keeps the batch buttons off', async () => {
+    show({ runs: [run()] })
+    expect(await screen.findByRole('status')).toHaveTextContent('Making pictures: 2 of 9 done')
+    expect(screen.getByRole('button', { name: 'Generate pilot' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate all' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Skip the pilot…' })).toBeDisabled()
+  })
+
+  it('refreshes the grid when a run moves on', async () => {
+    const { rerender } = show({ runs: [run({ done: 1 })] })
+    await screen.findAllByRole('article')
+    const calls = vi.mocked(api.get).mock.calls.length
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 2 })], onbook: vi.fn() })
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.length).toBeGreaterThan(calls))
+  })
+})
+
+describe('Read-only books', () => {
+  it('disables every control that changes something', async () => {
+    show({
+      readOnly: true,
+      view: view({
+        pilot: { ids: ['ill-1-1'], ok: false, count: 3 },
+        illustrations: [ill('ill-1-1', 'Page 1', { status: 'stale', selected: chosen('a'), candidate_count: 2, stale_reason: 'The scene description changed after this picture was made.' })],
+      }),
+      lists: { 'illustration/ill-1-1': candidates('illustration/ill-1-1', ['a', 'b'], 'a') },
+    })
+    expect(await screen.findByRole('button', { name: 'Generate pilot' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'The pilot looks right' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate all' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Skip the pilot…' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Open Page 1' }))
+    const detail = await screen.findByRole('region', { name: 'Page 1 in detail' })
+    expect(within(detail).getByRole('textbox', { name: 'Scene description' })).toBeDisabled()
+    expect(within(detail).getByRole('button', { name: 'Accept as is' })).toBeDisabled()
+    expect(within(detail).getByRole('button', { name: 'Generate more' })).toBeDisabled()
+    expect(await within(detail).findByRole('button', { name: 'Choose version 2' })).toBeDisabled()
+  })
+})
+
+describe('A picture in detail', () => {
+  const stale = () =>
+    view({
+      illustrations: [
+        ill('ill-1-1', 'Page 1', {
+          status: 'stale',
+          selected: chosen('a'),
+          candidate_count: 2,
+          stale_reason: 'The scene description changed after this picture was made.',
+        }),
+      ],
+    })
+  const lists = () => ({ 'illustration/ill-1-1': candidates('illustration/ill-1-1', ['a', 'b'], 'a') })
+
+  it('explains why it is out of date and accepts it as it is', async () => {
+    show({ view: stale(), lists: lists() })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    const detail = await screen.findByRole('region', { name: 'Page 1 in detail' })
+    expect(within(detail).getByText(/The scene description changed after this picture was made/)).toBeInTheDocument()
+
+    const accepted = view({
+      illustrations: [
+        ill('ill-1-1', 'Page 1', { status: 'accepted', selected: chosen('a'), candidate_count: 2 }),
+      ],
+    })
+    vi.mocked(api.post).mockResolvedValueOnce(book())
+    serve(accepted, lists())
+    await userEvent.click(within(detail).getByRole('button', { name: 'Accept as is' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/accept-stale', { target: 'illustration/ill-1-1' })
+    await waitFor(() => expect(screen.getAllByText('Accepted as is').length).toBeGreaterThan(0))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Accept as is' })).not.toBeInTheDocument())
+  })
+
+  it('chooses a version with POST select and undoes it by its target', async () => {
+    const { onbook } = show({ view: stale(), lists: lists() })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    const updated = book()
+    vi.mocked(api.post).mockResolvedValueOnce(updated)
+    await userEvent.click(await screen.findByRole('button', { name: 'Choose version 2' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/select', { target: 'illustration/ill-1-1', candidate_id: 'b' })
+    expect(onbook).toHaveBeenCalledWith(updated)
+    vi.mocked(api.post).mockResolvedValueOnce(updated)
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/undo-selection', { target: 'illustration/ill-1-1' })
+  })
+
+  it('asks before making more versions of one picture, and sends the shown count', async () => {
+    show({ view: stale(), lists: lists() })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1'], scenes: 1, versions: 3, requests: 3 }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate more' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'ids', ids: ['ill-1-1'] })
+    expect(await screen.findByText('This will make 3 image requests to OpenAI (paid).')).toBeInTheDocument()
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r3', ids: ['ill-1-1'], requests: 3 })
+    await userEvent.click(screen.getByRole('button', { name: 'Make 3 pictures' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/generate', { ids: ['ill-1-1'], versions: 3, approve: false })
+  })
+
+  it('saves an edit of the description before it asks to make more', async () => {
+    show({ view: stale(), lists: lists() })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    const box = await screen.findByRole('textbox', { name: 'Scene description' })
+    await userEvent.clear(box)
+    await userEvent.type(box, 'Max waves from the hill')
+    vi.mocked(api.put).mockResolvedValueOnce(view())
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1'], scenes: 1, requests: 3 }))
+    await userEvent.click(screen.getByRole('button', { name: 'Generate more' }))
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/ill-1-1', { description: 'Max waves from the hill' })
+    expect(vi.mocked(api.put).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.post).mock.invocationCallOrder[0])
+  })
+
+  it('says why an edit was refused, and does not start anything', async () => {
+    show({ view: stale(), lists: lists() })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    const box = await screen.findByRole('textbox', { name: 'Scene description' })
+    await userEvent.type(box, '!')
+    vi.mocked(api.put).mockRejectedValueOnce(new ApiError(400, 'The text for this step is being generated right now.'))
+    await userEvent.click(screen.getByRole('button', { name: 'Generate more' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your last edit could not be saved')
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('edits who is in the picture', async () => {
+    show({ view: stale(), lists: lists() })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    vi.mocked(api.put).mockResolvedValue(view())
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Outfit of Max' }), 'pyjamas')
+    await userEvent.click(screen.getByRole('button', { name: 'Generate more' })) // flushes the edit
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/ill-1-1', {
+      cast: [{ character_id: 'max', outfit: 'pyjamas' }],
+    })
+  })
+
+  it('shows that more versions are being made for this picture', async () => {
+    show({ view: stale(), lists: lists(), runs: [run({ target: 'illustration:ill-1-1', total: 3, done: 1 })] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    const detail = await screen.findByRole('region', { name: 'Page 1 in detail' })
+    expect(within(detail).getByRole('status')).toHaveTextContent('Making more versions: 1 of 3 done')
+    expect(within(detail).getByRole('button', { name: 'Generate more' })).toBeDisabled()
+  })
+})
+
+describe('Continuity view', () => {
+  it('shows the chosen pictures in reading order, and what is still missing', async () => {
+    show({
+      view: view({
+        illustrations: [
+          ill('cover', 'Cover', { status: 'fresh', selected: chosen('c0') }),
+          ill('ill-1-1', 'Page 1'),
+          ill('ill-2-1', 'Page 2', { status: 'accepted', selected: chosen('c2') }),
+        ],
+      }),
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Continuity view' }))
+    const list = await screen.findByRole('list', { name: 'Chosen pictures in reading order' })
+    const items = within(list).getAllByRole('listitem')
+    expect(items.map((i) => i.getAttribute('aria-label'))).toEqual(['Cover', 'Page 1', 'Page 2'])
+    expect(within(items[0]).getByRole('img', { name: 'Cover' })).toBeInTheDocument()
+    expect(within(items[1]).getByText('Not chosen yet')).toBeInTheDocument()
+    expect(within(items[2]).getByRole('img', { name: 'Page 2' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Continuity view' }))
+    expect(screen.queryByRole('list', { name: 'Chosen pictures in reading order' })).not.toBeInTheDocument()
+  })
+})

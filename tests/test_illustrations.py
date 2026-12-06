@@ -1,0 +1,809 @@
+"""The Illustrations step: pilot, batches, selection, continuity, cleanup (services and routes)."""
+
+import asyncio
+import io
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from bookcreator.api.server import create_app
+from bookcreator.context import AppContext
+from bookcreator.core.models import (
+    Beat,
+    CastMember,
+    Illustration,
+    Outline,
+    OutlineBeat,
+    Page,
+    PagePlan,
+    Panel,
+    StoryDraft,
+    Target,
+)
+from bookcreator.core.staleness import (
+    illustration_fingerprint,
+    illustration_status,
+    reference_input_parts,
+    reference_inputs_fingerprint,
+)
+from bookcreator.core.store import BookError
+from bookcreator.images.base import Capabilities
+from bookcreator.jobs.queue import JobError
+from bookcreator.services import Conflict, NotFound, characters, illustrations
+from bookcreator.settings.library import Library
+from bookcreator.story.planner import panel_aspect
+from bookcreator.settings.prefs import Preferences
+from bookcreator.testing.fakes import VaryingImageProvider
+
+TOKEN = "t0ken-for-tests"
+PORT = 5555
+BASE = f"http://127.0.0.1:{PORT}"
+WAIT = 10.0
+ROLES = ("canonical", "face", "body", "three_quarter")
+# One page per entry: who is in its picture, and where the scene happens.
+CASTS = [["max"], ["max", "zoe", "rosa"], ["zoe"], ["max", "zoe"]]
+LOCATIONS = ["home", "home", "park", "park"]
+NEW_BOOK = {
+    "title": "My Book",
+    "format_id": "square-picture-book",
+    "style_id": "anime-film",
+    "content_pages": len(CASTS),
+}
+
+
+class GatedProvider(VaryingImageProvider):
+    """Draws like the fake, but the calls numbered in `gate` wait until the test opens the gate."""
+
+    def __init__(self, gate=(), **kwargs):
+        super().__init__(**kwargs)
+        self.gate = set(gate)
+        self.started = threading.Event()
+        self.proceed = threading.Event()
+
+    def generate(self, request):
+        number = self.calls + 1
+        if number in self.gate:
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+        return super().generate(request)
+
+
+def png_bytes(color="red") -> bytes:  # a colour name, or an (r, g, b) triple
+    out = io.BytesIO()
+    Image.new("RGB", (8, 6), color).save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.fixture
+def provider():
+    return VaryingImageProvider()
+
+
+@pytest.fixture
+def ctx(tmp_path, provider):
+    config = tmp_path / "config"
+    prefs = Preferences(
+        text_provider="anthropic",
+        books_dir=str(tmp_path / "books"),
+        cache_dir=str(tmp_path / "cache"),
+        openai_concurrency=1,
+    )
+    ctx = AppContext(
+        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+    )
+    ctx.image_factory = lambda spec, secrets: provider
+    yield ctx
+    ctx.shutdown()
+
+
+@pytest.fixture
+def client(ctx, tmp_path):
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html></html>")
+    with TestClient(create_app(ctx, TOKEN, PORT, web_dist=dist), base_url=BASE) as c:
+        c.headers.update({"X-BookCreator-Token": TOKEN})
+        yield c
+
+
+def story_for(casts, locations) -> StoryDraft:
+    ids = [f"b{n}" for n in range(1, len(casts) + 1)]
+    return StoryDraft(
+        outline=Outline(
+            title_suggestion="T", beats=[OutlineBeat(id=i, summary=f"Summary {i}") for i in ids], continuity=[]
+        ),
+        beats=[
+            Beat(id=i, action="acts", location=where, cast=[CastMember(character_id=c, outfit="everyday") for c in cast])
+            for i, cast, where in zip(ids, casts, locations, strict=True)
+        ],
+    )
+
+
+def plan_for(casts, covers=True, aspect=1.0) -> PagePlan:
+    pages, scenes = [], []
+    for n, cast in enumerate(casts, 1):
+        pages.append(
+            Page(
+                id=f"page-{n}",
+                template="image_above_text",
+                panels=[Panel(id=f"panel-{n}-1", beat_ids=[f"b{n}"], illustration_id=f"ill-{n}-1")],
+            )
+        )
+        scenes.append(
+            Illustration(
+                id=f"ill-{n}-1",
+                description=f"Scene {n}",
+                cast=[CastMember(character_id=c, outfit="everyday") for c in cast],
+                aspect_ratio=aspect,
+            )
+        )
+    extra = []
+    if covers:
+        extra = [
+            Illustration(
+                id="cover", kind="cover", description="The cover",
+                cast=[CastMember(character_id="max", outfit="everyday")], aspect_ratio=1.0,
+            ),
+            Illustration(id="back-cover", kind="back_cover", description="The back", aspect_ratio=1.0),
+        ]
+    return PagePlan(pages=pages, illustrations=[*scenes, *extra])
+
+
+def approve_refs(store, cid):
+    images = {role: png_bytes("blue" if role == "canonical" else "green") for role in ROLES}
+    store.add_reference_set(cid, images, reference_inputs_fingerprint(store, cid), reference_input_parts(store, cid))
+
+
+def seed(book, casts=CASTS, locations=LOCATIONS, covers=True, people=("max", "zoe", "rosa")):
+    for cid in people:
+        characters.create_character(book, {"name": cid.title(), "description": f"{cid} looks like this"})
+        approve_refs(book.store, cid)
+    book.store.save_revision("story", story_for(casts, locations))
+    # a scene's shape follows its page's template; saving a plan sets it, so start from the true one
+    aspect = panel_aspect(book.store.spec, "image_above_text", 0)
+    book.store.save_revision("plan", plan_for(casts, covers, aspect))
+
+
+def make_book(ctx, client, **seeding):
+    response = client.post("/api/books", json={**NEW_BOOK, "content_pages": max(1, len(seeding.get("casts", CASTS)))})
+    assert response.status_code == 200, response.text
+    book_id = response.json()["book_id"]
+    book = ctx.open_books[book_id]
+    seed(book, **seeding)
+    return book_id, book
+
+
+@pytest.fixture
+def book_id(ctx, client):
+    return make_book(ctx, client)[0]
+
+
+@pytest.fixture
+def book(ctx, book_id):
+    return ctx.open_books[book_id]
+
+
+def url(book_id, tail=""):
+    return f"/api/books/{book_id}/{tail}".rstrip("/")
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def wait(book):
+    assert book.queue.wait_idle(WAIT)
+
+
+def set_generation(book, **changes):
+    spec = book.store.spec.model_copy(deep=True)
+    for key, value in changes.items():
+        setattr(spec.generation, key, value)
+    book.store.save_spec(spec)
+
+
+def edit_description(book, iid, text):
+    illustrations.edit_illustration(book, iid, description=text)
+
+
+def choose_all(book, ids):
+    for iid in ids:
+        found = book.store.candidates(f"illustration/{iid}")
+        book.store.select(f"illustration/{iid}", found[-1].id)
+
+
+# ----------------------------------------------------------------------- the pilot
+
+
+def test_pilot_picks_shared_single_and_varied_without_duplicates():
+    plan, story = plan_for(CASTS), story_for(CASTS, LOCATIONS)
+    picked = illustrations.pilot_ids(plan, 3, story)
+    # most characters first, then a single character, then a scene somewhere else
+    assert picked == ["ill-2-1", "ill-1-1", "ill-3-1"]
+    assert len(set(picked)) == 3
+    assert "cover" not in picked and "back-cover" not in picked
+    assert illustrations.pilot_ids(plan, 1, story) == ["ill-2-1"]
+    # no story to read places from: still three different scenes
+    assert len(set(illustrations.pilot_ids(plan, 3))) == 3
+    more = illustrations.pilot_ids(plan, 4, story)
+    assert sorted(more) == ["ill-1-1", "ill-2-1", "ill-3-1", "ill-4-1"]
+
+
+def test_pilot_small_plan_returns_available():
+    assert illustrations.pilot_ids(plan_for([["max"], ["max", "zoe"]]), 3) == ["ill-2-1", "ill-1-1"]
+    assert illustrations.pilot_ids(plan_for([["max"]]), 3) == ["ill-1-1"]
+    assert illustrations.pilot_ids(plan_for([]), 3) == []  # only a cover and a back cover
+    assert illustrations.pilot_ids(PagePlan(pages=[], illustrations=[]), 3) == []
+
+
+def test_generate_pilot_makes_versions_for_the_picked_scenes(book, provider):
+    run_id = run(illustrations.generate_pilot(book))
+    wait(book)
+    assert book.queue.snapshot()["runs"][0]["run_id"] == run_id
+    made = sorted({r.options["illustration_id"] for r in provider.requests})
+    assert made == ["ill-1-1", "ill-2-1", "ill-3-1"]
+    assert provider.calls == 9  # three scenes, three versions each
+    assert all(book.store.selected(f"illustration/{i}") is None for i in made)  # never chosen for the author
+    assert book.store.state.pilot_ids == ["ill-2-1", "ill-1-1", "ill-3-1"]
+
+
+def test_remaining_blocked_until_pilot_ok_or_skip(book, provider):
+    with pytest.raises(Conflict) as blocked:
+        run(illustrations.generate_remaining(book))
+    assert blocked.value.code == "pilot_needed"
+    assert book.queue.snapshot()["runs"] == [] and provider.calls == 0
+
+    run(illustrations.generate_pilot(book))
+    wait(book)
+    with pytest.raises(Conflict):  # made, but the author has not looked
+        run(illustrations.generate_remaining(book))
+    with pytest.raises(Conflict) as unchosen:
+        illustrations.mark_pilot_ok(book)
+    assert unchosen.value.code == "pilot_unchosen"
+
+    choose_all(book, book.store.state.pilot_ids)
+    illustrations.mark_pilot_ok(book)
+    assert illustrations.pilot_ok(book)
+    before = provider.calls
+    run(illustrations.generate_remaining(book))
+    wait(book)
+    # the pilot's scenes are not paid for twice: three scenes and both covers are left
+    assert provider.calls - before == 3 * 3
+    assert sorted({r.options["illustration_id"] for r in provider.requests[before:]}) == ["back-cover", "cover", "ill-4-1"]
+
+
+def test_remaining_can_skip_the_pilot(book, provider):
+    run(illustrations.generate_remaining(book, skip_pilot=True))
+    wait(book)
+    assert provider.calls == 6 * 3  # four scenes and two covers
+    assert not illustrations.pilot_ok(book)
+
+
+def test_pilot_ok_cleared_when_pilot_scene_changes(book):
+    run(illustrations.generate_pilot(book))
+    wait(book)
+    choose_all(book, book.store.state.pilot_ids)
+    illustrations.mark_pilot_ok(book)
+    edit_description(book, "ill-4-1", "A scene that is not in the pilot")
+    assert illustrations.pilot_ok(book)
+    edit_description(book, "ill-1-1", "A different scene for a pilot picture")
+    assert not illustrations.pilot_ok(book)
+    with pytest.raises(Conflict):
+        run(illustrations.generate_remaining(book))
+    with pytest.raises(Conflict) as stale:  # its picture is out of date, so it cannot be marked OK
+        illustrations.mark_pilot_ok(book)
+    assert stale.value.code == "pilot_stale"
+
+
+def test_pilot_ok_cleared_when_a_character_changes(book):
+    run(illustrations.generate_pilot(book))
+    wait(book)
+    choose_all(book, book.store.state.pilot_ids)
+    illustrations.mark_pilot_ok(book)
+    characters.update_character(book, "max", {"description": "Max, now with a hat"})
+    approve_refs(book.store, "max")  # and Max's references are approved again
+    assert not illustrations.pilot_ok(book)
+
+
+def test_a_plan_without_scenes_has_no_pilot(ctx, client):
+    book_id, book = make_book(ctx, client, casts=[], locations=[])
+    with pytest.raises(Conflict) as none:
+        run(illustrations.generate_pilot(book))
+    assert none.value.code == "no_scenes"
+    assert book.queue.snapshot()["runs"] == []
+
+
+# ------------------------------------------------------------------ checks and counts
+
+
+def test_capability_failure_queues_nothing(ctx, client, provider):
+    casts = [["max"], ["max", "zoe", "rosa", "omar"], ["zoe"]]
+    book_id, book = make_book(ctx, client, casts=casts, locations=["a", "b", "c"], people=("max", "zoe", "rosa", "omar"))
+    provider.capabilities = Capabilities(3, {"human", "animal", "other"}, None, True)
+    ids = [i.id for i in book.store.load_revision("plan").illustrations]
+    with pytest.raises(BookError) as failed:
+        run(illustrations.generate(book, ids, 2))
+    message = str(failed.value)
+    assert "Page 2" in message and "ill-2-1" in message and "at most 3" in message
+    assert book.queue.snapshot()["runs"] == []  # not one job, although other scenes were fine
+    assert provider.calls == 0
+    response = client.post(url(book_id, "illustrations/generate"), json={"ids": ids, "versions": 2})
+    assert response.status_code == 400 and "Page 2" in response.json()["message"]
+    assert client.get(url(book_id, "jobs")).json()["runs"] == []
+
+
+def test_missing_references_fail_before_anything_is_queued(ctx, client, provider):
+    book_id, book = make_book(ctx, client)
+    characters.create_character(book, {"name": "Newcomer", "description": "no references yet"})
+    plan = book.store.load_revision("plan")
+    plan.illustrations[0].cast.append(CastMember(character_id="newcomer", outfit="everyday"))
+    book.store.save_revision("plan", plan)
+    with pytest.raises(BookError) as failed:
+        run(illustrations.generate(book, ["ill-4-1", "ill-1-1"], 1))
+    assert "Page 1" in str(failed.value) and "Newcomer" in str(failed.value)
+    assert book.queue.snapshot()["runs"] == [] and provider.calls == 0
+
+
+def test_local_engine_that_is_missing_fails_early(ctx, book, provider):
+    from bookcreator.images.base import GenerationError
+
+    def no_engine(spec, secrets):
+        raise GenerationError("Local image engine is not installed yet.", "invalid")
+
+    ctx.image_factory = no_engine
+    with pytest.raises(BookError) as failed:
+        run(illustrations.generate(book, ["ill-1-1"], 1))
+    assert "not installed" in str(failed.value)
+    assert book.queue.snapshot()["runs"] == []
+
+
+def test_estimate_counts_versions(book, provider):
+    ids = ["ill-1-1", "ill-2-1", "cover"]
+    estimate = illustrations.batch_estimate(book, ids, 2)
+    assert estimate["requests"] == 6 and estimate["versions"] == 2 and estimate["scenes"] == 3
+    assert estimate["paid"] is True and estimate["provider"] == "openai"
+    assert estimate["limit"] == 100 and estimate["over_limit"] is False
+    assert illustrations.batch_estimate(book, ids, None)["requests"] == 9  # the book's 3 versions
+    assert illustrations.batch_estimate(book, ["ill-1-1", "ill-1-1"], 2)["requests"] == 2  # a scene counts once
+
+    set_generation(book, image_provider="local")
+    local = illustrations.batch_estimate(book, ids, 2)
+    assert local["paid"] is False and local["provider"] == "local"
+    set_generation(book, image_provider="openai", max_requests_per_run=5)
+    over = illustrations.batch_estimate(book, ids, 2)
+    assert over["over_limit"] is True and over["limit"] == 5 and over["after_limit"] == 1
+
+
+@pytest.mark.parametrize("versions", [1, 2, None])
+def test_the_estimate_is_what_generate_submits(book, provider, versions):
+    ids = ["ill-1-1", "ill-2-1", "ill-3-1", "cover"]
+    estimate = illustrations.batch_estimate(book, ids, versions)
+    run_id = run(illustrations.generate(book, ids, versions))
+    wait(book)
+    summary = next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)
+    assert summary["total"] == estimate["requests"] == provider.calls
+    assert summary["done"] == estimate["requests"]
+
+
+def test_the_estimate_for_the_rest_is_what_generate_remaining_submits(book, provider):
+    run(illustrations.generate_pilot(book))
+    wait(book)
+    ids = illustrations.remaining_ids(book)
+    assert ids == ["cover", "ill-4-1", "back-cover"]  # in the order of the grid
+    estimate = illustrations.batch_estimate(book, ids, None)
+    before = provider.calls
+    run(illustrations.generate_remaining(book, skip_pilot=True))
+    wait(book)
+    assert provider.calls - before == estimate["requests"] == 9
+
+
+def test_over_the_limit_the_run_stops_and_says_so(book, provider):
+    set_generation(book, max_requests_per_run=4)
+    ids = ["ill-1-1", "ill-2-1", "ill-3-1"]
+    assert illustrations.batch_estimate(book, ids, 2)["over_limit"] is True
+    run_id = run(illustrations.generate(book, ids, 2))
+    wait(book)
+    summary = next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)
+    assert provider.calls == 4 and summary["state"] == "failed" and "limit of 4" in summary["error"]
+
+
+# ------------------------------------------------------------- picture runs have targets
+
+
+def test_picture_runs_carry_a_target_the_ui_can_match(book, provider):
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    first = run(illustrations.generate(book, ["ill-1-1", "ill-2-1"], 1))
+    assert gated.started.wait(WAIT)
+    runs = {r["run_id"]: r for r in book.queue.snapshot()["runs"]}
+    assert runs[first]["target"] == "illustrations"
+
+    # a second batch while one is live would double the spend: refused
+    with pytest.raises(Conflict) as again:
+        run(illustrations.generate(book, ["ill-3-1", "ill-4-1"], 1))
+    assert again.value.code == "job_running"
+    # but "Generate more" for one picture is its own run, with its own target
+    single = run(illustrations.generate(book, ["ill-3-1"], 1))
+    runs = {r["run_id"]: r for r in book.queue.snapshot()["runs"]}
+    assert runs[single]["target"] == "illustration:ill-3-1"
+    with pytest.raises(Conflict):  # the same picture twice at once is a double click
+        run(illustrations.generate(book, ["ill-3-1"], 1))
+    gated.proceed.set()
+    wait(book)
+
+
+def test_character_runs_carry_the_character_as_target(book, provider):
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run_id = run(characters.generate_designs(book, "max", 2))
+    assert gated.started.wait(WAIT)
+    summary = next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)
+    assert summary["target"] == "character:max"
+    with pytest.raises(JobError):  # the card's buttons are off while it works
+        run(characters.generate_designs(book, "max", 1))
+    other = run(characters.generate_designs(book, "zoe", 1))  # another character is independent
+    assert next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == other)["target"] == "character:zoe"
+    gated.proceed.set()
+    wait(book)
+
+
+# ---------------------------------------------------- results made while things change
+
+
+def test_a_result_whose_inputs_changed_is_kept_stale_and_never_selected(book):
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run(illustrations.generate(book, ["ill-1-1"], 1))
+    assert gated.started.wait(WAIT)
+    edit_description(book, "ill-1-1", "Max now climbs a tree instead")  # while the picture is being made
+    gated.proceed.set()
+    wait(book)
+    found = book.store.candidates("illustration/ill-1-1")
+    assert len(found) == 1
+    assert book.store.selected("illustration/ill-1-1") is None
+    assert found[0].metadata["fingerprint"] != illustration_fingerprint(book.store, "ill-1-1")
+    listed = {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}
+    assert listed["ill-1-1"]["status"] == "missing" and listed["ill-1-1"]["candidate_count"] == 1
+    assert listed["ill-1-1"]["stale_candidates"] == 1
+
+
+def test_a_stale_result_is_not_counted_as_made_for_the_rest(book, provider):
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run(illustrations.generate(book, ["ill-1-1"], 1))
+    assert gated.started.wait(WAIT)
+    edit_description(book, "ill-1-1", "Max now climbs a tree instead")
+    gated.proceed.set()
+    wait(book)
+    assert "ill-1-1" in illustrations.remaining_ids(book)  # the stale picture does not count as done
+
+
+# ------------------------------------------------------------- editing a scene
+
+
+def test_editing_a_scene_goes_through_the_validated_plan_save(book):
+    before = book.store.state.current["plan"]
+    illustrations.edit_illustration(
+        book, "ill-1-1", description="Max waves", cast=[{"character_id": "zoe", "outfit": "everyday"}]
+    )
+    assert book.store.state.current["plan"] != before  # a new revision, the old one is kept
+    ill = next(i for i in book.store.load_revision("plan").illustrations if i.id == "ill-1-1")
+    assert ill.description == "Max waves" and [m.character_id for m in ill.cast] == ["zoe"]
+    with pytest.raises(Exception) as refused:
+        illustrations.edit_illustration(book, "ill-1-1", cast=[{"character_id": "nobody", "outfit": "x"}])
+    assert "unknown character" in str(refused.value)
+    assert [m.character_id for m in next(i for i in book.store.load_revision("plan").illustrations if i.id == "ill-1-1").cast] == ["zoe"]
+    with pytest.raises(NotFound):
+        illustrations.edit_illustration(book, "ill-nope", description="x")
+
+
+# ----------------------------------------------------------- accept as is, per picture
+
+
+def test_accepting_applies_only_to_that_picture_and_regenerating_clears_it(book, provider):
+    run(illustrations.generate(book, ["ill-1-1"], 2))
+    wait(book)
+    old_a, old_b = book.store.candidates("illustration/ill-1-1")
+    book.store.select("illustration/ill-1-1", old_a.id)
+    edit_description(book, "ill-1-1", "Max waves from the hill")
+    assert illustration_status(book.store, "ill-1-1") == "stale"
+
+    illustrations.accept_stale(book, "illustration/ill-1-1")
+    assert illustration_status(book.store, "ill-1-1") == "accepted"
+    book.store.select("illustration/ill-1-1", old_b.id)  # another picture made from the same old inputs
+    assert illustration_status(book.store, "ill-1-1") == "stale"
+    book.store.select("illustration/ill-1-1", old_a.id)
+    assert illustration_status(book.store, "ill-1-1") == "accepted"  # the one that was accepted still is
+
+    run(illustrations.generate(book, ["ill-1-1"], 1))  # regenerating clears the acceptance
+    wait(book)
+    assert "illustration/ill-1-1" not in book.store.state.accepted_stale
+    assert illustration_status(book.store, "ill-1-1") == "stale"
+
+
+# --------------------------------------------------------- approving, then generating
+
+
+def test_unapproved_changes_are_reported_and_approved_on_request(book, provider):
+    approvals = illustrations.approvals_needed(book)
+    assert approvals["needed"] is True and approvals["story"] == "not_approved" and approvals["plan"] == "not_approved"
+    run(illustrations.generate(book, ["ill-1-1"], 1))  # approval is never required
+    wait(book)
+    assert book.store.state.step_approvals == {}
+
+    run(illustrations.generate(book, ["ill-2-1"], 1, approve=True))
+    wait(book)
+    state = book.store.state
+    assert state.step_approvals == {"story": state.current["story"], "plan": state.current["plan"]}
+    assert illustrations.approvals_needed(book)["needed"] is False
+
+
+def test_approving_refuses_and_starts_nothing_when_the_plan_does_not_validate(book, provider):
+    plan = book.store.load_revision("plan")
+    plan.pages[0].panels[0].beat_ids = ["b-missing"]  # a plan that breaks a rule (saved raw, as a repair would)
+    book.store.save_revision("plan", plan)
+    with pytest.raises(Conflict) as refused:
+        run(illustrations.generate(book, ["ill-1-1"], 1, approve=True))
+    assert refused.value.code == "cannot_approve"
+    assert book.queue.snapshot()["runs"] == [] and book.store.state.step_approvals == {}
+    run(illustrations.generate(book, ["ill-1-1"], 1))  # without approving it still works
+    wait(book)
+
+
+# ---------------------------------------------------------------- clean up unused
+
+
+def make_candidates(book, iid, n):
+    ids = []
+    for k in range(n):
+        staged = book.store.root / f"staged-{iid}-{k}.png"
+        staged.write_bytes(png_bytes((k * 37 + 1, 5, 9)))  # never a reference's colour
+        candidate = book.store.add_candidate(
+            Target(kind="illustration", id=iid), staged, {"fingerprint": f"fp-{k}", "n": k}
+        )
+        staged.unlink()
+        ids.append(candidate.id)
+    return ids
+
+
+def test_cleanup_keeps_selected_references_and_history(book):
+    store = book.store
+    a, b, c, d = make_candidates(book, "ill-1-1", 4)
+    store.select("illustration/ill-1-1", a)
+    store.select("illustration/ill-1-1", b)  # a is in the history now (from), b is chosen
+    e, f = make_candidates(book, "ill-2-1", 2)
+    store.select("illustration/ill-2-1", e)
+    store.undo_selection("illustration/ill-2-1")  # history entry removed: e is only a candidate now
+
+    # a design that the approved references were copied from (same bytes) and one nobody used
+    staged = store.root / "staged-design.png"
+    staged.write_bytes(png_bytes("blue"))  # the canonical reference of every test character
+    kept_design = store.add_candidate(Target(kind="design", id="max"), staged, {"fingerprint": "x"})
+    staged.write_bytes(png_bytes("purple"))
+    unused_design = store.add_candidate(Target(kind="design", id="max"), staged, {"fingerprint": "y"})
+    staged.unlink()
+
+    assert kept_design.fingerprint in store.state.references["max"].hashes.values()
+    reference_files = [store.path(rel) for rel in store.state.references["max"].files.values()]
+    everything = {
+        cand.id: cand
+        for key in ("illustration/ill-1-1", "illustration/ill-2-1", "design/max")
+        for cand in store.candidates(key)
+    }
+    expected = sorted(everything[i].path for i in (c, d, e, f, unused_design.id))
+
+    listed = illustrations.cleanup_unused(book, dry_run=True)
+    assert sorted(listed) == expected
+    assert all(store.path(p).is_file() for p in listed)  # a dry run deletes nothing
+
+    deleted = illustrations.cleanup_unused(book, dry_run=False)
+    assert sorted(deleted) == expected
+    assert not any(store.path(p).exists() for p in deleted)
+    assert not any(store.path(p).with_suffix(".json").exists() for p in deleted)
+    assert all(f.is_file() for f in reference_files)  # reference sets are never touched
+    remaining = {cand.id for cand in store.candidates("illustration/ill-1-1")}
+    assert remaining == {a, b}
+    assert {cand.id for cand in store.candidates("illustration/ill-2-1")} == set()
+    assert kept_design.id in {cand.id for cand in store.candidates("design/max")}
+    assert store.selected("illustration/ill-1-1").id == b
+    store.undo_selection("illustration/ill-1-1")  # the history still works: back to a
+    assert store.selected("illustration/ill-1-1").id == a
+    store.reload()  # and it is the same after reading the folder again
+    assert {cand.id for cand in store.candidates("illustration/ill-1-1")} == {a, b}
+    # b was chosen only until the undo: now nothing remembers it, so it is the one thing left to clean
+    assert illustrations.cleanup_unused(book, dry_run=True) == [store.candidates("illustration/ill-1-1")[1].path]
+
+
+def test_cleanup_keeps_what_a_live_run_made_or_uses(book):
+    gated = GatedProvider(gate={2})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run(illustrations.generate(book, ["ill-1-1"], 2))
+    assert gated.started.wait(WAIT)
+    for _ in range(200):  # the first picture is stored a moment after the second request starts
+        if book.store.candidates("illustration/ill-1-1"):
+            break
+        threading.Event().wait(0.01)
+    live = book.store.candidates("illustration/ill-1-1")
+    assert len(live) == 1
+    assert illustrations.cleanup_unused(book, dry_run=True) == []
+    assert illustrations.cleanup_unused(book, dry_run=False) == []
+    assert book.store.path(live[0].path).is_file()
+    gated.proceed.set()
+    wait(book)
+    assert len(illustrations.cleanup_unused(book, dry_run=True)) == 2  # when the run is over they are unused
+
+
+def test_cleanup_refuses_a_read_only_book(book):
+    make_candidates(book, "ill-1-1", 2)
+    book.store.read_only = True
+    with pytest.raises(BookError):
+        illustrations.cleanup_unused(book, dry_run=False)
+    assert len(illustrations.cleanup_unused(book, dry_run=True)) == 2  # looking is fine
+
+
+def test_the_store_will_not_delete_a_chosen_or_remembered_candidate(book):
+    store = book.store
+    a, b = make_candidates(book, "ill-1-1", 2)
+    store.select("illustration/ill-1-1", a)
+    store.select("illustration/ill-1-1", b)
+    for protected in (a, b):
+        with pytest.raises(BookError):
+            store.delete_candidate("illustration/ill-1-1", protected)
+
+
+# ------------------------------------------------------------------------- routes
+
+
+def test_the_list_shows_every_picture_cover_first_with_its_status(client, ctx, book_id, book):
+    run(illustrations.generate(book, ["ill-1-1"], 2))
+    wait(book)
+    first = book.store.candidates("illustration/ill-1-1")[0]
+    book.store.select("illustration/ill-1-1", first.id)
+    edit_description(book, "ill-1-1", "Max waves from the hill")
+
+    response = client.get(url(book_id, "illustrations"))
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert [i["id"] for i in data["illustrations"]] == [
+        "cover", "ill-1-1", "ill-2-1", "ill-3-1", "ill-4-1", "back-cover",
+    ]
+    by_id = {i["id"]: i for i in data["illustrations"]}
+    assert by_id["cover"]["name"] == "Cover" and by_id["ill-2-1"]["name"] == "Page 2"
+    shown = by_id["ill-1-1"]
+    assert shown["status"] == "stale" and shown["candidate_count"] == 2
+    assert shown["selected"]["id"] == first.id and shown["selected"]["path"] == first.path
+    assert "description" in shown["stale_reason"]
+    assert by_id["ill-2-1"]["status"] == "missing" and by_id["ill-2-1"]["selected"] is None
+    assert by_id["ill-2-1"]["cast"] == [{"character_id": c, "outfit": "everyday"} for c in ("max", "zoe", "rosa")]
+    assert data["pilot"] == {"ids": [], "ok": False, "count": 3}
+    assert data["image_provider"] == "openai" and data["paid"] is True and data["versions"] == 3
+    assert data["approvals"]["needed"] is True
+
+
+def test_estimate_route(client, book_id):
+    one = client.post(url(book_id, "illustrations/estimate"), json={"ids": ["ill-1-1", "cover"], "versions": 2})
+    assert one.status_code == 200, one.text
+    assert one.json()["requests"] == 4 and one.json()["paid"] is True and one.json()["ids"] == ["ill-1-1", "cover"]
+    pilot = client.post(url(book_id, "illustrations/estimate"), json={"scope": "pilot"}).json()
+    assert pilot["ids"] == ["ill-2-1", "ill-1-1", "ill-3-1"] and pilot["requests"] == 9
+    rest = client.post(url(book_id, "illustrations/estimate"), json={"scope": "remaining"}).json()
+    assert rest["requests"] == 6 * 3 and len(rest["ids"]) == 6
+    assert client.post(url(book_id, "illustrations/estimate"), json={"ids": ["ill-nope"]}).status_code == 400
+    assert client.post(url(book_id, "illustrations/estimate"), json={"ids": []}).status_code == 422
+
+
+def test_the_whole_flow_over_http(client, ctx, book_id, book, provider):
+    pilot = client.post(url(book_id, "illustrations/pilot"), json={"versions": 2})
+    assert pilot.status_code == 200, pilot.text
+    assert pilot.json()["requests"] == 6 and pilot.json()["ids"] == ["ill-2-1", "ill-1-1", "ill-3-1"]
+    wait(book)
+    blocked = client.post(url(book_id, "illustrations/remaining"), json={})
+    assert blocked.status_code == 409 and blocked.json()["code"] == "pilot_needed"
+    early = client.post(url(book_id, "illustrations/pilot-ok"))
+    assert early.status_code == 409 and early.json()["code"] == "pilot_unchosen"
+
+    for iid in pilot.json()["ids"]:
+        first = client.get(url(book_id, "candidates"), params={"target": f"illustration/{iid}"}).json()["candidates"][0]
+        assert client.post(url(book_id, "select"), json={"target": f"illustration/{iid}", "candidate_id": first["id"]}).status_code == 200
+    ok = client.post(url(book_id, "illustrations/pilot-ok"))
+    assert ok.status_code == 200 and ok.json()["pilot"]["ok"] is True
+
+    rest = client.post(url(book_id, "illustrations/remaining"), json={"versions": 1})
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["requests"] == 3
+    wait(book)
+    listed = client.get(url(book_id, "illustrations")).json()
+    assert [i["candidate_count"] for i in listed["illustrations"]] == [1, 2, 2, 2, 1, 1]
+
+    edited = client.put(url(book_id, "illustrations/ill-1-1"), json={"description": "Max waves from the hill"})
+    assert edited.status_code == 200, edited.text
+    assert {i["id"]: i for i in edited.json()["illustrations"]}["ill-1-1"]["status"] == "stale"
+    assert edited.json()["pilot"]["ok"] is False
+
+    accepted = client.post(url(book_id, "accept-stale"), json={"target": "illustration/ill-1-1"})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["statuses"]["illustrations"]["ill-1-1"] == "accepted"
+    assert client.post(url(book_id, "accept-stale"), json={"target": "illustration/ill-2-1/x"}).status_code == 400
+    assert client.post(url(book_id, "accept-stale"), json={"target": "story"}).status_code == 400
+
+
+def test_cleanup_over_http_is_a_dry_run_first(client, book_id, book):
+    ids = make_candidates(book, "ill-1-1", 3)
+    book.store.select("illustration/ill-1-1", ids[0])
+    dry = client.post(url(book_id, "images/cleanup"), json={"dry_run": True})
+    assert dry.status_code == 200, dry.text
+    assert dry.json()["count"] == 2 and dry.json()["bytes"] > 0 and dry.json()["deleted"] is False
+    assert len(book.store.candidates("illustration/ill-1-1")) == 3
+    real = client.post(url(book_id, "images/cleanup"), json={"dry_run": False})
+    assert real.json()["count"] == 2 and real.json()["deleted"] is True
+    assert [c.id for c in book.store.candidates("illustration/ill-1-1")] == [ids[0]]
+    assert client.post(url(book_id, "images/cleanup"), json={}).status_code == 422  # dry_run must be said
+
+
+MUTATING = [
+    ("post", "illustrations/generate", {"json": {"ids": ["ill-1-1"]}}),
+    ("post", "illustrations/pilot", {"json": {}}),
+    ("post", "illustrations/pilot-ok", {}),
+    ("post", "illustrations/remaining", {"json": {"skip_pilot": True}}),
+    ("post", "accept-stale", {"json": {"target": "illustration/ill-1-1"}}),
+    ("put", "illustrations/ill-1-1", {"json": {"description": "x"}}),
+    ("post", "images/cleanup", {"json": {"dry_run": False}}),
+]
+
+
+@pytest.mark.parametrize("method,tail,kwargs", MUTATING)
+def test_a_read_only_book_refuses_every_changing_route(client, ctx, book_id, provider, method, tail, kwargs):
+    ctx.open_books[book_id].store.read_only = True  # as if another window held the book
+    response = getattr(client, method)(url(book_id, tail), **kwargs)
+    assert response.status_code == 409 and response.json()["code"] == "read_only"
+    assert provider.calls == 0
+    assert client.get(url(book_id, "illustrations")).status_code == 200
+    assert client.post(url(book_id, "illustrations/estimate"), json={"scope": "pilot"}).status_code == 200
+
+
+def test_the_routes_need_the_token(client, book_id):
+    bare = TestClient(client.app, base_url=BASE)
+    assert bare.get(url(book_id, "illustrations")).status_code == 403
+    assert bare.post(url(book_id, "illustrations/pilot"), json={}).status_code == 403
+
+
+# ------------------------------------------------ cancelling, and why a picture is stale
+
+
+def test_cancelling_a_batch_keeps_what_was_made_and_the_rest_can_be_made_later(book, provider):
+    gated = GatedProvider(gate={2})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run_id = run(illustrations.generate(book, ["ill-1-1", "ill-2-1", "ill-3-1"], 1))
+    assert gated.started.wait(WAIT)
+    for _ in range(200):  # the first picture is stored a moment after the second request starts
+        if book.store.candidates("illustration/ill-1-1"):
+            break
+        threading.Event().wait(0.01)
+    book.queue.cancel(run_id)
+    gated.proceed.set()
+    wait(book)
+    made = [i for i in ("ill-1-1", "ill-2-1", "ill-3-1") if book.store.candidates(f"illustration/{i}")]
+    assert made == ["ill-1-1", "ill-2-1"]  # the one in flight finished and was kept; the third was dropped
+    assert all(book.store.selected(f"illustration/{i}") is None for i in made)
+    assert illustrations.remaining_ids(book) == ["cover", "ill-3-1", "ill-4-1", "back-cover"]
+    again = run(illustrations.generate_remaining(book, skip_pilot=True))  # a cancelled run does not block a new one
+    wait(book)
+    assert next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == again)["state"] == "complete"
+
+
+def test_the_list_says_what_changed_since_a_picture_was_made(book):
+    run(illustrations.generate(book, ["ill-2-1"], 1))
+    wait(book)
+    book.store.select("illustration/ill-2-1", book.store.candidates("illustration/ill-2-1")[0].id)
+    assert illustrations.list_view(book)["illustrations"][2]["stale_reason"] is None
+    characters.update_character(book, "zoe", {"description": "Zoe, now with a red hat"})
+    reason = {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}["ill-2-1"]["stale_reason"]
+    assert reason == "The look of Zoe changed after this picture was made."
+    edit_description(book, "ill-2-1", "Everyone sits down for tea")
+    reason = {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}["ill-2-1"]["stale_reason"]
+    assert reason == "The scene description and look of Zoe changed after this picture was made."
+    illustrations.edit_illustration(book, "ill-2-1", cast=[{"character_id": "max", "outfit": "everyday"}])
+    reason = {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}["ill-2-1"]["stale_reason"]
+    assert "characters in the scene" in reason

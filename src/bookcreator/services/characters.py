@@ -39,6 +39,7 @@ from bookcreator.core.store import BookError, atomic_write
 from bookcreator.images import prompts
 from bookcreator.jobs.queue import ImageWork
 from bookcreator.services import OpenBook
+from bookcreator.services.precheck import check_requests_async
 
 VIEW_ROLES = ("face", "body", "three_quarter")
 REFERENCE_ROLES = ("canonical", *VIEW_ROLES)
@@ -79,6 +80,11 @@ def _writable(book: OpenBook) -> None:
         raise BookError(
             "This book is open read-only because another BookCreator window has it open"
         )
+
+
+def character_target(character_id: str) -> str:
+    """The target of a character's picture runs (designs and views): one live run at a time."""
+    return f"character:{character_id}"
 
 
 def _find(book: OpenBook, character_id: str) -> Character:
@@ -253,9 +259,10 @@ async def generate_designs(book: OpenBook, character_id: str, count: int | None 
     count = spec.generation.design_versions if count is None else count
     if count < 1:
         raise BookError("Make at least 1 design")
+    request = prompts.design_request(spec, store, character_id)
+    await check_requests_async(book, [(character.name, request)])
     items = []
     for n in range(1, count + 1):
-        request = prompts.design_request(spec, store, character_id)
         items.append(
             ImageWork(
                 Target(kind="design", id=character_id),
@@ -264,7 +271,9 @@ async def generate_designs(book: OpenBook, character_id: str, count: int | None 
                 f"{character.name}: design {n} of {count}",
             )
         )
-    return await queue.submit_images(f"Designs for {character.name}", items)
+    return await queue.submit_images(
+        f"Designs for {character.name}", items, target=character_target(character_id)
+    )
 
 
 async def generate_views(
@@ -283,9 +292,15 @@ async def generate_views(
     unknown = [role for role in wanted if role not in VIEW_ROLES]
     if unknown:
         raise BookError(f"Unknown view {unknown[0]!r}; the views are {', '.join(VIEW_ROLES)}")
+    requests = {
+        role: prompts.view_request(spec, store, character_id, canonical_candidate_id, role)
+        for role in wanted
+    }
+    await check_requests_async(
+        book, [(f"{character.name}, {role.replace('_', ' ')} view", r) for role, r in requests.items()]
+    )
     items = []
-    for role in wanted:
-        request = prompts.view_request(spec, store, character_id, canonical_candidate_id, role)
+    for role, request in requests.items():
         items.append(
             ImageWork(
                 Target(kind="view", id=character_id, role=role),
@@ -294,8 +309,11 @@ async def generate_views(
                 f"{character.name}: {role.replace('_', ' ')} view",
             )
         )
-    store.select(f"design/{character_id}", canonical_candidate_id)
-    return await queue.submit_images(f"Views of {character.name}", items)
+    run_id = await queue.submit_images(
+        f"Views of {character.name}", items, target=character_target(character_id)
+    )
+    store.select(f"design/{character_id}", canonical_candidate_id)  # recorded once the run is queued
+    return run_id
 
 
 def approve_references(book: OpenBook, character_id: str) -> str:

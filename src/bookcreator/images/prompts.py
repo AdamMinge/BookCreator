@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from bookcreator.core.models import BookSpec, Character, Illustration, PagePlan
 from bookcreator.core.staleness import (
     illustration_fingerprint,
+    illustration_input_parts,
     photo_paths_used,
     reference_inputs_fingerprint,
     references_status,
@@ -328,6 +329,7 @@ def scene_request(
         seed=None,
         options={
             "fingerprint": illustration_fingerprint(store, illustration_id),
+            "fingerprint_parts": illustration_input_parts(store, illustration_id),
             "kinds": sorted({c.kind for c, _, _ in members}),
             "illustration_id": illustration_id,
             "characters": [c.id for c, _, _ in members],

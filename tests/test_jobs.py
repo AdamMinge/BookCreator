@@ -997,3 +997,26 @@ def test_a_failed_save_keeps_the_staged_picture(store, monkeypatch):
     assert len(candidates(store, "ill-1")) == 1
     assert not staged.exists()
     assert provider.calls == 1
+
+
+def test_picture_runs_can_carry_a_target_and_one_live_run_per_target(store):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    try:
+        first = asyncio.run(queue.submit_images("Batch", [work(store, "ill-1")], target="illustrations"))
+        assert provider.started.wait(WAIT)
+        summary = next(r for r in queue.snapshot()["runs"] if r["run_id"] == first)
+        assert summary["target"] == "illustrations"
+        with pytest.raises(JobError):
+            asyncio.run(queue.submit_images("Again", [work(store, "ill-2")], target="illustrations"))
+        other = asyncio.run(queue.submit_images("One", [work(store, "ill-2")], target="illustration:ill-2"))
+        assert other != first
+        provider.proceed.set()
+        assert queue.wait_idle(WAIT)
+        # a run with a target is listed with it after a restart, too
+        again = queue_for(store, FakeImageProvider())
+        again.reconcile_now()
+        assert {r["target"] for r in again.snapshot()["runs"]} == {"illustrations", "illustration:ill-2"}
+    finally:
+        provider.proceed.set()
+        queue.close()

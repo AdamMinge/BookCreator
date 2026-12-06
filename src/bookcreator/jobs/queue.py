@@ -118,6 +118,12 @@ def _result_metadata(result: ImageResult, request: ImageRequest) -> dict[str, An
             {"character_id": r.character_id, "role": r.role, "sha256": r.sha256}
             for r in request.references
         ],
+        # one hash per input the picture was made from, to say later what changed (scenes only)
+        **(
+            {"fingerprint_parts": request.options["fingerprint_parts"]}
+            if "fingerprint_parts" in request.options
+            else {}
+        ),
     }
 
 
@@ -151,13 +157,19 @@ class JobQueue:
 
     # ------------------------------------------------------------- submitting
 
-    async def submit_images(self, label: str, items: list[ImageWork]) -> str:
+    async def submit_images(
+        self, label: str, items: list[ImageWork], target: str | None = None
+    ) -> str:
+        """Queue a picture run. `target` says what it is for ("illustrations", "illustration:<id>",
+        "character:<id>") so the UI finds its runs without reading labels; like a text run, a
+        target has one live run at a time (a double click must not spend twice)."""
         if not items:
             raise JobError("There is nothing to make.")
         run = Run(
             run_id=new_run_id(),
             label=label,
             kind="images",
+            target=target,
             limit=_value(self._limit),
             items=[
                 Item(i, w.label or w.target.key, w.target.key, self._snapshot(w.request), w.fingerprint)
@@ -165,6 +177,35 @@ class JobQueue:
             ],
         )
         return await asyncio.to_thread(self._add, run)
+
+    def capabilities(self):
+        """What the image engine takes, for checking requests before any is queued. Raises
+        `GenerationError` if the engine cannot be made (no key, not installed)."""
+        with self._cond:
+            provider = self._provider
+        if provider is not None:
+            return provider.capabilities
+        provider = self._factory()
+        try:
+            return provider.capabilities
+        finally:
+            _release(provider)
+
+    def live_usage(self) -> tuple[set[str], set[str]]:
+        """What unfinished runs (waiting, running or paused) still depend on: their ids (the
+        candidates they made carry them) and the book files their requests will read."""
+        runs: set[str] = set()
+        files: set[str] = set()
+        with self._cond:
+            for run in self._runs.values():
+                if run.state not in LIVE_STATES and run.state != "paused":
+                    continue
+                runs.add(run.run_id)
+                for item in run.items:
+                    for ref in (item.request or {}).get("references", []):
+                        if ref.get("in_book"):
+                            files.add(ref["path"])
+        return runs, files
 
     def _snapshot(self, request: ImageRequest) -> dict[str, Any]:
         """The request as stored in the run record: references inside the book are relative,
@@ -201,7 +242,12 @@ class JobQueue:
                 for other in self._runs.values()
             ):
                 # checked under the lock that adds the run, so two quick requests cannot both start
-                raise JobRunning(f"The {run.target} is already being generated.")
+                raise JobRunning(
+                    f"The {run.target} is already being generated."
+                    if run.kind == "text"
+                    else "These pictures are already being made. Wait for them, or cancel that "
+                    "run, then try again."
+                )
             while run.run_id in self._runs or self._log.path(run.run_id).exists():
                 run.run_id = new_run_id()
             self._log.append(run.run_id, run.created_event())

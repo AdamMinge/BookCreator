@@ -327,6 +327,15 @@ class ReferenceSet(_Model):
     inputs: dict[str, str] = Field(default_factory=dict)
 
 
+class Accepted(_Model):
+    """"Accept as is": the inputs (`fingerprint`) a stale item was accepted under and, for a
+    picture, which candidate was accepted. The acceptance holds for that candidate and those
+    inputs only; choosing another picture, or changing the inputs again, ends it."""
+
+    fingerprint: str
+    candidate_id: str | None = None
+
+
 class BookState(_Model):
     current: dict[str, str] = Field(default_factory=dict)
     # Approved reference sets, by character id.
@@ -337,8 +346,22 @@ class BookState(_Model):
     selections: dict[str, str] = Field(default_factory=dict)
     selection_history: list[dict[str, str]] = Field(default_factory=list)
     references: dict[str, ReferenceSet] = Field(default_factory=dict)
-    accepted_stale: dict[str, str] = Field(default_factory=dict)
+    accepted_stale: dict[str, Accepted] = Field(default_factory=dict)
+    # The illustrations made as the pilot, and (once the author marked it OK) a digest of what
+    # each was made from, so that changing a pilot scene or its characters undoes the OK.
+    pilot_ids: list[str] = Field(default_factory=list)
     pilot_ok: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_acceptances(cls, data: Any) -> Any:
+        # Acceptances were once only the fingerprint. Without a candidate they never match a
+        # picture, so an old one reads as stale again until the author accepts it afresh.
+        if isinstance(data, dict) and isinstance(data.get("accepted_stale"), dict):
+            old = data["accepted_stale"]
+            if any(isinstance(v, str) for v in old.values()):
+                data = {**data, "accepted_stale": {k: {"fingerprint": v} if isinstance(v, str) else v for k, v in old.items()}}
+        return data
 
     @model_validator(mode="before")
     @classmethod

@@ -27,6 +27,7 @@ from bookcreator.api.routes import (
     books,
     characters,
     files,
+    images,
     jobs,
     library,
     plan,
@@ -137,7 +138,7 @@ def create_app(
         errors = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
         return JSONResponse({"detail": errors}, status_code=422)
 
-    for module in (settings, library, books, presets, jobs, characters, story, plan, files):
+    for module in (settings, library, books, presets, jobs, characters, story, plan, images, files):
         app.include_router(module.router, prefix="/api")
 
     @app.websocket("/api/events")
