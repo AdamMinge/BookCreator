@@ -57,11 +57,14 @@ class RenderFetcher:
     """`url_fetcher` for WeasyPrint. With `stub_images`, pictures are checked as usual but a
     1x1 image is returned instead of the file: text fitting does not depend on the pictures."""
 
-    _fail_on_errors = False  # a refused URL is a warning in WeasyPrint's log, not a crash
+    _fail_on_errors = False  # WeasyPrint only logs a failed fetch; we record it (`failures`)
 
     def __init__(self, store: BookStore, *, stub_images: bool = False):
         self.store = store
         self.stub_images = stub_images
+        # Every URL that was refused or could not be read, `{"url", "reason"}`. WeasyPrint goes on
+        # without it, so whoever renders for real must look here: a picture can silently be lost.
+        self.failures: list[dict[str, str]] = []
         self._real_root = Path(store.root).resolve()
 
     # ------------------------------------------------------------------ resolving
@@ -99,7 +102,7 @@ class RenderFetcher:
         if scheme == "file":
             if parts.netloc not in ("", "localhost"):
                 raise Refused("file URL for another host")
-            path = Path(url2pathname(unquote(parts.path)))
+            path = Path(url2pathname(parts.path))  # url2pathname already decodes: once, never twice
             if not path.is_absolute():
                 raise Refused("relative file URL")
             real = path.resolve()
@@ -122,10 +125,14 @@ class RenderFetcher:
     # --------------------------------------------------------------------- fetching
 
     def __call__(self, url: str) -> URLFetcherResponse:
-        path, media_type = self.resolve(url)  # raises Refused (WeasyPrint logs it and goes on)
-        if self.stub_images and media_type.startswith("image/"):
-            return URLFetcherResponse(url, _blank_png(), {"Content-Type": "image/png"})
-        return URLFetcherResponse(url, open(path, "rb"), {"Content-Type": media_type})
+        try:
+            path, media_type = self.resolve(url)
+            if self.stub_images and media_type.startswith("image/"):
+                return URLFetcherResponse(url, _blank_png(), {"Content-Type": "image/png"})
+            return URLFetcherResponse(url, open(path, "rb"), {"Content-Type": media_type})
+        except Exception as exc:  # WeasyPrint logs it and goes on; we keep the record
+            self.failures.append({"url": url, "reason": str(exc) or type(exc).__name__})
+            raise
 
 
 def render_document(html: str, store: BookStore, *, stub_images: bool = False):
@@ -137,6 +144,15 @@ def render_document(html: str, store: BookStore, *, stub_images: bool = False):
         )
 
 
-def write_pdf(html: str, store: BookStore) -> bytes:
-    with _RENDER_LOCK:  # re-entrant: the document is written while the lock is still held
-        return render_document(html, store).write_pdf()
+def write_pdf(html: str, store: BookStore, failures: list[dict[str, str]] | None = None) -> bytes:
+    """The PDF of `html`. Whatever could not be loaded is appended to `failures` (the PDF is
+    made without it, so the caller must decide whether that is acceptable)."""
+    fetcher = RenderFetcher(store)
+    with _RENDER_LOCK:
+        document = HTML(string=html, base_url=BASE_URL, url_fetcher=fetcher).render(
+            font_config=FontConfiguration()
+        )
+        data = document.write_pdf()
+    if failures is not None:
+        failures.extend(fetcher.failures)
+    return data

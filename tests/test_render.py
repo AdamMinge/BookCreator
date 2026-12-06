@@ -3,6 +3,7 @@
 import io
 import json
 import logging
+import os
 import re
 import socketserver
 import threading
@@ -36,7 +37,7 @@ from bookcreator.core.store import BookError, BookStore
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.render import fit as fit_module
 from bookcreator.render.checks import check_book
-from bookcreator.render.export import ExportRefused, export_book, export_fingerprint
+from bookcreator.render.export import ExportRefused, export_book, export_fingerprint, list_exports
 from bookcreator.render.fetch import FONT_DIR, Refused, RenderFetcher, render_document
 from bookcreator.render.fit import fit_text
 from bookcreator.render.geometry import page_box, sheets, template_slots
@@ -189,7 +190,7 @@ def test_geometry_slots_stay_in_the_safe_margin_and_images_reach_the_bleed(store
                 if slot.kind == "image":
                     assert slot.x_mm == -3 and slot.y_mm == -3  # into the bleed
                 else:
-                    assert slot.x_mm >= 10 and slot.y_mm >= 10 - 1e-9 or slot.y_mm >= 10
+                    assert slot.x_mm >= 10 - 1e-9 and slot.y_mm >= 10 - 1e-9
                     assert slot.x_mm + slot.w_mm <= 210 - 10 + 1e-9
                     assert slot.y_mm + slot.h_mm <= 210 - 10 + 1e-9
     left = template_slots("image_above_text", box, "left", store.spec)[1]
@@ -299,6 +300,16 @@ def test_crop_becomes_object_position_and_scale(store):
     assert "transform-origin:25% 75%" in html
 
 
+def test_the_placeholder_uses_a_bundled_font(store):
+    seed(store, count=1, choose=False, size=SMALL)
+    html = render_html(store, "print", draft=True)
+    rule = re.search(r"\.placeholder\{[^}]*\}", html).group(0)
+    assert 'font-family:"BookSans"' in rule
+    declared = set(re.findall(r'@font-face\{font-family:"(\w+)"', html))
+    used = set(re.findall(r'font-family:"(\w+)"', html.split("</style>")[0].split("@page")[1]))
+    assert used <= declared
+
+
 def test_pages_option_renders_only_those_pages(store):
     seed(store, count=3)
     html = render_html(store, "preview", pages=[3])
@@ -336,15 +347,19 @@ def test_overflowing_text_is_reported_and_export_refuses(store):
     assert not (store.root / "exports").exists() or not list((store.root / "exports").iterdir())
 
 
-def test_overflow_at_minimum_size_never_hides_text(store):
+def test_overflow_at_minimum_size_is_reported_and_only_a_draft_exports_it(store):
     seed(store, count=1, narration={1: words(2000)}, size=SMALL)
     sizes, issues = fit_text(store, lambda s: render_html(store, "print", font_sizes=s))
     assert sizes["text:panel-1-1"] == store.spec.format.typography.min_pt
     assert len(issues) == 1
-    # draft mode exports it anyway, and the text is all there in the PDF
+    # a final export refuses it; a draft export is allowed, reports it, and its PDF cuts what
+    # runs off the page (so the report is the only record of the lost text)
+    with pytest.raises(ExportRefused):
+        export_book(store, formats={"pdf"})
     result = export_book(store, draft=True, formats={"pdf"})
     assert "text_overflow" in codes(result.issues)
-    assert pdf_of(result.pdf).pages[2].extract_text().count("słowo") > 100  # what is on the page
+    in_pdf = pdf_of(result.pdf).pages[2].extract_text().count("słowo")
+    assert 100 < in_pdf < 2000
 
 
 def test_very_long_unbroken_word_is_reported_not_clipped(store):
@@ -632,6 +647,72 @@ def test_a_raw_document_cannot_reach_the_network_or_the_disk(store, tmp_path, ca
 # ---------------------------------------------------------------------------- export
 
 
+def pictures_in(reader) -> list[tuple[int, int]]:
+    """The size of every picture embedded in the PDF (WeasyPrint shares one resource list)."""
+    return sorted({(img.image.width, img.image.height) for page in reader.pages for img in page.images})
+
+
+def test_a_book_in_a_folder_with_percent_and_space_keeps_its_pictures(tmp_path):
+    folder = tmp_path / "Books 50%41" / "my book 100%"
+    with BookStore.create(folder, make_spec()) as s:
+        seed(s, count=2, size=SMALL)
+        result = export_book(s, formats={"pdf"})  # a final export
+        counts = pictures_in(pdf_of(result.pdf))
+    assert counts == [(300, 300)]  # the cover and the two pages, all there
+    assert len(pdf_of(result.pdf).pages[0].images) == 3
+
+
+def test_the_fetcher_records_what_it_refuses_and_what_fails(store):
+    seed(store, count=1, size=SMALL)
+    rel = store.selected("illustration/ill-1").path
+    fetcher = RenderFetcher(store)
+    for url in ("http://example.com/x.png", store.path(rel).as_uri()):
+        try:
+            fetcher(url).close()
+        except Refused:
+            pass
+    assert [f["url"] for f in fetcher.failures] == ["http://example.com/x.png"]
+    store.path(rel).unlink()  # gone after the check
+    with pytest.raises(Refused):
+        fetcher(store.path(rel).as_uri())
+    assert len(fetcher.failures) == 2
+
+
+def lose_a_picture_after_the_checks(monkeypatch, store, rel):
+    """The picture vanishes between the checks and the PDF (the checks cannot see it)."""
+    import bookcreator.render.export as export_module
+
+    real_build = export_module.build_html
+
+    def build(*args, **kwargs):
+        built = real_build(*args, **kwargs)
+        store.path(rel).unlink()
+        return built
+
+    monkeypatch.setattr(export_module, "build_html", build)
+
+
+def test_a_picture_the_pdf_cannot_load_fails_a_final_export(store, monkeypatch):
+    seed(store, count=2, size=SMALL)
+    rel = store.selected("illustration/ill-1").path
+    lose_a_picture_after_the_checks(monkeypatch, store, rel)
+    with pytest.raises(BookError) as failed:
+        export_book(store, formats={"pdf"})
+    assert rel in str(failed.value)
+    assert not [p for p in (store.root / "exports").iterdir()]  # nothing published, no leftovers
+
+
+def test_a_picture_the_pdf_cannot_load_is_an_issue_in_a_draft(store, monkeypatch):
+    seed(store, count=2, size=SMALL)
+    rel = store.selected("illustration/ill-1").path
+    lose_a_picture_after_the_checks(monkeypatch, store, rel)
+    result = export_book(store, draft=True, formats={"pdf"})
+    lost = [i for i in result.issues if i["code"] == "picture_not_loaded"]
+    assert len(lost) == 1 and lost[0]["severity"] == "error" and rel in lost[0]["message"]
+    info = json.loads((result.dir / "export.json").read_text(encoding="utf-8"))
+    assert "picture_not_loaded" in codes(info["issues"])
+
+
 def test_export_writes_pdf_html_and_result_json(store):
     seed(store, count=2, narration={1: POLISH}, size=SMALL)
     result = export_book(store)
@@ -670,6 +751,17 @@ def test_export_fingerprint_follows_pictures_plan_typography_and_crops(store):
     spec.format.typography.body_pt = 14
     store.save_spec(spec)
     assert export_fingerprint(store) != after_crop
+
+
+def test_renaming_a_character_changes_the_export_fingerprint(store):
+    seed(store, count=1, lines={1: [Line(speaker="rosa", text="Hej!")]}, size=SMALL)
+    export_book(store, formats={"html"})
+    assert list_exports(store)[0]["up_to_date"] is True
+    spec = store.spec.model_copy(deep=True)
+    spec.characters[1].name = "Różyczka"
+    store.save_spec(spec)
+    assert "Różyczka:" in render_html(store, "print")
+    assert list_exports(store)[0]["up_to_date"] is False
 
 
 def test_export_fingerprint_uses_candidate_content_hashes(store):
@@ -882,10 +974,32 @@ def test_export_route_job_fails_with_the_issues(client, api_book):
     assert [e["draft"] for e in exports] == [True]
 
 
-def test_export_route_refuses_bad_formats_and_a_second_live_run(client, api_book):
+def test_export_route_refuses_bad_formats(client, api_book):
     book_id, _ = api_book
     assert client.post(f"/api/books/{book_id}/export", json={"formats": ["docx"]}).status_code == 422
     assert client.post(f"/api/books/{book_id}/export", json={"formats": []}).status_code == 422
+
+
+def test_a_second_export_while_one_runs_is_refused(client, api_book, monkeypatch):
+    book_id, book = api_book
+    import bookcreator.services.export as service
+
+    started, proceed = threading.Event(), threading.Event()
+    real_prepare = service.prepare_export
+
+    def held(*args, **kwargs):
+        started.set()
+        assert proceed.wait(30)
+        return real_prepare(*args, **kwargs)
+
+    monkeypatch.setattr(service, "prepare_export", held)
+    first = client.post(f"/api/books/{book_id}/export", json={"formats": ["html"]})
+    assert first.status_code == 200 and started.wait(30)
+    second = client.post(f"/api/books/{book_id}/export", json={"formats": ["html"]})
+    assert second.status_code == 409 and second.json()["code"] == "job_running"
+    proceed.set()
+    assert book.queue.wait_idle(60)
+    assert len(client.get(f"/api/books/{book_id}/exports").json()["exports"]) == 1
 
 
 def test_export_route_refuses_a_read_only_book(client, ctx, api_book):
@@ -972,6 +1086,33 @@ def test_open_path_refuses_everything_outside(client, api_book, opened, tmp_path
         if response.status_code != 422:
             assert response.json()["code"] in ("invalid_path", "not_found")
     assert opened == []
+
+
+def test_open_path_refuses_bundles_special_files_and_nested_folders(client, api_book, opened):
+    book_id, book = api_book
+    result = export_book(book.store, formats={"pdf", "html"})
+    exports = book.store.root / "exports"
+    bundle = exports / "20200101-000000.app"  # an export-looking folder that is a macOS bundle
+    bundle.mkdir()
+    (bundle / "export.json").write_text("{}")
+    plain = exports / "20200102-000000"  # no export.json: not an export
+    plain.mkdir()
+    fifo = result.dir / "pipe.pdf"
+    os.mkfifo(fifo)
+    for path in (
+        f"exports/{bundle.name}",
+        f"exports/{plain.name}",
+        f"exports/{result.dir.name}/assets",
+        f"exports/{result.dir.name}/assets/fonts",
+        f"exports/{result.dir.name}/export.json",  # not a file a reader opens
+        f"exports/{result.dir.name}/pipe.pdf",
+        f"exports/{result.dir.name}/missing.pdf",
+    ):
+        response = client.post(f"/api/books/{book_id}/open-path", json={"path": path})
+        assert response.status_code in (400, 404), (path, response.status_code)
+    assert opened == []
+    for path in (f"exports/{result.dir.name}/book.pdf", f"exports/{result.dir.name}/book.html"):
+        assert client.post(f"/api/books/{book_id}/open-path", json={"path": path}).status_code == 200
 
 
 def test_open_path_reports_a_missing_opener(client, api_book, monkeypatch):

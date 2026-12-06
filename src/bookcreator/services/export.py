@@ -9,6 +9,7 @@ cancelled run publishes nothing.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,7 +31,8 @@ from bookcreator.render.html import plan_of, render_html
 from bookcreator.services import Conflict, NotFound, OpenBook
 
 EXPORT_TARGET = "export"
-OPENABLE_FILES = {".pdf", ".html", ".json"}
+OPENABLE_FILES = {".pdf", ".html"}
+EXPORT_NAME = re.compile(r"^\d{8}-\d{6}(-\d+)?(-draft)?$")
 
 
 class PathRefused(Exception):
@@ -120,22 +122,41 @@ def exports_view(book: OpenBook) -> dict[str, Any]:
 # --------------------------------------------------------------------------- opening
 
 
+def _is_export_folder(path: Path, exports: Path) -> bool:
+    return (
+        path.parent == exports
+        and EXPORT_NAME.match(path.name) is not None
+        and path.is_dir()
+        and (path / "export.json").is_file()
+    )
+
+
 def resolve_openable(book: OpenBook, raw: str) -> Path:
-    """The real path for `raw` (book-relative or absolute), if it is the book folder itself or
-    something inside `exports/`, after resolving links. Anything else raises `PathRefused`."""
+    """The real path for `raw` (book-relative or absolute), if it is one of exactly these, after
+    resolving links: the book folder, its `exports/` folder, an export folder directly in it
+    (named like one and holding `export.json`), or a .pdf/.html file directly in such a folder.
+    Anything else (nested folders, bundles, special files, other files) raises `PathRefused`."""
     if not isinstance(raw, str) or not raw.strip() or "\0" in raw:
         raise PathRefused("That path cannot be opened.")
     root = Path(book.store.root).resolve()
     given = Path(raw)
     real = (given if given.is_absolute() else root / given).resolve()
     exports = (root / EXPORTS_DIR).resolve()
-    inside_exports = exports.is_relative_to(root) and real.is_relative_to(exports)
-    if real != root and not inside_exports:
+    in_book = exports.parent == root  # a link that makes `exports` lead out of the book is no export
+    if real == root or (in_book and real == exports) or (in_book and _is_export_folder(real, exports)):
+        want_dir = True
+    elif (
+        in_book
+        and real.suffix.lower() in OPENABLE_FILES
+        and _is_export_folder(real.parent, exports)
+    ):
+        want_dir = False
+    else:
         raise PathRefused("Only the book folder and its exports can be opened.")
     if not real.exists():
         raise NotFound("That file or folder does not exist.")
-    if real.is_file() and real.suffix.lower() not in OPENABLE_FILES:
-        raise PathRefused("That kind of file cannot be opened from here.")
+    if (real.is_dir() if want_dir else real.is_file()) is False:  # a pipe, a device ...
+        raise PathRefused("That cannot be opened from here.")
     return real
 
 

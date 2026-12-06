@@ -113,7 +113,7 @@ body{{font-family:"{family}",{generic};font-size:{pt(typo.body_pt)};line-height:
 .art{{overflow:hidden}}
 .pic{{display:block;width:100%;height:100%;object-fit:cover}}
 .pic.spread{{position:absolute;width:auto;height:auto}}
-.placeholder{{box-sizing:border-box;width:100%;height:100%;border:0.6mm dashed #8a8580;background:#ece8e2;color:#5b5650;text-align:center;padding:4mm;font-family:"NotoSans",sans-serif;font-size:11pt}}
+.placeholder{{box-sizing:border-box;width:100%;height:100%;border:0.6mm dashed #8a8580;background:#ece8e2;color:#5b5650;text-align:center;padding:4mm;font-family:"BookSans",sans-serif;font-size:11pt}}
 .text,.caption{{overflow:visible;overflow-wrap:anywhere;word-break:normal;text-align:left}}
 .caption{{background:rgba(255,255,255,0.88);padding:3mm;border-radius:3mm}}
 .fit-inner p{{margin:0 0 0.5em 0}}

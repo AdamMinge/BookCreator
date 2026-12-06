@@ -79,6 +79,8 @@ def export_fingerprint(store: BookStore) -> str:
                 "bleed": spec.format.bleed_mm,
                 "safe": spec.format.safe_margin_mm,
             },
+            # dialogue is labelled with the characters' names
+            "characters": {c.id: c.name for c in spec.characters},
             "front": {
                 **spec.format.front_matter.model_dump(),
                 "title": spec.title,
@@ -103,6 +105,17 @@ def _standalone_html(store: BookStore, html: str, images: dict[str, str], out: P
         if f"{FONT_URL}{name}" in html:
             shutil.copyfile(FONT_DIR / name, fonts / name)
     return html.replace(FONT_URL, "assets/fonts/")
+
+
+def _describe(failures: list[dict[str, str]], images: dict[str, str]) -> str:
+    """Name what failed: a picture by its place in the book, anything else by its reason."""
+    names = []
+    for failure in failures:
+        name = images.get(failure["url"]) or f"a file the book may not load ({failure['reason']})"
+        if name not in names:
+            names.append(name)
+    shown = ", ".join(names[:5])
+    return shown + (f" and {len(names) - 5} more" if len(names) > 5 else "")
 
 
 @dataclass
@@ -176,7 +189,24 @@ def prepare_export(
     try:
         files: dict[str, str] = {}
         if "pdf" in chosen:
-            atomic_write(temp / "book.pdf", write_pdf(print_html.html, store))
+            failures: list[dict[str, str]] = []
+            pdf = write_pdf(print_html.html, store, failures)
+            if failures:
+                lost = _describe(failures, print_html.images)
+                message = f"Some pictures could not be put into the PDF: {lost}."
+                if not draft:
+                    raise BookError(message)
+                issues.append(
+                    {
+                        "code": "picture_not_loaded",
+                        "severity": "error",
+                        "message": message,
+                        "step": "illustrations",
+                        "target": None,
+                        "page_id": None,
+                    }
+                )
+            atomic_write(temp / "book.pdf", pdf)
             files["pdf"] = "book.pdf"
         if "html" in chosen:
             html = _standalone_html(store, print_html.html, print_html.images, temp)
