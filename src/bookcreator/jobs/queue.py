@@ -43,7 +43,7 @@ from bookcreator.jobs.records import (
 )
 from bookcreator.text.base import TextError
 
-__all__ = ["ImageWork", "JobError", "JobNotFound", "JobQueue", "JobState", "TextWork"]
+__all__ = ["ImageWork", "JobError", "JobNotFound", "JobQueue", "JobRunning", "JobState", "TextWork"]
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +72,10 @@ class Publisher(Protocol):
 
 class JobError(Exception):
     """A job action that cannot be done now. The message is for the user."""
+
+
+class JobRunning(JobError):
+    """A text run for the same step is already waiting or running (or paused)."""
 
 
 class JobNotFound(JobError):
@@ -192,6 +196,12 @@ class JobQueue:
     def _add(self, run: Run) -> str:
         with self._cond:
             self._check_open()
+            if run.target is not None and any(
+                other.target == run.target and (other.state in LIVE_STATES or other.state == "paused")
+                for other in self._runs.values()
+            ):
+                # checked under the lock that adds the run, so two quick requests cannot both start
+                raise JobRunning(f"The {run.target} is already being generated.")
             while run.run_id in self._runs or self._log.path(run.run_id).exists():
                 run.run_id = new_run_id()
             self._log.append(run.run_id, run.created_event())

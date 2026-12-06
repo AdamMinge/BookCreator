@@ -431,13 +431,22 @@ def _aspect(template: str, index: int, width: float, height: float) -> float:
     return round(ratio, 3)
 
 
+def panel_text(beats: dict[str, Beat], beat_ids: list[str]) -> tuple[str, list[Line]]:
+    """What a panel says: the narrations of its beats joined by a space, and their lines in order.
+
+    The one place this is decided: the planner uses it when it makes a plan, and the Story step
+    uses it to keep an existing plan's text in step with the story."""
+    used = [beats[i] for i in beat_ids if i in beats]
+    return " ".join(b.narration for b in used if b.narration), [line for b in used for line in b.lines]
+
+
 def panel_aspect(spec: BookSpec, template: str, index: int) -> float:
     """The shape of the picture in panel `index` (0-based) of a page with `template`."""
     width, height = spec.format.page_sizes[spec.page_size]
     return _aspect(template, index, width, height)
 
 
-def _bubbles(panel_id: str, lines: list[Line]) -> list[Bubble]:
+def default_bubbles(panel_id: str, lines: list[Line]) -> list[Bubble]:
     """Conservative first positions: top area, alternating sides, tail toward the panel centre."""
     bubbles = []
     for i in range(len(lines)):
@@ -546,7 +555,7 @@ Answer with this JSON shape:
                             default_cast.append(m)
                 description, cast = _illustration(
                     spec, panel_in.get("illustration"), f"panel {p}.{q}", default_cast)
-                lines = [line for beat in used for line in beat.lines]
+                narration, lines = panel_text(beats, beat_ids)
                 panel_id = f"panel-{p}-{q}"
                 illustration_id = f"ill-{p}-{q}"
                 illustrations.append(Illustration(
@@ -554,8 +563,8 @@ Answer with this JSON shape:
                     aspect_ratio=_aspect(str(template), q - 1, width, height)))
                 panels.append(Panel(
                     id=panel_id, beat_ids=beat_ids, illustration_id=illustration_id,
-                    narration=" ".join(b.narration for b in used if b.narration), lines=lines,
-                    bubbles=_bubbles(panel_id, lines) if spec.format.kind == "comic" else []))
+                    narration=narration, lines=lines,
+                    bubbles=default_bubbles(panel_id, lines) if spec.format.kind == "comic" else []))
             pages.append(Page(id=f"page-{p}", template=template, panels=panels))
         for kind, key, ill_id in [("cover", "cover", "cover")] + ([("back_cover", "back_cover", "back-cover")] if back else []):
             description, cast = _illustration(spec, body.get(key), key.replace("_", " "), [])

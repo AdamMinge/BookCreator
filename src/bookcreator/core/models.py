@@ -329,9 +329,35 @@ class ReferenceSet(_Model):
 
 class BookState(_Model):
     current: dict[str, str] = Field(default_factory=dict)
+    # Approved reference sets, by character id.
     approvals: dict[str, str] = Field(default_factory=dict)
+    # The approved story and page plan ("story", "plan"): the revision id. Kept apart from
+    # `approvals` so that no character id can collide with them.
+    step_approvals: dict[Literal["story", "plan"], str] = Field(default_factory=dict)
     selections: dict[str, str] = Field(default_factory=dict)
     selection_history: list[dict[str, str]] = Field(default_factory=list)
     references: dict[str, ReferenceSet] = Field(default_factory=dict)
     accepted_stale: dict[str, str] = Field(default_factory=dict)
     pilot_ok: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _move_step_approvals(cls, data: Any) -> Any:
+        # Books saved while the story and plan approvals shared `approvals` with the characters.
+        # An entry that is a character's own reference approval (its revision is the one in
+        # `references`) stays where it is; any other "story"/"plan" entry is the step's.
+        if not isinstance(data, dict) or not isinstance(data.get("approvals"), dict):
+            return data
+        approvals, steps = dict(data["approvals"]), dict(data.get("step_approvals") or {})
+        references = data.get("references") or {}
+        moved = False
+        for kind in ("story", "plan"):
+            if kind not in approvals or kind in steps:
+                continue
+            reference = references.get(kind)
+            revision = reference.get("revision") if isinstance(reference, dict) else getattr(reference, "revision", None)
+            if revision == approvals[kind]:
+                continue
+            steps[kind] = approvals.pop(kind)
+            moved = True
+        return {**data, "approvals": approvals, "step_approvals": steps} if moved else data

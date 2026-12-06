@@ -474,6 +474,37 @@ def test_text_runs_carry_their_target_in_events_summaries_and_the_record(store):
         reopened.close()
 
 
+def test_two_text_runs_for_one_target_cannot_both_start(store):
+    from bookcreator.jobs.queue import JobRunning
+
+    gate = threading.Event()
+    queue = queue_for(store, FakeImageProvider())
+    barrier = threading.Barrier(2)
+    results: list = []
+
+    def attempt():
+        barrier.wait()
+        try:
+            results.append(asyncio.run(queue.submit_text("Write the story", TextWork("story", lambda: gate.wait(WAIT), lambda r: None))))
+        except JobRunning as exc:
+            results.append(exc)
+
+    threads = [threading.Thread(target=attempt) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(WAIT)
+    assert sorted(type(r).__name__ for r in results) == ["JobRunning", "str"]
+    assert isinstance(results[0], JobRunning) or isinstance(results[1], JobRunning)
+    # another target, and picture runs, are not in its way
+    assert asyncio.run(queue.submit_text("Plan pages", TextWork("plan", lambda: 1, lambda r: None)))
+    gate.set()
+    assert queue.wait_idle(WAIT)
+    assert asyncio.run(queue.submit_text("Write the story", TextWork("story", lambda: 1, lambda r: None)))  # free again
+    assert queue.wait_idle(WAIT)
+    queue.close()
+
+
 def test_interrupted_text_work_is_failed_on_reopen_not_rerun(store, tmp_path):
     started, proceed = threading.Event(), threading.Event()
 

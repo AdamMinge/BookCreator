@@ -1,7 +1,9 @@
+import io
 import json
 import threading
 
 import pytest
+from PIL import Image
 from fastapi.testclient import TestClient
 
 from bookcreator.api.server import create_app
@@ -130,14 +132,21 @@ def draft(n=3, narration="Narration"):
     )
 
 
-def picture_plan(beats_per_page=(["b1"], ["b2"], ["b3"])):
+def text_of(story, beat_ids):
+    """Panel text as the planner makes it: narrations joined by a space, lines in order."""
+    used = [b for b in story.beats if b.id in beat_ids]
+    return {"narration": " ".join(b.narration for b in used if b.narration), "lines": [l for b in used for l in b.lines]}
+
+
+def picture_plan(beats_per_page=(["b1"], ["b2"], ["b3"]), story=None):
+    story = story or draft(len({b for beats in beats_per_page for b in beats}))
     pages, illustrations = [], []
     for n, beats in enumerate(beats_per_page, 1):
         pages.append(
             Page(
                 id=f"page-{n}",
                 template="image_above_text",
-                panels=[Panel(id=f"panel-{n}-1", beat_ids=beats, illustration_id=f"ill-{n}-1")],
+                panels=[Panel(id=f"panel-{n}-1", beat_ids=beats, illustration_id=f"ill-{n}-1", **text_of(story, beats))],
             )
         )
         illustrations.append(
@@ -355,15 +364,15 @@ def test_approval_cleared_by_edit_label(client, ctx, book_id):
     assert view["approval"]["status"] == "not_approved"
     approved = client.post(url(book_id, "story/approve")).json()
     assert approved["approval"] == {"status": "approved", "label": "Approved", "revision": approved["revision"]}
-    assert store.state.approvals["story"] == approved["revision"]
+    assert store.state.step_approvals["story"] == approved["revision"]
 
     body = draft(narration="Edited").model_dump(mode="json")
     edited = client.put(url(book_id, "story"), json=body).json()
     assert edited["revision"] != approved["revision"]
     assert edited["approval"]["status"] == "changes_not_approved"
     assert edited["approval"]["label"] == "Changes not approved"
-    assert store.state.approvals["story"] == approved["revision"]  # what was approved is remembered
-    assert edited["book"]["state"]["approvals"]["story"] == approved["revision"]
+    assert store.state.step_approvals["story"] == approved["revision"]  # what was approved is remembered
+    assert edited["book"]["state"]["step_approvals"]["story"] == approved["revision"]
 
     restored = client.post(url(book_id, "story/restore"), json={"rev": approved["revision"]}).json()
     assert restored["approval"]["status"] == "approved"  # the approved text is current again
@@ -371,10 +380,23 @@ def test_approval_cleared_by_edit_label(client, ctx, book_id):
     assert approved_flags[approved["revision"]] is True and list(approved_flags.values()).count(True) == 1
 
 
-def test_a_character_cannot_take_the_name_of_an_approval(client, book_id):
+def test_a_character_called_story_does_not_touch_the_story_approval(client, ctx, book_id):
+    store = seed(ctx, book_id, plan=False)
     for name in ("Story", "Plan"):
         added = client.post(url(book_id, "characters"), json={"name": name}).json()
-        assert added["character_id"] == f"{name.lower()}-2"
+        assert added["character_id"] == name.lower()
+    png = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(png, "PNG")
+    reference = store.add_reference_set("story", {"canonical": png.getvalue()}, "fp", {})  # approves character "story"
+    assert store.state.approvals["story"] == reference.revision
+    assert client.get(url(book_id, "story")).json()["approval"]["status"] == "not_approved"  # not the story's
+
+    approved = client.post(url(book_id, "story/approve")).json()
+    assert approved["approval"]["status"] == "approved"
+    assert store.state.approvals["story"] == reference.revision  # the character's own approval is intact
+    edited = client.put(url(book_id, "story"), json=draft(narration="Edited").model_dump(mode="json")).json()
+    assert edited["approval"]["status"] == "changes_not_approved"
+    assert store.state.approvals["story"] == reference.revision
 
 
 def test_an_unchanged_edit_makes_no_new_revision_and_polish_text_survives(client, ctx, book_id):
@@ -603,7 +625,7 @@ def test_plan_revisions_are_restorable_and_approval_follows(client, ctx, book_id
     store = seed(ctx, book_id)
     approved = client.post(url(book_id, "plan/approve")).json()
     assert approved["approval"]["status"] == "approved"
-    assert store.state.approvals["plan"] == approved["revision"]
+    assert store.state.step_approvals["plan"] == approved["revision"]
     plan = approved["plan"]
     plan["illustrations"][0]["description"] = "Another"
     edited = client.put(url(book_id, "plan"), json=plan).json()
@@ -655,3 +677,120 @@ def test_a_read_only_book_refuses_every_changing_route(client, ctx, llm, book_id
     assert llm.calls == []
     assert client.get(url(book_id, "story")).status_code == 200
     assert client.get(url(book_id, "plan")).status_code == 200
+
+
+# --------------------------------------------- story text follows into the pages
+
+
+def comic_plan():
+    return PagePlan(
+        pages=[
+            Page(
+                id="page-1",
+                template="comic_1",
+                panels=[
+                    Panel(
+                        id="panel-1-1",
+                        beat_ids=["b1"],
+                        illustration_id="ill-1-1",
+                        narration="Narration b1",
+                        lines=[Line(speaker="max", text="Hi b1")],
+                        bubbles=[
+                            {"id": "bubble-1", "line_index": 0, "x": 0.3, "y": 0.3, "w": 0.4, "h": 0.2, "tail_x": 0.5, "tail_y": 0.5}
+                        ],
+                    )
+                ],
+            )
+        ],
+        illustrations=[
+            Illustration(id="ill-1-1", description="Scene", aspect_ratio=0.707),
+            Illustration(id="cover", kind="cover", description="cover", aspect_ratio=0.707),
+        ],
+    )
+
+
+def panel_texts(client, book_id):
+    pages = client.get(url(book_id, "plan")).json()["plan"]["pages"]
+    return [(p["panels"][0]["narration"], [l["text"] for l in p["panels"][0]["lines"]]) for p in pages]
+
+
+def test_a_story_edit_reaches_the_page_text_and_images_stay_fresh(client, ctx, book_id, tmp_path):
+    store = seed(ctx, book_id)
+    staged = tmp_path / "ill.png"
+    Image.new("RGB", (8, 8), "red").save(staged)
+    fp = illustration_fingerprint(store, "ill-1-1")
+    candidate = store.add_candidate(Target(kind="illustration", id="ill-1-1"), staged, {"fingerprint": fp})
+    store.select("illustration/ill-1-1", candidate.id)
+    first_plan = store.state.current["plan"]
+    story_before = draft()
+
+    body = draft(narration="Zażółć gęślą jaźń").model_dump(mode="json")
+    body["beats"][1]["lines"][0]["text"] = "Cześć, Ślimaku!"
+    edited = client.put(url(book_id, "story"), json=body)
+    assert edited.status_code == 200, edited.text
+    assert panel_texts(client, book_id) == [
+        ("Zażółć gęślą jaźń b1", ["Hi b1"]),
+        ("Zażółć gęślą jaźń b2", ["Cześć, Ślimaku!"]),
+        ("Zażółć gęślą jaźń b3", ["Hi b3"]),
+    ]
+    assert store.state.current["plan"] != first_plan and len(store.list_revisions("plan")) == 2
+    assert edited.json()["book"]["statuses"]["illustrations"]["ill-1-1"] == "fresh"
+    assert client.get(url(book_id, "plan")).json()["problems"] == []
+    on_disk = (store.root / "plan" / f"{store.state.current['plan']}.json").read_text(encoding="utf-8")
+    assert "Cześć, Ślimaku!" in on_disk
+
+    again = client.put(url(book_id, "story"), json=body)  # nothing changed: no new plan revision
+    assert again.status_code == 200 and len(store.list_revisions("plan")) == 2
+
+    first = [r["rev"] for r in client.get(url(book_id, "story/revisions")).json()["revisions"]][-1]
+    client.post(url(book_id, "story/restore"), json={"rev": first})  # going back goes back for the pages too
+    assert panel_texts(client, book_id)[0] == ("Narration b1", ["Hi b1"])
+    assert story_before.beats[0].narration == "Narration b1" and len(store.list_revisions("plan")) == 3
+
+
+def test_a_written_story_reaches_the_page_text(client, ctx, llm, book_id):
+    store = seed(ctx, book_id)
+    llm.replies.append(story_reply(narration="Fresh "))
+    client.post(url(book_id, "story/write"))
+    wait(ctx, book_id)
+    assert [text[0] for text in panel_texts(client, book_id)] == ["Fresh 1", "Fresh 2", "Fresh 3"]
+    assert [text[1] for text in panel_texts(client, book_id)] == [["hello"]] * 3
+    assert len(store.list_revisions("plan")) == 2
+
+
+def test_comic_bubbles_are_made_again_only_when_the_line_count_changes(client, ctx):
+    book_id = make_book(client, **{**COMIC_BOOK, "content_pages": 1})
+    store = seed(ctx, book_id, story=draft(1), plan=comic_plan())
+    body = draft(1).model_dump(mode="json")
+    body["beats"][0]["lines"][0]["text"] = "Changed words"
+    client.put(url(book_id, "story"), json=body)
+    [bubble] = client.get(url(book_id, "plan")).json()["plan"]["pages"][0]["panels"][0]["bubbles"]
+    assert (bubble["x"], bubble["y"]) == (0.3, 0.3)  # same number of lines: where the author put it stays
+
+    body["beats"][0]["lines"].append({"speaker": "zo", "text": "Me too"})
+    client.put(url(book_id, "story"), json=body)
+    view = client.get(url(book_id, "plan")).json()
+    panel = view["plan"]["pages"][0]["panels"][0]
+    assert [l["text"] for l in panel["lines"]] == ["Changed words", "Me too"]
+    assert [b["line_index"] for b in panel["bubbles"]] == [0, 1]
+    assert view["problems"] == []
+    assert len(store.list_revisions("plan")) == 3
+
+
+def test_pages_whose_beats_are_gone_are_left_alone_and_reported(client, ctx, book_id):
+    store = seed(ctx, book_id)
+    body = draft().model_dump(mode="json")
+    body["beats"][2]["id"] = "b9"  # the story was rewritten: b3 no longer exists
+    body["beats"][0]["narration"] = "Changed one"
+    client.put(url(book_id, "story"), json=body)
+    view = client.get(url(book_id, "plan")).json()
+    texts = [p["panels"][0]["narration"] for p in view["plan"]["pages"]]
+    assert texts == ["Changed one", "Narration b2", "Narration b3"]  # page 3 keeps what it had
+    assert view["out_of_date_pages"] == ["page-3"]
+    assert any("b3" in p["message"] for p in view["problems"])
+    assert len(store.list_revisions("plan")) == 2
+
+
+def test_nothing_is_out_of_date_when_the_story_matches(client, ctx, book_id):
+    seed(ctx, book_id)
+    assert client.get(url(book_id, "plan")).json()["out_of_date_pages"] == []

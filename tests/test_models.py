@@ -323,3 +323,18 @@ def test_a_book_saved_with_the_retired_book_wide_photo_switch_still_loads():
     assert "share_photos_with_openai" not in loaded.model_dump()  # photos are decided per character
     with pytest.raises(ValidationError):
         GenerationSettings.model_validate({**settings, "something_else": 1})
+
+
+def test_story_and_plan_approvals_have_their_own_place_and_old_books_are_migrated():
+    from bookcreator.core.models import BookState
+
+    old = BookState.model_validate({"approvals": {"story": "r1", "plan": "r2", "max": "r3"}})
+    assert old.step_approvals == {"story": "r1", "plan": "r2"}
+    assert old.approvals == {"max": "r3"}
+
+    ref = {"revision": "r5", "files": {}, "hashes": {}, "fingerprint": "f"}
+    owned = BookState.model_validate({"approvals": {"story": "r5"}, "references": {"story": ref}})
+    assert owned.approvals == {"story": "r5"} and owned.step_approvals == {}  # a character called "story"
+
+    current = BookState.model_validate({"approvals": {"story": "r9"}, "step_approvals": {"story": "r1"}})
+    assert current.step_approvals == {"story": "r1"} and current.approvals == {"story": "r9"}

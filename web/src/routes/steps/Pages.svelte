@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import { get } from 'svelte/store'
   import FormField from '../../components/FormField.svelte'
   import PageList from '../../components/PageList.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
@@ -36,16 +37,26 @@
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 
-  function adopt(next: PlanView): void {
+  // Bumped each time the screen takes a whole view from the server; an answer to a request that
+  // started before that is out of date and is ignored.
+  let epoch = 0
+
+  /** Take the server's view. With `keepEdits`, the plan on screen stays (it has an edit not saved). */
+  function adopt(next: PlanView, keepEdits = false): void {
+    epoch += 1
     view = next
+    if (keepEdits) return
     plan = next.plan ? clone(next.plan) : null
     savedPlan = JSON.stringify(plan)
     planSave.reset()
   }
 
-  async function load(): Promise<void> {
+  async function load(keepEdits = false): Promise<void> {
+    const started = epoch
     try {
-      adopt(await api.get<PlanView>(`${base}/plan`))
+      const next = await api.get<PlanView>(`${base}/plan`)
+      if (started !== epoch) return
+      adopt(next, keepEdits)
       loadError = null
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Could not load the pages.'
@@ -56,7 +67,7 @@
   const key = $derived(`${runKey(mine)}|${book.state.current.story ?? ''}|${book.spec.content_pages}`)
   $effect(() => {
     key
-    void load()
+    void load(get(planSave.state) !== 'saved') // an edit still waiting or refused stays on screen
   })
 
   const problemsOf = (e: unknown): PlanProblem[] =>
@@ -67,8 +78,10 @@
   const planSave = createAutosave(async () => {
     if (!plan || JSON.stringify(plan) === savedPlan) return
     const sent = JSON.stringify(plan)
+    const started = epoch
     try {
       const next = await api.put<PlanView>(`${base}/plan`, plan)
+      if (started !== epoch) return
       refused = []
       savedPlan = sent
       view = { ...next, plan: view?.plan ?? next.plan } // what is on screen stays
@@ -85,8 +98,10 @@
     const n = Number(countText.trim())
     if (!Number.isInteger(n) || n < 1) return false
     if (n === book.spec.content_pages) return
+    await planSave.flush() // a description or cast edit still waiting is saved first, not wiped
     onbook(await api.put<BookPayload>(`${base}/spec`, { ...book.spec, content_pages: n }))
-    await load()
+    await planSave.flush()
+    await load(get(planSave.state) !== 'saved') // an edit the server refused stays on screen
   })
 
   onDestroy(() => {
@@ -114,6 +129,10 @@
     working = true
     try {
       await planSave.flush() // an edit still waiting goes first
+      if (get(planSave.state) === 'error') {
+        actionError = `Your last edit could not be saved: ${get(planSave.error) ?? 'unknown problem'}`
+        return undefined
+      }
       return await work()
     } catch (e) {
       const found = problemsOf(e)
@@ -185,6 +204,11 @@
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if actionError}<div class="banner error" role="alert">{actionError}</div>{/if}
+  {#if view && view.out_of_date_pages.length > 0}
+    <p class="banner warning" role="status" aria-label="Out of date text">
+      The text on page {view.out_of_date_pages.map((id) => pageNumber(id)).filter((n) => n > 0).join(', ')} no longer matches the story, because the story's beats were replaced. Plan pages again to bring them in line.
+    </p>
+  {/if}
   {#if failure && !generating}
     <div class="banner error" role="alert">The last try did not work: {failure} Your current plan was kept.</div>
   {/if}

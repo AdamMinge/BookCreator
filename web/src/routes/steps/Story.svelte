@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import { get } from 'svelte/store'
   import FormField from '../../components/FormField.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
   import SaveState from '../../components/SaveState.svelte'
@@ -27,6 +28,8 @@
   let loadError = $state<string | null>(null)
   let error = $state<string | null>(null)
   let working = $state(false)
+  // Nothing is edited while an action runs: it starts from what was saved, and its answer replaces it.
+  const frozen = $derived(locked || working)
 
   // The premise form: lists are typed one per line and kept as text until they are saved.
   // svelte-ignore state_referenced_locally
@@ -58,7 +61,12 @@
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 
+  // Bumped each time the screen takes a whole view from the server. An answer to a request that
+  // started before that is out of date and is ignored.
+  let epoch = 0
+
   function adopt(next: StoryView): void {
+    epoch += 1
     view = next
     draft = next.draft ? clone(next.draft) : null
     savedDraft = JSON.stringify(draft)
@@ -67,8 +75,11 @@
   let savedDraft = ''
 
   async function load(): Promise<void> {
+    const started = epoch
     try {
-      adopt(await api.get<StoryView>(`${base}/story`))
+      const next = await api.get<StoryView>(`${base}/story`)
+      if (started !== epoch) return // a save or restore got there first
+      adopt(next)
       loadError = null
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Could not load the story.'
@@ -93,7 +104,9 @@
   const storySave = createAutosave(async () => {
     if (!draft || JSON.stringify(draft) === savedDraft) return
     const sent = JSON.stringify(draft)
+    const started = epoch
     const next = await api.put<StoryView>(`${base}/story`, draft)
+    if (started !== epoch) return // the screen has taken a newer view since: this answer is old
     savedDraft = sent
     // what is on screen stays (the author may have typed more); only the labels follow
     view = { ...next, draft: view?.draft ?? next.draft }
@@ -115,10 +128,24 @@
   const overall = $derived(rank.find((s) => s === $inputsState || s === $storyState) ?? 'saved')
   const overallError = $derived($inputsError ?? $storyError)
 
+  /** Save what is waiting (the premise, the draft). False, with the reason shown, if that failed. */
+  async function saved(): Promise<boolean> {
+    for (const save of [inputsSave, storySave]) {
+      if (get(save.state) === 'error') save.schedule() // try the failed edit again
+      await save.flush()
+      if (get(save.state) === 'error') {
+        error = `Your last edit could not be saved: ${get(save.error) ?? 'unknown problem'}`
+        return false
+      }
+    }
+    return true
+  }
+
   async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
     error = null
     working = true
     try {
+      if (!(await saved())) return undefined
       return await work()
     } catch (e) {
       error = e instanceof Error ? e.message : 'That did not work.'
@@ -134,7 +161,6 @@
 
   const approve = () =>
     attempt(async () => {
-      await storySave.flush()
       const next = await api.post<StoryView>(`${base}/story/approve`)
       view = next
       onbook(next.book)
@@ -204,7 +230,7 @@
 
   <form class="card idea" oninput={() => inputsSave.schedule()} onsubmit={(e) => e.preventDefault()}>
     <h2>The idea</h2>
-    <fieldset disabled={readOnly}>
+    <fieldset disabled={readOnly || working}>
       <div class="grid">
         <FormField label="Premise" id="s-premise" hint="What the story is about, in a few sentences.">
           {#snippet children({ id, describedby })}
@@ -256,7 +282,7 @@
               class="input"
               aria-label="Outline, beat {i + 1}"
               bind:value={beat.summary}
-              disabled={locked}
+              disabled={frozen}
               oninput={() => storySave.schedule()}
             />
           </li>
@@ -277,7 +303,7 @@
                   class="textarea"
                   rows="3"
                   bind:value={beat.narration}
-                  disabled={locked}
+                  disabled={frozen}
                   aria-label="Narration, beat {i + 1}"
                   oninput={() => storySave.schedule()}
                 ></textarea>
@@ -290,7 +316,7 @@
                     class="select"
                     aria-label="Speaker, beat {i + 1} line {j + 1}"
                     bind:value={line.speaker}
-                    disabled={locked}
+                    disabled={frozen}
                     onchange={() => storySave.schedule()}
                   >
                     {#each speakers as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
@@ -302,15 +328,15 @@
                     class="input"
                     aria-label="Line {j + 1} text, beat {i + 1}"
                     bind:value={line.text}
-                    disabled={locked}
+                    disabled={frozen}
                     oninput={() => storySave.schedule()}
                   />
-                  <button type="button" class="btn small quiet" aria-label="Remove line {j + 1} of beat {i + 1}" disabled={locked} onclick={() => removeLine(beat, j)}>
+                  <button type="button" class="btn small quiet" aria-label="Remove line {j + 1} of beat {i + 1}" disabled={frozen} onclick={() => removeLine(beat, j)}>
                     Remove
                   </button>
                 </div>
               {/each}
-              <button type="button" class="btn small" disabled={locked || speakers.length === 0} onclick={() => addLine(beat)}>
+              <button type="button" class="btn small" disabled={frozen || speakers.length === 0} onclick={() => addLine(beat)}>
                 Add a line
               </button>
             </div>
@@ -321,7 +347,7 @@
                   class="textarea"
                   rows="2"
                   bind:value={beat.action}
-                  disabled={locked}
+                  disabled={frozen}
                   aria-describedby={describedby}
                   oninput={() => storySave.schedule()}
                 ></textarea>

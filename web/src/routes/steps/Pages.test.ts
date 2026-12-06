@@ -63,6 +63,7 @@ function view(overrides: Partial<PlanView> = {}): PlanView {
     problems: [],
     story_revision: 'r1',
     story_beats: 3,
+    out_of_date_pages: [],
     book: book(),
     ...overrides,
   }
@@ -306,5 +307,41 @@ describe('Pages', () => {
     }
     expect(screen.getByRole('textbox', { name: 'Number of story pages' })).toBeDisabled()
     expect(screen.getByRole('button', { name: /Restore/ })).toBeDisabled()
+  })
+
+  it('saves a description typed just before the page count changes, and keeps it', async () => {
+    let saved = 'Scene 1'
+    vi.mocked(api.get).mockImplementation(async () => {
+      const v = view()
+      v.plan!.illustrations[0].description = saved // the server returns what it was sent
+      return v
+    })
+    vi.mocked(api.put).mockImplementation(async (path: string, body: unknown) => {
+      if (path.endsWith('/plan')) saved = (body as PagePlan).illustrations[0].description
+      return path.endsWith('/spec') ? book() : view()
+    })
+    render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn() })
+    const field = (await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]
+    const count = screen.getByRole('textbox', { name: 'Number of story pages' })
+    await userEvent.clear(count)
+    await userEvent.type(count, '4')
+    await userEvent.type(field, ' at night') // typed last: still waiting when the count is saved
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/spec', expect.objectContaining({ content_pages: 4 })), { timeout: 3000 })
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/plan', expect.anything())
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    expect((await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]).toHaveValue('Scene 1 at night')
+  })
+
+  it('says which pages have text that is out of date', async () => {
+    show({ view: view({ out_of_date_pages: ['page-2', 'page-3'] }) })
+    const note = await screen.findByRole('status', { name: 'Out of date text' })
+    expect(note).toHaveTextContent('page 2, 3')
+    expect(note).toHaveTextContent('Plan pages again')
+  })
+
+  it('says nothing about out of date text when the pages follow the story', async () => {
+    show()
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    expect(screen.queryByRole('status', { name: 'Out of date text' })).not.toBeInTheDocument()
   })
 })

@@ -5,7 +5,7 @@ or generation makes a new one and the old ones stay; restoring only moves the po
 nothing newer is lost. Generation runs as a text job, and its result becomes a revision only when
 the whole answer is valid: a failed or cancelled job leaves the current draft or plan alone.
 
-An approval is a checkpoint, not a lock: `state.approvals[kind]` holds the revision that was
+An approval is a checkpoint, not a lock: `state.step_approvals[kind]` holds the revision that was
 approved. It only labels the step: once the current revision differs, it reads "changes not
 approved". It never blocks viewing or editing.
 """
@@ -17,9 +17,15 @@ from typing import Any, Literal
 from bookcreator.core.models import Character, PagePlan, StoryDraft
 from bookcreator.core.store import BookError, RevisionKind
 from bookcreator.core.validate import validate_plan
-from bookcreator.jobs.queue import JobError, TextWork
+from bookcreator.jobs.queue import JobError, JobRunning, TextWork
 from bookcreator.services import Conflict, OpenBook
-from bookcreator.services.plan import problem_items, require_no_live_run
+from bookcreator.services.plan import (
+    RUNNING_MESSAGE,
+    out_of_date_pages,
+    problem_items,
+    require_no_live_run,
+    sync_text,
+)
 from bookcreator.story import planner
 from bookcreator.text.base import TextError
 
@@ -35,7 +41,7 @@ APPROVAL_LABELS = {
 
 def approval(book: OpenBook, kind: RevisionKind) -> dict[str, Any]:
     state = book.store.state
-    approved, current = state.approvals.get(kind), state.current.get(kind)
+    approved, current = state.step_approvals.get(kind), state.current.get(kind)
     if approved is None or current is None:
         status = "not_approved"
     elif approved == current:
@@ -64,7 +70,7 @@ def revisions(book: OpenBook, kind: RevisionKind) -> list[dict[str, Any]]:
         {
             **item,
             "current": item["rev"] == state.current.get(kind),
-            "approved": item["rev"] == state.approvals.get(kind),
+            "approved": item["rev"] == state.step_approvals.get(kind),
             "summary": _summary(book, kind, item["rev"]),
         }
         for item in reversed(book.store.list_revisions(kind))
@@ -110,6 +116,8 @@ def plan_view(book: OpenBook) -> dict[str, Any]:
         "problems": problems,
         "story_revision": store.state.current.get("story"),
         "story_beats": len(draft.beats) if isinstance(draft, StoryDraft) else 0,
+        # pages that show beats the story no longer has: their text could not follow the story
+        "out_of_date_pages": out_of_date_pages(plan, draft) if plan is not None else [],
     }
 
 
@@ -128,9 +136,10 @@ def _current_draft(book: OpenBook) -> StoryDraft | None:
 async def _submit(book: OpenBook, label: str, target: Literal["story", "plan"], run, commit) -> str:
     if book.queue is None:
         raise Conflict("no_queue", "This book cannot run jobs.")
-    require_no_live_run(book, target)
-    try:
+    try:  # the queue refuses a second run of the same target under its own lock
         return await book.queue.submit_text(label, TextWork(target, run, commit))
+    except JobRunning as exc:
+        raise Conflict("job_running", RUNNING_MESSAGE) from exc
     except JobError as exc:
         raise Conflict("jobs", str(exc)) from exc
 
@@ -175,6 +184,7 @@ async def write_story(book: OpenBook) -> str:
         book.store.save_revision(
             "story", result.draft.model_copy(update={"suggested_characters": result.suggested_characters})
         )
+        sync_text(book)
 
     return await _submit(book, "Story", "story", run, commit)
 
@@ -202,17 +212,20 @@ def update_story(book: OpenBook, draft: StoryDraft) -> None:
     require_no_live_run(book, "story")
     if draft != _current_draft(book):
         book.store.save_revision("story", draft)
+    sync_text(book)
 
 
 def restore(book: OpenBook, kind: RevisionKind, rev: str) -> None:
     """Make an earlier revision current again. The ones after it stay in the history."""
     require_no_live_run(book, kind)
     book.store.restore_revision(kind, rev)
+    if kind == "story":
+        sync_text(book)
 
 
 def approve_story(book: OpenBook) -> None:
     draft = _current_draft(book)
     if draft is None or not draft.beats:
         raise Conflict("no_story", "There is no written story to approve yet.")
-    book.store.state.approvals["story"] = book.store.state.current["story"]
+    book.store.state.step_approvals["story"] = book.store.state.current["story"]
     book.store.save_state()

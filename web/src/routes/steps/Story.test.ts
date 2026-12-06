@@ -255,4 +255,85 @@ describe('Story', () => {
     await userEvent.type(await screen.findByRole('textbox', { name: 'Narration, beat 1' }), 'x')
     expect(await screen.findByText(/being generated right now/, {}, { timeout: 3000 })).toBeInTheDocument()
   })
+
+  describe('edits are saved before an action, and nothing is dropped', () => {
+    const order = (a: unknown, b: unknown) => {
+      const first = vi.mocked(api.put).mock.invocationCallOrder[0]
+      const second = vi.mocked(api.post).mock.invocationCallOrder[0]
+      expect(first).toBeDefined()
+      expect(second).toBeDefined()
+      expect(first).toBeLessThan(second)
+      return [a, b]
+    }
+
+    it('saves a narration edit as a revision before Write story starts the job', async () => {
+      vi.mocked(api.put).mockResolvedValue(view({ revision: 'r3' }))
+      vi.mocked(api.post).mockResolvedValue({ run_id: '20261206-100000-abcdef' })
+      show()
+      await userEvent.type(await screen.findByRole('textbox', { name: 'Narration, beat 1' }), '!')
+      await userEvent.click(screen.getByRole('button', { name: 'Write story' })) // well inside the 600 ms pause
+      expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/story', expect.objectContaining({ beats: expect.any(Array) }))
+      expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/story/write')
+      order(1, 2)
+    })
+
+    it('saves the premise before Generate outline starts the job', async () => {
+      vi.mocked(api.put).mockResolvedValue(book())
+      vi.mocked(api.post).mockResolvedValue({ run_id: '20261206-100000-abcdef' })
+      show()
+      await userEvent.type(await screen.findByRole('textbox', { name: 'Premise' }), 'A rabbit')
+      await userEvent.click(screen.getByRole('button', { name: 'Generate outline' }))
+      expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/story-inputs', expect.objectContaining({ premise: 'A rabbit' }))
+      order(1, 2)
+    })
+
+    it('saves an outline edit before Restore, and Restore waits for a save in flight', async () => {
+      let finish!: (v: StoryView) => void
+      vi.mocked(api.put).mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      const restored = view({ revision: 'r1', approval: { status: 'approved', label: 'Approved', revision: 'r1' } })
+      vi.mocked(api.post).mockResolvedValue(restored)
+      show()
+      await userEvent.type(await screen.findByRole('textbox', { name: 'Outline, beat 1' }), '!')
+      await userEvent.click(within(screen.getByRole('list', { name: 'Draft history' })).getByRole('button', { name: /Restore/ }))
+      await waitFor(() => expect(api.put).toHaveBeenCalled())
+      expect(api.post).not.toHaveBeenCalled() // the save has not come back yet
+      finish(view({ revision: 'r3' }))
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/story/restore', { rev: 'r1' }))
+      order(1, 2)
+      expect(within(await screen.findByRole('region', { name: 'Approval' })).getByText('Approved')).toBeInTheDocument()
+    })
+
+    it('does not approve when the edit before it could not be saved', async () => {
+      vi.mocked(api.put).mockRejectedValue(new ApiError(409, 'The text for this step is being generated right now.', { code: 'job_running' }))
+      show()
+      await userEvent.type(await screen.findByRole('textbox', { name: 'Narration, beat 1' }), '!')
+      await userEvent.click(screen.getByRole('button', { name: 'Approve story' }))
+      expect(api.post).not.toHaveBeenCalled()
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('could not be saved')
+      expect(alert).toHaveTextContent('being generated right now')
+      expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Max found a ladder.!')
+    })
+
+    it('ignores the answer of a save that a newer load has overtaken', async () => {
+      let finish!: (v: StoryView) => void
+      vi.mocked(api.put).mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      vi.mocked(api.get).mockResolvedValue(view())
+      const onbook = vi.fn()
+      const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [], onbook })
+      await userEvent.type(await screen.findByRole('textbox', { name: 'Narration, beat 1' }), '!')
+      await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+      // meanwhile a run finishes and the draft is loaded again
+      vi.mocked(api.get).mockResolvedValue(
+        view({ revision: 'r9', approval: { status: 'approved', label: 'Approved', revision: 'r9' }, draft: draft({ beats: [{ ...draft().beats[0], narration: 'From the server.' }, draft().beats[1]] }) }),
+      )
+      await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete')], onbook })
+      const approval = await screen.findByRole('region', { name: 'Approval' })
+      await waitFor(() => expect(within(approval).getByText('Approved')).toBeInTheDocument())
+      finish(view({ revision: 'r8', approval: { status: 'not_approved', label: 'Not approved', revision: null } }))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(within(approval).getByText('Approved')).toBeInTheDocument()
+      expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('From the server.')
+    })
+  })
 })

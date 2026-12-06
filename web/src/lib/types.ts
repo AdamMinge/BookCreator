@@ -300,5 +300,7 @@ export interface PlanView {
   problems: PlanProblem[]
   story_revision: string | null
   story_beats: number
+  /** Pages that show a beat the story no longer has: their text could not follow the story. */
+  out_of_date_pages: string[]
   book: BookPayload
 }

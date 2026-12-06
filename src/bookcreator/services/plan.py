@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from bookcreator.core.models import Page, PagePlan, Panel, StoryDraft, TemplateId
 from bookcreator.core.validate import validate_plan
 from bookcreator.services import Conflict, NotFound, OpenBook
-from bookcreator.story.planner import panel_aspect
+from bookcreator.story.planner import default_bubbles, panel_aspect, panel_text
 
 _COUNT = re.compile(r"^the plan has (\d+) content pages but the book needs (\d+)")
 _BY_PAGE = re.compile(r"^page (\S+?):")
@@ -67,15 +67,17 @@ def _off_by(errors: list[str]) -> int:
 _LIVE = ("pending", "running", "paused")
 
 
+RUNNING_MESSAGE = (
+    "The text for this step is being generated right now. Wait for it, or cancel it, then try again."
+)
+
+
 def require_no_live_run(book: OpenBook, target: Literal["story", "plan"]) -> None:
     """Text is being generated for this step: changing it now would be overwritten (or overwrite)."""
     if book.queue is None:
         return
     if any(r["target"] == target and r["state"] in _LIVE for r in book.queue.snapshot()["runs"]):
-        raise Conflict(
-            "job_running",
-            "The text for this step is being generated right now. Wait for it, or cancel it, then try again.",
-        )
+        raise Conflict("job_running", RUNNING_MESSAGE)
 
 
 def _story(book: OpenBook) -> StoryDraft:
@@ -132,7 +134,7 @@ def approve_plan(book: OpenBook) -> None:
     errors = validate_plan(book.store.spec, _story(book), current)
     if errors:
         raise PlanInvalid(problem_items(current, errors))
-    book.store.state.approvals["plan"] = book.store.state.current["plan"]
+    book.store.state.step_approvals["plan"] = book.store.state.current["plan"]
     book.store.save_state()
 
 
@@ -189,13 +191,8 @@ def set_template(book: OpenBook, page_id: str, template: TemplateId) -> None:
 
 
 def _panel_text(draft: StoryDraft, beat_ids: list[str]) -> dict[str, Any]:
-    """A panel's narration and lines, from the story's beats (as the planner makes them)."""
-    beats = {b.id: b for b in draft.beats}
-    used = [beats[i] for i in beat_ids if i in beats]
-    return {
-        "narration": " ".join(b.narration for b in used if b.narration),
-        "lines": [line for b in used for line in b.lines],
-    }
+    narration, lines = panel_text({b.id: b for b in draft.beats}, beat_ids)
+    return {"narration": narration, "lines": lines}
 
 
 def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
@@ -267,3 +264,40 @@ def merge_pages(book: OpenBook, page_id: str, with_page_id: str) -> None:
         plan.illustrations = [i for i in plan.illustrations if i.id != gone.illustration_id]
     plan.pages[a : b + 1] = [merged]
     _commit(book, plan)
+
+
+# ------------------------------------------------------------ the story's text, in the pages
+
+
+def out_of_date_pages(plan: PagePlan, draft: StoryDraft | None) -> list[str]:
+    """Pages that show a beat the story no longer has (it was rewritten): their text cannot follow."""
+    known = {b.id for b in (draft.beats if draft else [])}
+    return [p.id for p in plan.pages if any(i not in known for panel in p.panels for i in panel.beat_ids)]
+
+
+def sync_text(book: OpenBook) -> bool:
+    """Make the current plan say what the current story says. True if a new plan revision was made.
+
+    A story text edit only affects layout, so each panel's narration and lines are taken again from
+    its beats. Comic bubbles are made again for a panel whose number of lines changed (the author's
+    placed ones stay otherwise). A panel with a beat the story no longer has is left alone, and
+    nothing is checked or refused here: the problems show on Pages. Nothing changes if nothing
+    differs, so no revision is made for nothing. Illustrations are not touched, so they stay fresh."""
+    plan, draft = _current(book), book.store.load_revision("story")
+    if plan is None or not isinstance(draft, StoryDraft):
+        return False
+    beats = {b.id: b for b in draft.beats}
+    comic = book.store.spec.format.kind == "comic"
+    new = plan.model_copy(deep=True)
+    for page in new.pages:
+        for panel in page.panels:
+            if not panel.beat_ids or any(i not in beats for i in panel.beat_ids):
+                continue
+            narration, lines = panel_text(beats, panel.beat_ids)
+            if comic and len(lines) != len(panel.lines):
+                panel.bubbles = default_bubbles(panel.id, lines)
+            panel.narration, panel.lines = narration, lines
+    if new == plan:
+        return False
+    book.store.save_revision("plan", new)
+    return True
