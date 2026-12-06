@@ -1,0 +1,218 @@
+"""The Story and Pages steps: what the author sees, text jobs, revisions and approvals.
+
+Story drafts and page plans are revisions (`story/<rev>.json`, `plan/<rev>.json`). Every edit
+or generation makes a new one and the old ones stay; restoring only moves the pointer back, so
+nothing newer is lost. Generation runs as a text job, and its result becomes a revision only when
+the whole answer is valid: a failed or cancelled job leaves the current draft or plan alone.
+
+An approval is a checkpoint, not a lock: `state.approvals[kind]` holds the revision that was
+approved. It only labels the step: once the current revision differs, it reads "changes not
+approved". It never blocks viewing or editing.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from bookcreator.core.models import Character, PagePlan, StoryDraft
+from bookcreator.core.store import BookError, RevisionKind
+from bookcreator.core.validate import validate_plan
+from bookcreator.jobs.queue import JobError, TextWork
+from bookcreator.services import Conflict, OpenBook
+from bookcreator.services.plan import problem_items, require_no_live_run
+from bookcreator.story import planner
+from bookcreator.text.base import TextError
+
+APPROVAL_LABELS = {
+    "approved": "Approved",
+    "changes_not_approved": "Changes not approved",
+    "not_approved": "Not approved",
+}
+
+
+# ------------------------------------------------------------------- what is shown
+
+
+def approval(book: OpenBook, kind: RevisionKind) -> dict[str, Any]:
+    state = book.store.state
+    approved, current = state.approvals.get(kind), state.current.get(kind)
+    if approved is None or current is None:
+        status = "not_approved"
+    elif approved == current:
+        status = "approved"
+    else:
+        status = "changes_not_approved"
+    return {"status": status, "label": APPROVAL_LABELS[status], "revision": approved}
+
+
+def _summary(book: OpenBook, kind: RevisionKind, rev: str) -> str:
+    try:
+        found = book.store.load_revision(kind, rev)
+    except BookError:
+        return "Unreadable"
+    if isinstance(found, StoryDraft):
+        return f"{len(found.beats)} beats" if found.beats else f"Outline, {len(found.outline.beats)} beats"
+    if isinstance(found, PagePlan):
+        return f"{len(found.pages)} pages"
+    return ""
+
+
+def revisions(book: OpenBook, kind: RevisionKind) -> list[dict[str, Any]]:
+    """Every revision, newest first."""
+    state = book.store.state
+    return [
+        {
+            **item,
+            "current": item["rev"] == state.current.get(kind),
+            "approved": item["rev"] == state.approvals.get(kind),
+            "summary": _summary(book, kind, item["rev"]),
+        }
+        for item in reversed(book.store.list_revisions(kind))
+    ]
+
+
+def _shown_suggestions(book: OpenBook, draft: StoryDraft) -> list[Character]:
+    """The proposals the author has not acted on yet (nobody by that id or name exists)."""
+    spec = book.store.spec
+    ids = {c.id for c in spec.characters}
+    names = {c.name.strip().lower() for c in spec.characters}
+    return [c for c in draft.suggested_characters if c.id not in ids and c.name.strip().lower() not in names]
+
+
+def story_view(book: OpenBook) -> dict[str, Any]:
+    store = book.store
+    draft = store.load_revision("story")
+    assert draft is None or isinstance(draft, StoryDraft)
+    return {
+        "revision": store.state.current.get("story"),
+        "draft": draft.model_dump(mode="json") if draft else None,
+        "revisions": revisions(book, "story"),
+        "approval": approval(book, "story"),
+        "suggested_characters": [c.model_dump(mode="json") for c in _shown_suggestions(book, draft)] if draft else [],
+        # ids the story names that the book does not declare (e.g. after a character was deleted)
+        "missing_characters": planner.suggest_missing_characters(store.spec, draft) if draft else [],
+    }
+
+
+def plan_view(book: OpenBook) -> dict[str, Any]:
+    store = book.store
+    plan = store.load_revision("plan")
+    draft = store.load_revision("story")
+    assert plan is None or isinstance(plan, PagePlan)
+    problems: list[dict[str, Any]] = []
+    if plan is not None and isinstance(draft, StoryDraft):
+        problems = problem_items(plan, validate_plan(store.spec, draft, plan))
+    return {
+        "revision": store.state.current.get("plan"),
+        "plan": plan.model_dump(mode="json") if plan else None,
+        "revisions": revisions(book, "plan"),
+        "approval": approval(book, "plan"),
+        "problems": problems,
+        "story_revision": store.state.current.get("story"),
+        "story_beats": len(draft.beats) if isinstance(draft, StoryDraft) else 0,
+    }
+
+
+# ----------------------------------------------------------------------- guards
+
+
+def _current_draft(book: OpenBook) -> StoryDraft | None:
+    draft = book.store.load_revision("story")
+    assert draft is None or isinstance(draft, StoryDraft)
+    return draft
+
+
+# ------------------------------------------------------------------- generation
+
+
+async def _submit(book: OpenBook, label: str, target: Literal["story", "plan"], run, commit) -> str:
+    if book.queue is None:
+        raise Conflict("no_queue", "This book cannot run jobs.")
+    require_no_live_run(book, target)
+    try:
+        return await book.queue.submit_text(label, TextWork(target, run, commit))
+    except JobError as exc:
+        raise Conflict("jobs", str(exc)) from exc
+
+
+def _asking(fn):
+    """Run a planner call; a model that never gave a usable answer is a message for the author."""
+    try:
+        return fn()
+    except planner.PlanningError as exc:
+        raise TextError(str(exc)) from exc
+
+
+def _llm(book: OpenBook):
+    return book.ctx.text_factory(book.store.spec, book.ctx.secrets)
+
+
+async def generate_outline(book: OpenBook) -> str:
+    """Outline job. The result is a new draft holding the outline and no beats yet; the old
+    draft stays in the history."""
+    spec = book.store.spec.model_copy(deep=True)
+
+    def run() -> Any:
+        return _asking(lambda: planner.generate_outline(spec, _llm(book)))
+
+    def commit(outline: Any) -> None:
+        book.store.save_revision("story", StoryDraft(outline=outline, beats=[]))
+
+    return await _submit(book, "Outline", "story", run, commit)
+
+
+async def write_story(book: OpenBook) -> str:
+    """Story job: one beat per beat of the current outline."""
+    draft = _current_draft(book)
+    if draft is None or not draft.outline.beats:
+        raise Conflict("no_outline", "Make an outline first, then write the story from it.")
+    spec, outline = book.store.spec.model_copy(deep=True), draft.outline.model_copy(deep=True)
+
+    def run() -> Any:
+        return _asking(lambda: planner.write_story_with_suggestions(spec, outline, _llm(book)))
+
+    def commit(result: Any) -> None:
+        book.store.save_revision(
+            "story", result.draft.model_copy(update={"suggested_characters": result.suggested_characters})
+        )
+
+    return await _submit(book, "Story", "story", run, commit)
+
+
+async def generate_plan(book: OpenBook) -> str:
+    draft = _current_draft(book)
+    if draft is None or not draft.beats:
+        raise Conflict("no_story", "Write the story first, then plan its pages.")
+    spec, story = book.store.spec.model_copy(deep=True), draft.model_copy(deep=True)
+
+    def run() -> Any:
+        return _asking(lambda: planner.plan_pages(spec, story, _llm(book)))
+
+    def commit(plan: Any) -> None:
+        book.store.save_revision("plan", plan)
+
+    return await _submit(book, "Pages", "plan", run, commit)
+
+
+# ------------------------------------------------------------- edits and history
+
+
+def update_story(book: OpenBook, draft: StoryDraft) -> None:
+    """Inline edits: a new working revision (nothing when nothing changed)."""
+    require_no_live_run(book, "story")
+    if draft != _current_draft(book):
+        book.store.save_revision("story", draft)
+
+
+def restore(book: OpenBook, kind: RevisionKind, rev: str) -> None:
+    """Make an earlier revision current again. The ones after it stay in the history."""
+    require_no_live_run(book, kind)
+    book.store.restore_revision(kind, rev)
+
+
+def approve_story(book: OpenBook) -> None:
+    draft = _current_draft(book)
+    if draft is None or not draft.beats:
+        raise Conflict("no_story", "There is no written story to approve yet.")
+    book.store.state.approvals["story"] = book.store.state.current["story"]
+    book.store.save_state()

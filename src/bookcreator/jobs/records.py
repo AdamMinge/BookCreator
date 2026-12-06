@@ -3,7 +3,7 @@
 A run is one batch the author started. Its log starts with a `created` event holding every
 item's request snapshot, then records what happened, in order:
 
-    {"event": "created", "run_id", "label", "kind", "limit", "created_at", "items": [...]}
+    {"event": "created", "run_id", "label", "kind", "target", "limit", "created_at", "items": [...]}
     {"event": "request", "item": i, "attempt": n}      before every provider call (the count)
     {"event": "retry", "item": i, "error": "..."}      a transient failure; the item waits again
     {"event": "item", "item": i, "state": "...", "error": ..., "candidate": ...,
@@ -89,6 +89,9 @@ class Run:
     requests: int = 0
     seq: int = 0  # bumped on every change, so the UI can tell older news from newer
     text: TextWork | None = None  # in memory only: text work cannot outlive the app
+    # What the run is for, so the UI can find its runs without reading labels: "story" or "plan"
+    # for text work, None for pictures (their items carry their own targets).
+    target: str | None = None
 
     def count(self, state: str) -> int:
         return sum(item.state == state for item in self.items)
@@ -100,6 +103,7 @@ class Run:
             "run_id": self.run_id,
             "label": self.label,
             "kind": self.kind,
+            "target": self.target,
             "state": self.state,
             "done": self.count("complete"),
             "total": len(self.items),
@@ -119,6 +123,7 @@ class Run:
             "run_id": self.run_id,
             "label": self.label,
             "kind": self.kind,
+            "target": self.target,
             "limit": self.limit,
             "created_at": self.created_at,
             "items": [item.record() for item in self.items],
@@ -194,6 +199,7 @@ class RunLog:
             run_id=path.stem,
             label=str(head["label"]),
             kind=head["kind"],
+            target=head.get("target"),
             limit=int(head["limit"]),
             created_at=str(head["created_at"]),
             items=[

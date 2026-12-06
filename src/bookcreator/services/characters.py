@@ -101,10 +101,14 @@ def _replace_character(book: OpenBook, character: Character) -> None:
     book.store.save_spec(spec)
 
 
+# `state.approvals` holds the approved story and plan beside the characters' references.
+RESERVED_IDS = frozenset({"story", "plan"})
+
+
 def _free_id(book: OpenBook, wanted: str) -> str:
-    """`wanted`, or `wanted-2`, ... : not a character of this book and not a name in `characters/`
-    (a leftover folder or even a link there must never be reused)."""
-    taken = {c.id for c in book.store.spec.characters}
+    """`wanted`, or `wanted-2`, ... : not a character of this book, not a name in `characters/`
+    (a leftover folder or even a link there must never be reused) and not a reserved name."""
+    taken = {c.id for c in book.store.spec.characters} | RESERVED_IDS
     folder = book.store.root / "characters"
     n = 1
     while True:

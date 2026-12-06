@@ -358,6 +358,19 @@ def test_progress_label(tmp_path, spec):
         s.close()
 
 
+def test_progress_asks_for_the_story_while_only_an_outline_exists(tmp_path, spec):
+    s = BookStore.create(tmp_path / "outline", spec)
+    try:
+        approve(s, "max")
+        approve(s, "rosa")
+        s.save_revision("story", make_story().model_copy(update={"beats": []}))
+        assert book_progress(s)["step"] == "story"
+        s.save_revision("story", make_story())
+        assert book_progress(s)["step"] == "pages"
+    finally:
+        s.close()
+
+
 def test_progress_counts_stale_and_goes_back(store):
     store.save_revision("plan", make_plan(max_desc="Max sits on the hill at night"))
     progress = book_progress(store)

@@ -183,7 +183,10 @@ class JobQueue:
         return ImageRequest.from_dict(data)
 
     async def submit_text(self, label: str, work: TextWork) -> str:
-        run = Run(new_run_id(), label, "text", _value(self._limit), [Item(0, label)], text=work)
+        run = Run(
+            new_run_id(), label, "text", _value(self._limit), [Item(0, label)], text=work,
+            target=work.kind,
+        )
         return await asyncio.to_thread(self._add, run)
 
     def _add(self, run: Run) -> str:

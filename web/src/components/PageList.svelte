@@ -1,0 +1,299 @@
+<script lang="ts">
+  import type { Character, PagePlan, PlanIllustration, PlanProblem } from '../lib/types'
+
+  let {
+    plan = $bindable(),
+    problems,
+    characters,
+    templates,
+    disabled,
+    onedit,
+    onmove,
+    ontemplate,
+    onsplit,
+    onmerge,
+  }: {
+    plan: PagePlan
+    /** What is wrong, with the page it is about; messages are shown whole, never shortened. */
+    problems: PlanProblem[]
+    characters: Character[]
+    templates: string[]
+    disabled: boolean
+    /** A description or cast was edited. */
+    onedit: () => void
+    onmove: (pageId: string, toIndex: number) => void
+    ontemplate: (pageId: string, template: string) => void
+    onsplit: (pageId: string) => void
+    onmerge: (pageId: string, withPageId: string) => void
+  } = $props()
+
+  const NAMES: Record<string, string> = {
+    image_above_text: 'Image above text',
+    image_beside_text: 'Image beside text',
+    full_page_caption: 'Full page with caption',
+    spread: 'Two-page spread',
+    comic_1: '1 panel',
+    comic_2: '2 panels',
+    comic_3: '3 panels',
+    comic_4: '4 panels',
+  }
+
+  const picture = (id: string) => plan.illustrations.find((i) => i.id === id)
+  const covers = (kind: 'cover' | 'back_cover') => plan.illustrations.filter((i) => i.kind === kind)
+  const at = (pageId: string) => problems.filter((p) => p.page_id === pageId)
+
+  function inPicture(ill: PlanIllustration, characterId: string): boolean {
+    return ill.cast.some((m) => m.character_id === characterId)
+  }
+
+  function toggle(ill: PlanIllustration, character: Character, on: boolean): void {
+    if (on && !inPicture(ill, character.id)) ill.cast.push({ character_id: character.id, outfit: character.default_outfit })
+    if (!on) ill.cast = ill.cast.filter((m) => m.character_id !== character.id)
+    onedit()
+  }
+
+  let dragging: string | null = null
+</script>
+
+{#snippet cast(ill: PlanIllustration, where: string)}
+  {#if characters.length > 0}
+    <div class="cast">
+      <span class="label">In the picture</span>
+      {#each characters as character (character.id)}
+        {@const member = ill.cast.find((m) => m.character_id === character.id)}
+        <span class="who">
+          <label>
+            <input
+              type="checkbox"
+              checked={member !== undefined}
+              {disabled}
+              aria-label="{character.name} in the picture, {where}"
+              onchange={(e) => toggle(ill, character, e.currentTarget.checked)}
+            />
+            {character.name}
+          </label>
+          {#if member}
+            <select
+              class="select small"
+              aria-label="{character.name} outfit, {where}"
+              bind:value={member.outfit}
+              {disabled}
+              onchange={onedit}
+            >
+              {#each Object.keys(character.outfits) as outfit (outfit)}<option value={outfit}>{outfit}</option>{/each}
+              {#if !(member.outfit in character.outfits)}<option value={member.outfit}>{member.outfit} (missing)</option>{/if}
+            </select>
+          {/if}
+        </span>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet cover(ill: PlanIllustration, name: string)}
+  <section class="card cover" aria-label={name}>
+    <h3>{name}</h3>
+    <textarea
+      class="textarea"
+      rows="2"
+      aria-label="Picture description, {name.toLowerCase()}"
+      bind:value={ill.description}
+      {disabled}
+      oninput={onedit}
+    ></textarea>
+    {@render cast(ill, name.toLowerCase())}
+  </section>
+{/snippet}
+
+<div class="pages">
+  {#each covers('cover') as ill (ill.id)}{@render cover(ill, 'Front cover')}{/each}
+
+  <ol class="list" aria-label="Pages">
+    {#each plan.pages as page, index (page.id)}
+      {@const n = index + 1}
+      {@const issues = at(page.id)}
+      <li
+        class="card page"
+        class:problem={issues.length > 0}
+        aria-label="Page {n}"
+        ondragover={(e) => dragging && e.preventDefault()}
+        ondrop={(e) => {
+          e.preventDefault()
+          if (dragging && dragging !== page.id) onmove(dragging, index)
+          dragging = null
+        }}
+      >
+        <div class="head">
+          <span
+            class="grip"
+            role="presentation"
+            draggable={!disabled}
+            title="Drag to move this page"
+            ondragstart={() => (dragging = page.id)}
+            ondragend={() => (dragging = null)}>⋮⋮</span
+          >
+          <h3>Page {n}</h3>
+          <span class="muted beats">{page.panels.flatMap((p) => p.beat_ids).join(', ') || 'no story beats'}</span>
+          <span class="spacer"></span>
+          <button type="button" class="btn small quiet" aria-label="Move page {n} up" disabled={disabled || index === 0} onclick={() => onmove(page.id, index - 1)}>Up</button>
+          <button type="button" class="btn small quiet" aria-label="Move page {n} down" disabled={disabled || index === plan.pages.length - 1} onclick={() => onmove(page.id, index + 1)}>Down</button>
+        </div>
+
+        <div class="chips" role="group" aria-label="Template, page {n}">
+          {#each templates as template (template)}
+            <button
+              type="button"
+              class="chip"
+              aria-pressed={page.template === template}
+              {disabled}
+              onclick={() => page.template !== template && ontemplate(page.id, template)}
+            >
+              {NAMES[template] ?? template}
+            </button>
+          {/each}
+        </div>
+
+        {#each page.panels as panel, k (panel.id)}
+          {@const ill = picture(panel.illustration_id)}
+          {@const where = page.panels.length > 1 ? `page ${n} panel ${k + 1}` : `page ${n}`}
+          {#if ill}
+            <div class="panel">
+              <textarea
+                class="textarea"
+                rows="3"
+                aria-label="Picture description, {where}"
+                bind:value={ill.description}
+                {disabled}
+                oninput={onedit}
+              ></textarea>
+              {@render cast(ill, where)}
+            </div>
+          {:else}
+            <p class="muted">The picture for this panel is missing from the plan.</p>
+          {/if}
+        {/each}
+
+        {#if issues.length > 0}
+          <ul class="problems" aria-label="Problems on page {n}">
+            {#each issues as issue, i (i)}<li>{issue.message}</li>{/each}
+          </ul>
+        {/if}
+
+        <div class="ops">
+          <button type="button" class="btn small" aria-label="Split page {n}" {disabled} onclick={() => onsplit(page.id)}>Split</button>
+          {#if index < plan.pages.length - 1}
+            <button
+              type="button"
+              class="btn small"
+              aria-label="Merge page {n} with page {n + 1}"
+              {disabled}
+              onclick={() => onmerge(page.id, plan.pages[index + 1].id)}
+            >
+              Merge with next
+            </button>
+          {/if}
+        </div>
+      </li>
+    {/each}
+  </ol>
+
+  {#each covers('back_cover') as ill (ill.id)}{@render cover(ill, 'Back cover')}{/each}
+</div>
+
+<style>
+  .pages {
+    display: grid;
+    gap: 0.9rem;
+  }
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.9rem;
+  }
+  .card {
+    padding: 0.9rem 1.1rem;
+    display: grid;
+    gap: 0.6rem;
+  }
+  .page.problem {
+    border-color: var(--danger);
+  }
+  .cover {
+    background: var(--surface-2);
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .grip {
+    cursor: grab;
+    color: var(--ink-3);
+    user-select: none;
+  }
+  .beats {
+    font-size: 0.875rem;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .chip {
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+    border-radius: 999px;
+    padding: 0.15rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
+    cursor: pointer;
+  }
+  .chip[aria-pressed='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    font-weight: 650;
+  }
+  .chip:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .panel {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .cast {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 1rem;
+    font-size: 0.9rem;
+  }
+  .label {
+    font-weight: 600;
+  }
+  .who {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .select.small {
+    padding: 0.15rem 0.4rem;
+    width: auto;
+  }
+  .problems {
+    margin: 0;
+    padding-left: 1.2rem;
+    color: var(--danger);
+    font-size: 0.9rem;
+  }
+  .ops {
+    display: flex;
+    gap: 0.5rem;
+  }
+</style>

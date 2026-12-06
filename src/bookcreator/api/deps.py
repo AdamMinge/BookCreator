@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +12,7 @@ from pydantic import ValidationError
 
 from bookcreator.context import AppContext
 from bookcreator.core.store import BookError, BookStore
-from bookcreator.services import OpenBook
+from bookcreator.services import Conflict, NotFound, OpenBook
 
 
 class ApiError(Exception):
@@ -88,3 +90,14 @@ def writable_book(ctx: AppContext, book_id: str) -> OpenBook:
             "Close it there to make changes here.",
         )
     return book
+
+
+@contextmanager
+def service_errors() -> Iterator[None]:
+    """Turn what a service says about the request into the API's errors (409 and 404)."""
+    try:
+        yield
+    except Conflict as exc:
+        raise ApiError(409, exc.code, exc.message) from exc
+    except NotFound as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc

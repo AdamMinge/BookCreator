@@ -56,6 +56,23 @@ describe('api', () => {
     })
   })
 
+  it('keeps every item of a 422, so several problems on one page are all shown', async () => {
+    respond(422, {
+      detail: [
+        { loc: ['body', 'pages', 'page-2'], msg: 'first', page_id: 'page-2' },
+        { loc: ['body', 'pages', 'page-2'], msg: 'second', page_id: 'page-2' },
+        { loc: ['body', 'plan'], msg: 'whole plan', page_id: null },
+      ],
+    })
+    const error = await failure(api.post('/books/b/plan/pages/move', {}))
+    expect(error.fields).toEqual({ 'pages.page-2': 'first', plan: 'whole plan' })
+    expect(error.detail?.map((d) => [d.page_id, d.msg])).toEqual([
+      ['page-2', 'first'],
+      ['page-2', 'second'],
+      [null, 'whole plan'],
+    ])
+  })
+
   it('keeps the code and message of other errors', async () => {
     respond(409, { code: 'no_keyring', message: 'No keyring' })
     const error = await failure(api.put('/secrets/x', {}))

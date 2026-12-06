@@ -211,6 +211,9 @@ class Beat(_Model):
 class StoryDraft(_Model):
     outline: Outline
     beats: list[Beat]
+    # Characters the model proposed while writing; they are only proposals until the author adds
+    # them in Characters, and they travel with the draft they came from.
+    suggested_characters: list[Character] = Field(default_factory=list)
 
 
 # ------------------------------------------------------------------- page plan

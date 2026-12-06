@@ -1,0 +1,310 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/api')>()),
+  api: { get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), upload: vi.fn() },
+}))
+
+import { api, ApiError } from '../../lib/api'
+import type { BookPayload, JobRun, PagePlan, PlanView } from '../../lib/types'
+import { makePayload, makeSpec } from '../../test-fixtures'
+import Pages from './Pages.svelte'
+
+const max = {
+  id: 'max',
+  name: 'Max',
+  kind: 'human' as const,
+  role: '',
+  description: 'A boy',
+  personality: '',
+  outfits: { everyday: '', pyjamas: 'blue pyjamas' },
+  default_outfit: 'everyday',
+  photos: [] as string[],
+  use_photos_with_openai: false,
+}
+
+function book(readOnly = false): BookPayload {
+  const payload = makePayload({ spec: makeSpec({ characters: [max], content_pages: 3 }), read_only: readOnly })
+  payload.spec.format.templates = ['image_above_text', 'image_beside_text', 'full_page_caption', 'spread']
+  return payload
+}
+
+function plan(order = [1, 2, 3]): PagePlan {
+  return {
+    pages: order.map((n) => ({
+      id: `page-${n}`,
+      template: 'image_above_text',
+      panels: [{ id: `panel-${n}-1`, beat_ids: [`b${n}`], illustration_id: `ill-${n}-1`, narration: '', lines: [] }],
+    })),
+    illustrations: [
+      ...[1, 2, 3].map((n) => ({
+        id: `ill-${n}-1`,
+        kind: 'scene' as const,
+        description: `Scene ${n}`,
+        cast: [{ character_id: 'max', outfit: 'everyday' }],
+        aspect_ratio: 1.6,
+      })),
+      { id: 'cover', kind: 'cover' as const, description: 'The cover', cast: [], aspect_ratio: 1 },
+    ],
+  }
+}
+
+function view(overrides: Partial<PlanView> = {}): PlanView {
+  return {
+    revision: 'p2',
+    plan: plan(),
+    revisions: [
+      { rev: 'p2', created_at: '2026-12-06T10:05:00+00:00', current: true, approved: false, summary: '3 pages' },
+      { rev: 'p1', created_at: '2026-12-06T10:00:00+00:00', current: false, approved: true, summary: '3 pages' },
+    ],
+    approval: { status: 'changes_not_approved', label: 'Changes not approved', revision: 'p1' },
+    problems: [],
+    story_revision: 'r1',
+    story_beats: 3,
+    book: book(),
+    ...overrides,
+  }
+}
+
+function show(options: { runs?: JobRun[]; readOnly?: boolean; view?: PlanView } = {}) {
+  vi.mocked(api.get).mockResolvedValue(options.view ?? view())
+  const onbook = vi.fn()
+  render(Pages, { bookId: 'moon-rabbit', book: book(options.readOnly), runs: options.runs ?? [], onbook })
+  return onbook
+}
+
+const descriptions = () => screen.getAllByRole('textbox', { name: /^Picture description, page/ }).map((el) => (el as HTMLTextAreaElement).value)
+
+const run = (state: JobRun['state'], extra: Partial<JobRun> = {}): JobRun => ({
+  run_id: '20261206-100000-abcdef',
+  label: 'Pages',
+  target: 'plan',
+  state,
+  done: 0,
+  total: 1,
+  current: null,
+  error: null,
+  ...extra,
+})
+
+beforeEach(() => {
+  vi.resetAllMocks()
+})
+
+describe('Pages', () => {
+  it('shows a refused move, with its message, and puts the pages back in their order', async () => {
+    let refuse!: (error: unknown) => void
+    vi.mocked(api.post).mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+    show()
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    await userEvent.click(screen.getByRole('button', { name: 'Move page 3 up' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/plan/pages/move', { page_id: 'page-3', to_index: 1 })
+    expect(descriptions()).toEqual(['Scene 1', 'Scene 3', 'Scene 2']) // shown at once
+
+    refuse(
+      new ApiError(422, 'Some values are not valid.', {
+        fields: {},
+        detail: [{ loc: ['body', 'pages', 'page-2'], msg: 'panel panel-3-1: beat b3 is out of order; beats must appear in story order', page_id: 'page-2' }],
+      }),
+    )
+    await waitFor(() => expect(descriptions()).toEqual(['Scene 1', 'Scene 2', 'Scene 3']))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Page 3 could not be moved')
+    expect(alert).toHaveTextContent('beat b3 is out of order')
+  })
+
+  it('takes the order the server answers after a move', async () => {
+    const moved = view({ plan: plan([1, 3, 2]) })
+    vi.mocked(api.post).mockResolvedValue(moved)
+    const onbook = show()
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    await userEvent.click(screen.getByRole('button', { name: 'Move page 3 up' }))
+    await waitFor(() => expect(onbook).toHaveBeenCalledWith(moved.book))
+    expect(descriptions()).toEqual(['Scene 1', 'Scene 3', 'Scene 2'])
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('cannot move the first page up or the last one down', async () => {
+    show()
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    expect(screen.getByRole('button', { name: 'Move page 1 up' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move page 3 down' })).toBeDisabled()
+  })
+
+  it('lists the covers apart from the pages, without any way to reorder them', async () => {
+    show()
+    const cover = await screen.findByRole('region', { name: 'Front cover' })
+    expect(within(cover).getByRole('textbox', { name: 'Picture description, front cover' })).toHaveValue('The cover')
+    expect(within(cover).queryByRole('button')).not.toBeInTheDocument()
+    expect(descriptions()).toEqual(['Scene 1', 'Scene 2', 'Scene 3'])
+  })
+
+  it('changes a template with the chips', async () => {
+    const changed = view()
+    changed.plan!.pages[0].template = 'full_page_caption'
+    vi.mocked(api.post).mockResolvedValue(changed)
+    show()
+    const first = (await screen.findAllByRole('group', { name: /^Template, page/ }))[0]
+    expect(within(first).getByRole('button', { name: 'Image above text' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(within(first).getByRole('button', { name: 'Full page with caption' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/plan/pages/page-1/template', { template: 'full_page_caption' })
+    await waitFor(() => expect(within(first).getByRole('button', { name: 'Full page with caption' })).toHaveAttribute('aria-pressed', 'true'))
+  })
+
+  it('shows a refused template change at its page and keeps the old template', async () => {
+    vi.mocked(api.post).mockRejectedValue(
+      new ApiError(422, 'x', {
+        detail: [{ loc: ['body', 'plan'], msg: 'the plan has 4 content pages but the book needs 3 (a spread counts as 2)', page_id: null }],
+      }),
+    )
+    show()
+    const second = (await screen.findAllByRole('group', { name: /^Template, page/ }))[1]
+    await userEvent.click(within(second).getByRole('button', { name: 'Two-page spread' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('4 content pages but the book needs 3')
+    expect(within(second).getByRole('button', { name: 'Image above text' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('autosaves an edited description through PUT plan', async () => {
+    const saved = view()
+    vi.mocked(api.put).mockResolvedValue(saved)
+    show()
+    const field = (await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]
+    await userEvent.clear(field)
+    await userEvent.type(field, 'Zażółć gęślą jaźń')
+    await waitFor(
+      () =>
+        expect(api.put).toHaveBeenCalledWith(
+          '/books/moon-rabbit/plan',
+          expect.objectContaining({
+            illustrations: expect.arrayContaining([expect.objectContaining({ id: 'ill-1-1', description: 'Zażółć gęślą jaźń' })]),
+          }),
+        ),
+      { timeout: 3000 },
+    )
+  })
+
+  it('shows what the server refuses at its page, and keeps the text being edited', async () => {
+    vi.mocked(api.put).mockRejectedValue(
+      new ApiError(422, 'x', {
+        detail: [{ loc: ['body', 'pages', 'page-1'], msg: 'illustration ill-1-1: unknown character ghost', page_id: 'page-1' }],
+      }),
+    )
+    show()
+    const field = (await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]
+    await userEvent.type(field, '!')
+    const problems = await screen.findByRole('list', { name: 'Problems on page 1' }, { timeout: 3000 })
+    expect(problems).toHaveTextContent('unknown character ghost')
+    expect(field).toHaveValue('Scene 1!')
+  })
+
+  it('puts the problems the plan has at their pages', async () => {
+    show({
+      view: view({
+        problems: [
+          { page_id: 'page-2', message: 'page page-2: template spread is not available in this format' },
+          { page_id: null, message: 'beat b3 does not appear in any panel' },
+        ],
+      }),
+    })
+    expect(await screen.findByRole('list', { name: 'Problems on page 2' })).toHaveTextContent('template spread is not available')
+    expect(screen.getByRole('list', { name: 'Problems with the plan' })).toHaveTextContent('beat b3 does not appear in any panel')
+    expect(screen.getByRole('button', { name: 'Approve pages' })).toBeDisabled()
+  })
+
+  it('edits who is in a picture and in which outfit', async () => {
+    vi.mocked(api.put).mockResolvedValue(view())
+    show()
+    const outfit = (await screen.findAllByRole('combobox', { name: 'Max outfit, page 1' }))[0]
+    expect(outfit).toHaveValue('everyday')
+    await userEvent.selectOptions(outfit, 'pyjamas')
+    await waitFor(
+      () =>
+        expect(api.put).toHaveBeenCalledWith(
+          '/books/moon-rabbit/plan',
+          expect.objectContaining({
+            illustrations: expect.arrayContaining([
+              expect.objectContaining({ id: 'ill-1-1', cast: [{ character_id: 'max', outfit: 'pyjamas' }] }),
+            ]),
+          }),
+        ),
+      { timeout: 3000 },
+    )
+  })
+
+  it('plans the pages as a job, once there is a story', async () => {
+    vi.mocked(api.post).mockResolvedValue({ run_id: '20261206-100000-abcdef' })
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: 'Plan pages again' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/plan/generate')
+  })
+
+  it('cannot plan without a story, and says why', async () => {
+    show({ view: view({ plan: null, revision: null, revisions: [], story_beats: 0, approval: { status: 'not_approved', label: 'Not approved', revision: null } }) })
+    expect(await screen.findByRole('button', { name: 'Plan pages' })).toBeDisabled()
+    expect(screen.getByRole('link', { name: 'Write the story' })).toHaveAttribute('href', '#/book/moon-rabbit/story')
+  })
+
+  it('shows a failed run and says the plan was kept; a running one locks editing', async () => {
+    const { unmount } = render(Pages, {
+      bookId: 'moon-rabbit',
+      book: book(),
+      runs: [run('failed', { error: 'The model never gave a usable answer.' })],
+      onbook: vi.fn(),
+    })
+    vi.mocked(api.get).mockResolvedValue(view())
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your current plan was kept')
+    unmount()
+
+    show({ runs: [run('running')] })
+    expect((await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Plan pages again' })).toBeDisabled()
+  })
+
+  it('changes the page count through the book settings', async () => {
+    vi.mocked(api.put).mockResolvedValue(book())
+    show()
+    const count = await screen.findByRole('textbox', { name: 'Number of story pages' })
+    await userEvent.clear(count)
+    await userEvent.type(count, '4')
+    await waitFor(
+      () => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/spec', expect.objectContaining({ content_pages: 4 })),
+      { timeout: 3000 },
+    )
+  })
+
+  it('splits and merges pages', async () => {
+    vi.mocked(api.post).mockResolvedValue(view())
+    show()
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    await userEvent.click(screen.getAllByRole('button', { name: /^Split page 1/ })[0])
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/plan/pages/page-1/split', {})
+    await userEvent.click(screen.getByRole('button', { name: 'Merge page 1 with page 2' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/plan/pages/merge', { page_id: 'page-1', with_page_id: 'page-2' })
+    expect(screen.queryByRole('button', { name: /Merge page 3/ })).not.toBeInTheDocument()
+  })
+
+  it('approves the plan and restores an older one', async () => {
+    const approved = view({ approval: { status: 'approved', label: 'Approved', revision: 'p2' } })
+    vi.mocked(api.post).mockResolvedValue(approved)
+    show()
+    const approval = await screen.findByRole('region', { name: 'Approval' })
+    expect(within(approval).getByText('Changes not approved')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve pages' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/plan/approve')
+    expect(await within(approval).findByText('Approved')).toBeInTheDocument()
+    await userEvent.click(within(screen.getByRole('list', { name: 'Plan history' })).getByRole('button', { name: /Restore/ }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/plan/restore', { rev: 'p1' })
+  })
+
+  it('disables everything that changes the book when it is read-only', async () => {
+    show({ readOnly: true })
+    expect((await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]).toBeDisabled()
+    for (const name of ['Plan pages again', 'Approve pages', 'Move page 2 up', 'Merge page 1 with page 2', 'Image above text']) {
+      for (const button of screen.getAllByRole('button', { name })) expect(button).toBeDisabled()
+    }
+    expect(screen.getByRole('textbox', { name: 'Number of story pages' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Restore/ })).toBeDisabled()
+  })
+})

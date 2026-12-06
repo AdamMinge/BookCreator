@@ -12,6 +12,19 @@ if TYPE_CHECKING:
     from bookcreator.context import AppContext
 
 
+class Conflict(Exception):
+    """The request is fine but this book cannot do it now (HTTP 409): a stable `code` and a message."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class NotFound(Exception):
+    """A page or panel the request names is not in the plan (HTTP 404)."""
+
+
 class _ContextEvents:
     """Publishes through `ctx.publish`, looked up at publish time (the server sets it later)."""
 

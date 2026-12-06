@@ -17,6 +17,7 @@ export interface FormatSnapshot {
   kind: 'picture_book' | 'comic'
   page_sizes: Record<string, [number, number]>
   default_page_size: string
+  templates?: string[]
   typography: Typography
   [key: string]: unknown
 }
@@ -57,6 +58,14 @@ export interface Character {
   use_photos_with_openai: boolean
 }
 
+export interface StoryInputs {
+  premise: string
+  tone: string
+  themes: string[]
+  must_include: string[]
+  avoid: string[]
+}
+
 export interface BookSpec {
   schema_version: 1
   id: string
@@ -68,7 +77,7 @@ export interface BookSpec {
   page_size: string
   dedication: string
   end_text: string
-  story: Record<string, unknown>
+  story: StoryInputs
   characters: Character[]
   style: StyleSnapshot
   format: FormatSnapshot
@@ -147,6 +156,8 @@ export interface JobRun {
   current: string | null
   error: string | null
   kind?: 'images' | 'text'
+  /** What a text run is for: "story" or "plan". Pictures have none. */
+  target?: string | null
   requests?: number
   limit?: number
   failed?: number
@@ -186,4 +197,108 @@ export interface CandidateList {
   target: string
   selected: string | null
   candidates: CandidateInfo[]
+}
+
+// ----------------------------------------------------------------- story and pages
+
+export type ApprovalStatus = 'approved' | 'changes_not_approved' | 'not_approved'
+
+export interface Approval {
+  status: ApprovalStatus
+  label: string
+  /** The revision that was approved, even if the step has changed since. */
+  revision: string | null
+}
+
+export interface RevisionInfo {
+  rev: string
+  created_at: string
+  current: boolean
+  approved: boolean
+  summary: string
+}
+
+export interface StoryLine {
+  speaker: string
+  text: string
+}
+
+export interface CastMember {
+  character_id: string
+  outfit: string
+}
+
+export interface StoryBeat {
+  id: string
+  narration: string
+  lines: StoryLine[]
+  action: string
+  location: string
+  time: string
+  cast: CastMember[]
+}
+
+export interface StoryDraft {
+  outline: { title_suggestion: string; beats: { id: string; summary: string }[]; continuity: string[] }
+  beats: StoryBeat[]
+  suggested_characters: Character[]
+}
+
+/** `GET /api/books/{id}/story`; every change answers with the same shape. */
+export interface StoryView {
+  revision: string | null
+  draft: StoryDraft | null
+  revisions: RevisionInfo[]
+  approval: Approval
+  /** Proposals from the model that are not in Characters yet. */
+  suggested_characters: Character[]
+  /** Ids the story names that the book does not declare. */
+  missing_characters: string[]
+  book: BookPayload
+}
+
+export interface PlanPanel {
+  id: string
+  beat_ids: string[]
+  illustration_id: string
+  narration: string
+  lines: StoryLine[]
+  [key: string]: unknown
+}
+
+export interface PlanPage {
+  id: string
+  template: string
+  panels: PlanPanel[]
+}
+
+export interface PlanIllustration {
+  id: string
+  kind: 'scene' | 'cover' | 'back_cover'
+  description: string
+  cast: CastMember[]
+  aspect_ratio: number
+}
+
+export interface PagePlan {
+  pages: PlanPage[]
+  illustrations: PlanIllustration[]
+}
+
+/** A rule the plan breaks; `page_id` is null when it is about the plan as a whole. */
+export interface PlanProblem {
+  page_id: string | null
+  message: string
+}
+
+/** `GET /api/books/{id}/plan`; every change answers with the same shape. */
+export interface PlanView {
+  revision: string | null
+  plan: PagePlan | null
+  revisions: RevisionInfo[]
+  approval: Approval
+  problems: PlanProblem[]
+  story_revision: string | null
+  story_beats: number
+  book: BookPayload
 }

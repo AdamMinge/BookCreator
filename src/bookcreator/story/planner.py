@@ -431,6 +431,12 @@ def _aspect(template: str, index: int, width: float, height: float) -> float:
     return round(ratio, 3)
 
 
+def panel_aspect(spec: BookSpec, template: str, index: int) -> float:
+    """The shape of the picture in panel `index` (0-based) of a page with `template`."""
+    width, height = spec.format.page_sizes[spec.page_size]
+    return _aspect(template, index, width, height)
+
+
 def _bubbles(panel_id: str, lines: list[Line]) -> list[Bubble]:
     """Conservative first positions: top area, alternating sides, tail toward the panel centre."""
     bubbles = []

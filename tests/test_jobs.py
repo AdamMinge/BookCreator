@@ -448,6 +448,32 @@ def test_text_work_runs_counts_and_commits(store):
     assert committed == ["draft"]
 
 
+def test_text_runs_carry_their_target_in_events_summaries_and_the_record(store):
+    hub = RecordingHub()
+    queue = queue_for(store, FakeImageProvider(), hub)
+    story_id = asyncio.run(queue.submit_text("Write the story", TextWork("story", lambda: 1, lambda r: None)))
+    plan_id = asyncio.run(queue.submit_text("Plan pages", TextWork("plan", lambda: 1, lambda r: None)))
+    image_id = submit(queue, IDS[:1], store)
+    assert queue.wait_idle(WAIT)
+    assert run_of(queue, story_id)["target"] == "story"
+    assert run_of(queue, plan_id)["target"] == "plan"
+    assert run_of(queue, image_id)["target"] is None
+    events = [event for _, event in hub.events if event["run_id"] == story_id]
+    assert events and all(event["target"] == "story" for event in events)
+    queue.close()
+
+    store.close()
+    reopened = BookStore.open(store.root)
+    try:
+        again = queue_for(reopened, FakeImageProvider())
+        again.reconcile_now()
+        assert run_of(again, story_id)["target"] == "story"
+        assert run_of(again, plan_id)["target"] == "plan"
+        again.close()
+    finally:
+        reopened.close()
+
+
 def test_interrupted_text_work_is_failed_on_reopen_not_rerun(store, tmp_path):
     started, proceed = threading.Event(), threading.Event()
 

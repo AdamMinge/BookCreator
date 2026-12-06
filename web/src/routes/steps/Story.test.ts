@@ -1,0 +1,258 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/api')>()),
+  api: { get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), upload: vi.fn() },
+}))
+
+import { api, ApiError } from '../../lib/api'
+import type { BookPayload, JobRun, StoryDraft, StoryView } from '../../lib/types'
+import { makePayload, makeSpec } from '../../test-fixtures'
+import Story from './Story.svelte'
+
+const max = {
+  id: 'max',
+  name: 'Max',
+  kind: 'human' as const,
+  role: '',
+  description: 'A boy',
+  personality: '',
+  outfits: { everyday: '' },
+  default_outfit: 'everyday',
+  photos: [] as string[],
+  use_photos_with_openai: false,
+}
+const zo = { ...max, id: 'zo', name: 'Zo', kind: 'animal' as const }
+
+const book = (readOnly = false): BookPayload =>
+  makePayload({ spec: makeSpec({ characters: [max, zo] }), read_only: readOnly })
+
+function draft(overrides: Partial<StoryDraft> = {}): StoryDraft {
+  return {
+    outline: {
+      title_suggestion: 'The Moon Rabbit',
+      beats: [
+        { id: 'b1', summary: 'Max finds a ladder' },
+        { id: 'b2', summary: 'Max climbs it' },
+      ],
+      continuity: [],
+    },
+    beats: [
+      { id: 'b1', narration: 'Max found a ladder.', lines: [{ speaker: 'max', text: 'Wow!' }], action: 'a boy looks up', location: 'garden', time: 'day', cast: [] },
+      { id: 'b2', narration: 'He climbed.', lines: [], action: 'a boy climbs', location: 'sky', time: 'night', cast: [] },
+    ],
+    suggested_characters: [],
+    ...overrides,
+  }
+}
+
+function view(overrides: Partial<StoryView> = {}): StoryView {
+  return {
+    revision: 'r2',
+    draft: draft(),
+    revisions: [
+      { rev: 'r2', created_at: '2026-12-06T10:05:00+00:00', current: true, approved: false, summary: '2 beats' },
+      { rev: 'r1', created_at: '2026-12-06T10:00:00+00:00', current: false, approved: true, summary: 'Outline, 2 beats' },
+    ],
+    approval: { status: 'changes_not_approved', label: 'Changes not approved', revision: 'r1' },
+    suggested_characters: [],
+    missing_characters: [],
+    book: book(),
+    ...overrides,
+  }
+}
+
+function show(options: { runs?: JobRun[]; readOnly?: boolean; view?: StoryView } = {}) {
+  vi.mocked(api.get).mockResolvedValue(options.view ?? view())
+  const onbook = vi.fn()
+  render(Story, { bookId: 'moon-rabbit', book: book(options.readOnly), runs: options.runs ?? [], onbook })
+  return onbook
+}
+
+const run = (state: JobRun['state'], extra: Partial<JobRun> = {}): JobRun => ({
+  run_id: '20261206-100000-abcdef',
+  label: 'Story',
+  target: 'story',
+  state,
+  done: 0,
+  total: 1,
+  current: null,
+  error: null,
+  ...extra,
+})
+
+beforeEach(() => {
+  vi.resetAllMocks()
+})
+
+describe('Story', () => {
+  it('autosaves an edited narration through PUT story', async () => {
+    vi.mocked(api.put).mockResolvedValue(view())
+    show()
+    const field = await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+    await userEvent.clear(field)
+    await userEvent.type(field, 'Zażółć gęślą jaźń')
+    await waitFor(
+      () =>
+        expect(api.put).toHaveBeenCalledWith(
+          '/books/moon-rabbit/story',
+          expect.objectContaining({
+            beats: [expect.objectContaining({ id: 'b1', narration: 'Zażółć gęślą jaźń' }), expect.objectContaining({ id: 'b2' })],
+          }),
+        ),
+      { timeout: 3000 },
+    )
+  })
+
+  it('tells the book about a save, and keeps what is typed', async () => {
+    const onbook = show()
+    const saved = view({ revision: 'r3' })
+    vi.mocked(api.put).mockResolvedValue(saved)
+    const field = await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+    await userEvent.type(field, '!')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    expect(field).toHaveValue('Max found a ladder.!')
+    expect(onbook).toHaveBeenCalledWith(saved.book)
+  })
+
+  it('restores an older draft with POST restore and shows it', async () => {
+    const restored = view({
+      revision: 'r1',
+      draft: draft({ beats: [{ ...draft().beats[0], narration: 'The first draft.' }, draft().beats[1]] }),
+      approval: { status: 'approved', label: 'Approved', revision: 'r1' },
+      revisions: [
+        { rev: 'r2', created_at: '2026-12-06T10:05:00+00:00', current: false, approved: false, summary: '2 beats' },
+        { rev: 'r1', created_at: '2026-12-06T10:00:00+00:00', current: true, approved: true, summary: 'Outline, 2 beats' },
+      ],
+    })
+    vi.mocked(api.post).mockResolvedValue(restored)
+    const onbook = show()
+    const history = await screen.findByRole('list', { name: 'Draft history' })
+    expect(within(history).getAllByRole('button', { name: /Restore/ })).toHaveLength(1) // the current one has none
+    await userEvent.click(within(history).getByRole('button', { name: /Restore/ }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/story/restore', { rev: 'r1' })
+    expect(await screen.findByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('The first draft.')
+    expect(within(screen.getByRole('region', { name: 'Approval' })).getByText('Approved')).toBeInTheDocument()
+    expect(onbook).toHaveBeenCalledWith(restored.book)
+  })
+
+  it('says when changes are not approved, and approves with POST approve', async () => {
+    const approved = view({ approval: { status: 'approved', label: 'Approved', revision: 'r2' } })
+    vi.mocked(api.post).mockResolvedValue(approved)
+    show()
+    const approval = await screen.findByRole('region', { name: 'Approval' })
+    expect(within(approval).getByText('Changes not approved')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve story' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/story/approve')
+    expect(await within(approval).findByText('Approved')).toBeInTheDocument()
+    // approval never blocks anything: the beats stay editable
+    expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toBeEnabled()
+  })
+
+  it('offers the characters in the speaker dropdown', async () => {
+    show()
+    const speaker = await screen.findByRole('combobox', { name: 'Speaker, beat 1 line 1' })
+    expect(within(speaker).getAllByRole('option').map((o) => o.textContent)).toEqual(['Max', 'Zo'])
+    expect(speaker).toHaveValue('max')
+  })
+
+  it('suggests missing characters: Add to Characters creates one, and Characters is one click away', async () => {
+    const proposal = { ...zo, id: 'pip', name: 'Pip', kind: 'animal' as const, description: 'a small mouse' }
+    const after = view({ suggested_characters: [], book: makePayload({ spec: makeSpec({ characters: [max, zo, { ...proposal }] }) }) })
+    vi.mocked(api.post).mockResolvedValue({ ...after.book, character_id: 'pip' })
+    const onbook = show({ view: view({ suggested_characters: [proposal], missing_characters: ['ghost'] }) })
+    const suggestions = await screen.findByRole('region', { name: 'Suggested characters' })
+    expect(within(suggestions).getByText('Pip')).toBeInTheDocument()
+    expect(within(suggestions).getByRole('link', { name: 'Open Characters' })).toHaveAttribute('href', '#/book/moon-rabbit/characters')
+    // an id the story uses without a card is offered too, under a readable name
+    expect(within(suggestions).getByText(/ghost/)).toBeInTheDocument()
+
+    vi.mocked(api.get).mockResolvedValue(after)
+    await userEvent.click(within(suggestions).getByRole('button', { name: 'Add Pip to Characters' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters', {
+      name: 'Pip',
+      kind: 'animal',
+      role: '',
+      description: 'a small mouse',
+    })
+    await waitFor(() => expect(onbook).toHaveBeenCalled())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Add Pip to Characters' })).not.toBeInTheDocument())
+  })
+
+  it('starts the outline and the story as jobs, and the story needs an outline', async () => {
+    vi.mocked(api.post).mockResolvedValue({ run_id: '20261206-100000-abcdef' })
+    show({ view: view({ draft: null, revision: null, revisions: [], approval: { status: 'not_approved', label: 'Not approved', revision: null } }) })
+    const write = await screen.findByRole('button', { name: 'Write story' })
+    expect(write).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Generate outline' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/story/outline')
+  })
+
+  it('writes the story from the current outline', async () => {
+    vi.mocked(api.post).mockResolvedValue({ run_id: '20261206-100000-abcdef' })
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: 'Write story' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/story/write')
+  })
+
+  it('shows a failed run and says the draft was kept; a running one locks editing', async () => {
+    const { unmount } = render(Story, {
+      bookId: 'moon-rabbit',
+      book: book(),
+      runs: [run('failed', { error: 'The model never gave a usable answer.' })],
+      onbook: vi.fn(),
+    })
+    vi.mocked(api.get).mockResolvedValue(view())
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The model never gave a usable answer.')
+    expect(alert).toHaveTextContent('Your current draft was kept')
+    unmount()
+
+    show({ runs: [run('running')] })
+    const field = await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+    expect(field).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Generate outline' })).toBeDisabled()
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent(/Working on the story/)
+  })
+
+  it('matches runs by target, not by label', async () => {
+    show({ runs: [run('running', { label: 'Pages', target: 'plan' })] })
+    expect(await screen.findByRole('textbox', { name: 'Narration, beat 1' })).toBeEnabled()
+  })
+
+  it('saves the idea behind the story through PUT story-inputs', async () => {
+    vi.mocked(api.put).mockResolvedValue(book())
+    show()
+    const premise = await screen.findByRole('textbox', { name: 'Premise' })
+    await userEvent.type(premise, 'A rabbit on the moon')
+    await userEvent.type(screen.getByRole('textbox', { name: 'Themes, one per line' }), 'friendship{Enter}courage')
+    await waitFor(
+      () =>
+        expect(api.put).toHaveBeenCalledWith(
+          '/books/moon-rabbit/story-inputs',
+          expect.objectContaining({ premise: 'A rabbit on the moon', themes: ['friendship', 'courage'] }),
+        ),
+      { timeout: 3000 },
+    )
+  })
+
+  it('disables everything that changes the book when it is read-only', async () => {
+    show({ readOnly: true, view: view({ suggested_characters: [{ ...zo, id: 'pip', name: 'Pip' }] }) })
+    expect(await screen.findByRole('textbox', { name: 'Narration, beat 1' })).toBeDisabled()
+    for (const name of ['Generate outline', 'Write story', 'Approve story', 'Add Pip to Characters']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled()
+    }
+    expect(screen.getByRole('button', { name: /Restore/ })).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: 'Premise' })).toBeDisabled()
+  })
+
+  it('shows a refused save', async () => {
+    show()
+    vi.mocked(api.put).mockRejectedValue(new ApiError(409, 'The text for this step is being generated right now.', { code: 'job_running' }))
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Narration, beat 1' }), 'x')
+    expect(await screen.findByText(/being generated right now/, {}, { timeout: 3000 })).toBeInTheDocument()
+  })
+})

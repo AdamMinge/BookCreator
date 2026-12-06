@@ -1,8 +1,16 @@
 // The one place the UI talks HTTP. Same origin; the launcher's HttpOnly cookie carries the token.
 
+/** One item of a 422 answer. Plan changes add `page_id`, the page the message is about. */
+export interface ApiDetail {
+  loc: unknown[]
+  msg: string
+  page_id?: string | null
+}
+
 export interface ApiErrorExtra {
   code?: string
   fields?: Record<string, string>
+  detail?: ApiDetail[]
 }
 
 export class ApiError extends Error {
@@ -10,6 +18,8 @@ export class ApiError extends Error {
   readonly code?: string
   /** Field messages keyed by dotted path ("generation.design_versions"); "" for the whole form. */
   readonly fields?: Record<string, string>
+  /** Every item of a 422, not only the first per field (a plan can have several per page). */
+  readonly detail?: ApiDetail[]
 
   constructor(status: number, message: string, extra: ApiErrorExtra = {}) {
     super(message)
@@ -17,6 +27,7 @@ export class ApiError extends Error {
     this.status = status
     this.code = extra.code
     this.fields = extra.fields
+    this.detail = extra.detail
   }
 }
 
@@ -62,7 +73,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const payload = (data ?? {}) as { code?: string; message?: string; detail?: unknown }
   if (response.status === 422) {
     const fields = fieldsFrom(payload.detail)
-    throw new ApiError(422, 'Some values are not valid.', { fields })
+    const detail = Array.isArray(payload.detail) ? (payload.detail as ApiDetail[]) : undefined
+    throw new ApiError(422, 'Some values are not valid.', { fields, detail })
   }
   throw new ApiError(response.status, payload.message || `The request failed (${response.status}).`, {
     code: payload.code,

@@ -227,6 +227,12 @@ def accept_stale(store: BookStore, target_key: str) -> None:
 # ---------------------------------------------------------------------- progress
 
 
+def _story_written(store: BookStore) -> bool:
+    """A story with beats; an outline alone is only the first half of the Story step."""
+    draft = store.load_revision("story")
+    return draft is not None and bool(draft.beats)
+
+
 def book_progress(store: BookStore) -> dict:
     """Where the book stands: the next unfinished step and a one-line label for it."""
     characters = store.spec.characters
@@ -242,7 +248,7 @@ def book_progress(store: BookStore) -> dict:
     if not characters or chars_ready < len(characters):
         step, done, total = "characters", chars_ready, len(characters)
         label = f"Characters {done}/{total} ready" if characters else "Add your characters"
-    elif store.state.current.get("story") is None:
+    elif not _story_written(store):
         step, done, total, label = "story", 0, 1, "Write the story"
     elif plan is None:
         step, done, total, label = "pages", 0, 1, "Plan the pages"
