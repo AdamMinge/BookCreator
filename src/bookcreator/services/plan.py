@@ -308,7 +308,7 @@ def follow_story(book: OpenBook, plan: PagePlan) -> PagePlan:
                 continue
             narration, lines = panel_text(beats, panel.beat_ids)
             if comic and len(lines) != len(panel.lines):
-                panel.bubbles = default_bubbles(panel.id, lines)
+                panel.bubbles = default_bubbles(panel.id, lines, bool(narration))
             panel.narration, panel.lines = narration, lines
     return new
 

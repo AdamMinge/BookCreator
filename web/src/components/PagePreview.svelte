@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, type Snippet } from 'svelte'
   import { api } from '../lib/api'
 
   let {
@@ -6,6 +7,7 @@
     page,
     version = 0,
     label,
+    panel,
   }: {
     bookId: string
     /** The 1-based page of the PDF; a spread shows both of its halves. */
@@ -14,6 +16,8 @@
     version?: number
     /** What the page is called, for the frame's title ("page 3"). */
     label: string
+    /** Drawn over each panel of a comic page (given the panel's id); fills the panel it is put in. */
+    panel?: Snippet<[string]>
   } = $props()
 
   // The same limits the server sends with the preview. A srcdoc frame has no response headers.
@@ -27,6 +31,8 @@
   // How big the page(s) are at 100%; measured when the frame has loaded.
   let natural = $state<{ w: number; h: number } | null>(null)
   let frame = $state<HTMLIFrameElement | undefined>()
+  // Where each comic panel is in the page, at 100%; measured with the page.
+  let panels = $state<{ id: string; left: number; top: number; width: number; height: number }[]>([])
 
   // Bumped for every request. An answer to an older request is out of date and is ignored.
   let epoch = 0
@@ -59,18 +65,30 @@
   })
 
   const WIDE = 4000 // wide enough that two pages sit side by side while they are measured
-  function measure(): void {
+  async function measure(): Promise<void> {
     const doc = frame?.contentDocument
     const pages = doc ? [...doc.querySelectorAll<HTMLElement>('.page')] : []
-    if (pages.length === 0) return
-    let w = 0
+    if (!doc || pages.length === 0) return
+    // The measuring frame is very wide and the pages sit in the middle of it: what counts is the
+    // space they take together, not where they are.
+    let left = Infinity
+    let right = 0
     let h = 0
     for (const el of pages) {
       const r = el.getBoundingClientRect()
-      w = Math.max(w, r.right)
+      left = Math.min(left, r.left)
+      right = Math.max(right, r.right)
       h = Math.max(h, r.bottom)
     }
-    if (w > 0 && h > 0) natural = { w: Math.ceil(w + MARGIN) + 2, h: Math.ceil(h + MARGIN) }
+    const w = right - left
+    if (w > 0 && h > 0) natural = { w: Math.ceil(w + 2 * MARGIN) + 2, h: Math.ceil(h + MARGIN) }
+    // While being measured the frame is very wide and the pages sit in the middle of it. The panels
+    // are measured when it has its own width, which is where they are shown.
+    await tick()
+    panels = [...doc.querySelectorAll<HTMLElement>('.panel[data-panel-id]')].map((el) => {
+      const r = el.getBoundingClientRect()
+      return { id: el.dataset.panelId ?? '', left: r.left, top: r.top, width: r.width, height: r.height }
+    })
   }
 
   const size = $derived(natural ?? { w: 820, h: 820 })
@@ -92,12 +110,19 @@
             title="Preview of {label}"
             sandbox="allow-same-origin"
             srcdoc={html}
-            onload={measure}
+            onload={() => void measure()}
             style:width="{natural ? size.w : WIDE}px"
             style:height="{size.h}px"
             style:transform="scale({scale})"
             {...{ csp: CSP }}
           ></iframe>
+          {#if panel}
+            {#each panels as p (p.id)}
+              <div class="layer" style:left="{p.left * scale}px" style:top="{p.top * scale}px" style:width="{p.width * scale}px" style:height="{p.height * scale}px">
+                {@render panel(p.id)}
+              </div>
+            {/each}
+          {/if}
         </div>
       {/if}
       {#if loading}
@@ -123,9 +148,14 @@
     opacity: 0.45;
   }
   .box {
+    position: relative;
     overflow: hidden;
     border-radius: var(--radius-sm);
     background: #cfcbc5;
+  }
+  .layer {
+    position: absolute;
+    pointer-events: none;
   }
   iframe {
     border: 0;

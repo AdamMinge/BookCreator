@@ -269,12 +269,25 @@ export interface Crop {
   zoom: number
 }
 
+/** A speech bubble in normalized panel coordinates (each 0 to 1 of the panel). */
+export interface PlanBubble {
+  id: string
+  line_index: number
+  x: number
+  y: number
+  w: number
+  h: number
+  tail_x: number
+  tail_y: number
+}
+
 export interface PlanPanel {
   id: string
   beat_ids: string[]
   illustration_id: string
   narration: string
   lines: StoryLine[]
+  bubbles?: PlanBubble[]
   crop?: Crop
   [key: string]: unknown
 }

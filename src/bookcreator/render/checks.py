@@ -9,7 +9,7 @@ export is allowed to go ahead.
 
 Codes: no_plan, missing_image, unchosen_image, stale_image, accepted_image (info: "accept as is"
 is in force, the flag is visible in Export), text_overflow, bubble_overflow, low_resolution,
-spread_alignment, empty_front_matter, missing_glyph, layout_failed.
+spread_alignment, empty_front_matter, missing_glyph, bubble_outside_safe, layout_failed.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from bookcreator.core.models import BookSpec, PagePlan
+from bookcreator.core.models import BookSpec, Illustration, PagePlan
 from bookcreator.core.staleness import illustration_status
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.render.fetch import FONT_DIR
@@ -112,8 +112,9 @@ def _check_glyphs(spec: BookSpec, plan: PagePlan, all_sheets: list[Sheet]) -> li
     return issues
 
 
-def _picture_area(spec: BookSpec, sheet: Sheet) -> tuple[float, float] | None:
-    """Width and height in mm of the area a picture is fitted to (bleed included)."""
+def _picture_area(spec: BookSpec, sheet: Sheet, panel: int = 0) -> tuple[float, float] | None:
+    """Width and height in mm of the area a picture is fitted to (bleed included); `panel` is the
+    index of the picture on a comic page."""
     box = page_box(spec)
     if sheet.kind in ("cover", "back_cover"):
         _x, _y, w, h = full_bleed(box)
@@ -127,7 +128,8 @@ def _picture_area(spec: BookSpec, sheet: Sheet) -> tuple[float, float] | None:
         slots = template_slots(sheet.page.template, box, sheet.side, spec)
     except BookError:  # a template this renderer cannot draw is reported as layout_failed
         return None
-    image = next((s for s in slots if s.kind == "image"), None)
+    images = [s for s in slots if s.kind == "image"]
+    image = images[panel] if panel < len(images) else None
     return (image.w_mm, image.h_mm) if image else None
 
 
@@ -141,6 +143,116 @@ def _dpi(path: Path, area: tuple[float, float], zoom: float):
     return (width, height), 25.4 / scale
 
 
+def _check_picture(
+    store: BookStore,
+    spec: BookSpec,
+    plan: PagePlan,
+    sheet: Sheet,
+    illustration: Illustration | None,
+    crop_zoom: float,
+    panel_index: int,
+    picture_severity: str,
+    seen: set[str],
+) -> list[dict]:
+    """The problems with one picture on a sheet: missing, not chosen, out of date, too small."""
+    if illustration is None or illustration.id in seen:
+        return []
+    seen.add(illustration.id)
+    issues: list[dict] = []
+    key = f"illustration/{illustration.id}"
+    name = scene_name(plan, illustration)
+    found = selected_picture(store, illustration.id)
+    if found is None:
+        if store.selected(key) is not None:
+            message = f"{name}: the chosen picture file is missing from the book"
+            code = "missing_image"
+        elif store.candidates(key):
+            message = f"{name}: no version is chosen yet"
+            code = "unchosen_image"
+        else:
+            message = f"{name} has no picture yet"
+            code = "missing_image"
+        return [issue(code, picture_severity, message, "illustrations", key, sheet.page_id)]
+    status = illustration_status(store, illustration.id)
+    if status == "stale":
+        issues.append(
+            issue(
+                "stale_image",
+                picture_severity,
+                f"{name}: the chosen picture is out of date (the scene or its characters "
+                "changed after it was made)",
+                "illustrations",
+                key,
+                sheet.page_id,
+            )
+        )
+    elif status == "accepted":
+        issues.append(
+            issue(
+                "accepted_image",
+                "info",
+                f"{name}: the chosen picture is out of date but accepted as it is",
+                "illustrations",
+                key,
+                sheet.page_id,
+            )
+        )
+    area = _picture_area(spec, sheet, panel_index)
+    measured = _dpi(found[1], area, crop_zoom) if area else None
+    if measured is not None and measured[1] < PRINT_DPI * MIN_DPI_FRACTION:
+        (width, height), dpi = measured
+        issues.append(
+            issue(
+                "low_resolution",
+                "warning",
+                f"{name}: the picture is {width}x{height} px, about {dpi:.0f} dpi at print "
+                f"size ({PRINT_DPI} dpi is recommended). It will print softer.",
+                "illustrations",
+                key,
+                sheet.page_id,
+                source_px=[width, height],
+                effective_dpi=round(dpi, 1),
+                target_dpi=PRINT_DPI,
+            )
+        )
+    return issues
+
+
+def _check_bubbles(spec: BookSpec, all_sheets: list[Sheet]) -> list[dict]:
+    """A bubble whose body is mostly outside the page's safe margin is cut off, or nearly, in
+    print: a warning for each such bubble."""
+    box = page_box(spec)
+    issues = []
+    for sheet in all_sheets:
+        page = sheet.page
+        if sheet.kind != "content" or page is None or not page.template.startswith("comic_"):
+            continue
+        slots = template_slots(page.template, box, sheet.side, spec, panel_ids=[p.id for p in page.panels])
+        for panel, slot in zip(page.panels, slots, strict=False):
+            for bubble in panel.bubbles:
+                x, y = slot.x_mm + bubble.x * slot.w_mm, slot.y_mm + bubble.y * slot.h_mm
+                w, h = bubble.w * slot.w_mm, bubble.h * slot.h_mm
+                across = min(x + w, box.trim_w_mm - box.safe_mm) - max(x, box.safe_mm)
+                down = min(y + h, box.trim_h_mm - box.safe_mm) - max(y, box.safe_mm)
+                inside = max(across, 0.0) * max(down, 0.0)
+                if w * h > 0 and inside < 0.5 * w * h:
+                    issues.append(
+                        issue(
+                            "bubble_outside_safe",
+                            "warning",
+                            f"A speech bubble on {page.id} is mostly outside the safe margin "
+                            f"({box.safe_mm:g} mm from the edge of the page) and may be trimmed. "
+                            "Drag it further in.",
+                            "layout",
+                            f"page/{page.id}",
+                            page.id,
+                            panel_id=panel.id,
+                            bubble_id=bubble.id,
+                        )
+                    )
+    return issues
+
+
 def check_book(store: BookStore, draft: bool = False) -> list[dict]:
     spec = store.spec
     plan = store.load_revision("plan")
@@ -152,8 +264,8 @@ def check_book(store: BookStore, draft: bool = False) -> list[dict]:
     seen: set[str] = set()
 
     for sheet in all_sheets:
-        illustration = None
-        crop_zoom = 1.0
+        # the pictures of this sheet: (illustration, crop zoom, index of the panel)
+        pictures: list[tuple[Illustration | None, float, int]] = []
         if sheet.kind in ("cover", "back_cover"):
             illustration = illustration_of(plan, sheet.kind)
             if illustration is None:
@@ -170,71 +282,15 @@ def check_book(store: BookStore, draft: bool = False) -> list[dict]:
                     )
                 )
                 continue
+            pictures.append((illustration, 1.0, 0))
         elif sheet.kind == "content" and sheet.page is not None:
-            panel = sheet.page.panels[0] if sheet.page.panels else None
-            if panel is None:
-                continue
-            illustration = next((i for i in plan.illustrations if i.id == panel.illustration_id), None)
-            crop_zoom = panel.crop.zoom
-        if illustration is None or illustration.id in seen:
-            continue
-        seen.add(illustration.id)
-        key = f"illustration/{illustration.id}"
-        name = scene_name(plan, illustration)
-        found = selected_picture(store, illustration.id)
-        if found is None:
-            if store.selected(key) is not None:
-                message = f"{name}: the chosen picture file is missing from the book"
-                code = "missing_image"
-            elif store.candidates(key):
-                message = f"{name}: no version is chosen yet"
-                code = "unchosen_image"
-            else:
-                message = f"{name} has no picture yet"
-                code = "missing_image"
-            issues.append(issue(code, picture_severity, message, "illustrations", key, sheet.page_id))
-            continue
-        status = illustration_status(store, illustration.id)
-        if status == "stale":
-            issues.append(
-                issue(
-                    "stale_image",
-                    picture_severity,
-                    f"{name}: the chosen picture is out of date (the scene or its characters "
-                    "changed after it was made)",
-                    "illustrations",
-                    key,
-                    sheet.page_id,
-                )
-            )
-        elif status == "accepted":
-            issues.append(
-                issue(
-                    "accepted_image",
-                    "info",
-                    f"{name}: the chosen picture is out of date but accepted as it is",
-                    "illustrations",
-                    key,
-                    sheet.page_id,
-                )
-            )
-        area = _picture_area(spec, sheet)
-        measured = _dpi(found[1], area, crop_zoom) if area else None
-        if measured is not None and measured[1] < PRINT_DPI * MIN_DPI_FRACTION:
-            (width, height), dpi = measured
-            issues.append(
-                issue(
-                    "low_resolution",
-                    "warning",
-                    f"{name}: the picture is {width}x{height} px, about {dpi:.0f} dpi at print "
-                    f"size ({PRINT_DPI} dpi is recommended). It will print softer.",
-                    "illustrations",
-                    key,
-                    sheet.page_id,
-                    source_px=[width, height],
-                    effective_dpi=round(dpi, 1),
-                    target_dpi=PRINT_DPI,
-                )
+            comic = sheet.page.template.startswith("comic_")
+            for index, panel in enumerate(sheet.page.panels if comic else sheet.page.panels[:1]):
+                found_ill = next((i for i in plan.illustrations if i.id == panel.illustration_id), None)
+                pictures.append((found_ill, panel.crop.zoom, index))
+        for illustration, crop_zoom, panel_index in pictures:
+            issues += _check_picture(
+                store, spec, plan, sheet, illustration, crop_zoom, panel_index, picture_severity, seen
             )
 
     # spreads need facing pages
@@ -269,6 +325,7 @@ def check_book(store: BookStore, draft: bool = False) -> list[dict]:
             )
 
     issues += _check_glyphs(spec, plan, all_sheets)
+    issues += _check_bubbles(spec, all_sheets)
 
     try:
         _sizes, overflow = fitted(store)

@@ -53,6 +53,10 @@ class FakeStoryLLM:
 
     def _outline(self, user: str) -> str:
         count = int((re.search(r"about (\d+) beats", user) or re.search(r"between (\d+) and", user)).group(1))
+        if "(kind: comic)" in user:  # two panels to a page, so that the comic pages have panels to lay out
+            pages = int(re.search(r"Content pages: exactly (\d+)", user).group(1))
+            high = int(re.search(r"between \d+ and (\d+) beats", user).group(1))
+            count = min(high, max(count, 2 * pages))
         count = max(1, count)
         return json.dumps(
             {
@@ -88,19 +92,35 @@ class FakeStoryLLM:
         per_page = [[] for _ in range(wanted)]
         for index, beat in enumerate(beats):  # in order, spread as evenly as possible
             per_page[min(index * wanted // max(len(beats), 1), wanted - 1)].append(beat["id"])
-        pages = [
-            {
-                "template": template,
-                "panels": [
-                    {
-                        "beats": ids,
-                        "illustration": {"description": f"A cheerful scene for page {n}, with plenty of detail"},
-                    }
-                ],
-            }
-            for n, ids in enumerate(per_page, start=1)
-            if ids
-        ]
+        if template.startswith("comic_"):  # one panel for each beat of a page
+            pages = [
+                {
+                    "template": f"comic_{len(ids)}",
+                    "panels": [
+                        {
+                            "beats": [beat_id],
+                            "illustration": {"description": f"A cheerful scene for page {n}, panel {q}, with plenty of detail"},
+                        }
+                        for q, beat_id in enumerate(ids, start=1)
+                    ],
+                }
+                for n, ids in enumerate(per_page, start=1)
+                if ids
+            ]
+        else:
+            pages = [
+                {
+                    "template": template,
+                    "panels": [
+                        {
+                            "beats": ids,
+                            "illustration": {"description": f"A cheerful scene for page {n}, with plenty of detail"},
+                        }
+                    ],
+                }
+                for n, ids in enumerate(per_page, start=1)
+                if ids
+            ]
         return json.dumps({"pages": pages, "cover": {"description": "A bright cover picture"}, "back_cover": {"description": "A calm back cover"}})
 
 

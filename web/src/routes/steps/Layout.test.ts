@@ -8,7 +8,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
 }))
 
 import { api, ApiError } from '../../lib/api'
-import type { BookPayload, JobRun, LayoutView } from '../../lib/types'
+import type { BookPayload, JobRun, LayoutView, PlanBubble } from '../../lib/types'
 import { makePayload, makeSpec } from '../../test-fixtures'
 import Layout from './Layout.svelte'
 
@@ -411,5 +411,188 @@ describe('Layout', () => {
     render(Layout, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn(), focus: 'page/page-2' })
     await waitFor(() => expect(api.text).toHaveBeenCalledWith('/books/moon-rabbit/preview?page=4'))
     expect(screen.getByRole('button', { name: /Page 2/ })).toHaveAttribute('aria-current', 'true')
+  })
+})
+
+// ------------------------------------------------------------------------ comic bubbles
+
+const bubbleOf = (id: number, over: Partial<PlanBubble> = {}): PlanBubble => ({
+  id: `bubble-${id}`, line_index: id - 1, x: 0.1, y: 0.2, w: 0.4, h: 0.2, tail_x: 0.5, tail_y: 0.8, ...over,
+})
+
+function comicBook(readOnly = false): BookPayload {
+  const payload = book(readOnly)
+  payload.spec.format.kind = 'comic'
+  payload.spec.format.templates = ['comic_1', 'comic_2', 'comic_3', 'comic_4']
+  return payload
+}
+
+function comicView(over: Partial<LayoutView> = {}): LayoutView {
+  const panel = (n: number, bubbles: PlanBubble[]) => ({
+    id: `panel-${n}`, beat_ids: [`b${n}`], illustration_id: `ill-${n}`, narration: `Opis ${n}`,
+    lines: bubbles.map((_b, i) => ({ speaker: 'max', text: `Kwestia ${n}.${i + 1}` })), bubbles, crop: { ...crop },
+  })
+  return {
+    ...view(),
+    plan: {
+      pages: [{ id: 'page-1', template: 'comic_2', panels: [panel(1, [bubbleOf(1), bubbleOf(2, { x: 0.5, y: 0.5 })]), panel(2, [bubbleOf(3)])] }],
+      illustrations: [1, 2].map((n) => ({ id: `ill-${n}`, kind: 'scene' as const, description: `Scene ${n}`, cast: [], aspect_ratio: 1.4 })),
+    },
+    beats: {
+      'panel-1': [{ id: 'b1', narration: 'Opis 1', lines: [{ speaker: 'max', text: 'Kwestia 1.1' }, { speaker: 'max', text: 'Kwestia 1.2' }] }],
+      'panel-2': [{ id: 'b2', narration: 'Opis 2', lines: [{ speaker: 'max', text: 'Kwestia 2.1' }] }],
+    },
+    pages: [
+      { number: 1, kind: 'cover', page_id: 'cover', side: 'right', half: null },
+      { number: 2, kind: 'content', page_id: 'page-1', side: 'left', half: null },
+    ],
+    pictures: { 'ill-1': { path: 'images/illustration-ill-1/c1.png', status: 'fresh' }, 'ill-2': null },
+    book: comicBook(),
+    ...over,
+  }
+}
+
+/** The preview frame of a comic page, with its two panels at known places once it has loaded. */
+async function previewLoaded(): Promise<void> {
+  const frame = (await screen.findByTitle(/^Preview of/)) as HTMLIFrameElement
+  await waitFor(() => expect(frame.srcdoc).toBe(HTML))
+  const doc = new DOMParser().parseFromString(
+    '<section class="page"></section><div class="panel" data-panel-id="panel-1"></div><div class="panel" data-panel-id="panel-2"></div>',
+    'text/html',
+  )
+  const rect = (left: number, top: number) => ({ left, top, width: 400, height: 200, right: left + 400, bottom: top + 200, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+  doc.querySelectorAll<HTMLElement>('.panel').forEach((el) => {
+    el.getBoundingClientRect = () => (el.dataset.panelId === 'panel-1' ? rect(20, 20) : rect(20, 240))
+  })
+  doc.querySelector<HTMLElement>('.page')!.getBoundingClientRect = () => rect(0, 0)
+  Object.defineProperty(frame, 'contentDocument', { value: doc, configurable: true })
+  await fireEvent.load(frame)
+}
+
+function showComic(options: { readOnly?: boolean; view?: LayoutView } = {}) {
+  vi.mocked(api.get).mockResolvedValue(options.view ?? comicView())
+  vi.mocked(api.text).mockResolvedValue(HTML)
+  const onbook = vi.fn()
+  render(Layout, { bookId: 'moon-rabbit', book: comicBook(options.readOnly), runs: [], onbook })
+  return onbook
+}
+
+const bubbleBody = (n: number, where = 'page 1, panel 1') => screen.getByRole('button', { name: new RegExp(`^Speech bubble ${n} on ${where}`) })
+const bubblePuts = () => puts().filter((p) => (p.body as { bubbles?: unknown }).bubbles !== undefined)
+
+describe('Layout, comic bubbles', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    sizeFrames()
+  })
+
+  it('puts a handle for each bubble over its own panel of the preview', async () => {
+    showComic()
+    await previewLoaded()
+    expect(bubbleBody(1)).toBeInTheDocument()
+    expect(bubbleBody(2)).toBeInTheDocument()
+    expect(bubbleBody(1, 'page 1, panel 2')).toBeInTheDocument() // the third bubble, in the second panel
+    expect(screen.getAllByRole('button', { name: /^Tail of speech bubble/ })).toHaveLength(3)
+  })
+
+  it('a drag saves the whole list of the panel, clamped inside it, and the preview is made again', async () => {
+    const dragged = comicView()
+    dragged.plan!.pages[0].panels[0].bubbles = [bubbleOf(1, { x: 0.6, y: 0.8 }), bubbleOf(2, { x: 0.5, y: 0.5 })]
+    vi.mocked(api.put).mockResolvedValue(dragged)
+    const onbook = showComic()
+    await previewLoaded()
+    const before = vi.mocked(api.text).mock.calls.length
+    await fireEvent.pointerDown(bubbleBody(1), { clientX: 60, clientY: 30, pointerId: 1 })
+    await fireEvent.pointerMove(bubbleBody(1), { clientX: 900, clientY: 900, pointerId: 1 })
+    await fireEvent.pointerUp(bubbleBody(1), { clientX: 900, clientY: 900, pointerId: 1 })
+    await waitFor(() => expect(bubblePuts()).toHaveLength(1))
+    expect(bubblePuts()[0]).toEqual({
+      path: '/books/moon-rabbit/layout/panels/panel-1',
+      body: { bubbles: [bubbleOf(1, { x: 0.6, y: 0.8 }), bubbleOf(2, { x: 0.5, y: 0.5 })] },
+    })
+    await waitFor(() => expect(vi.mocked(api.text).mock.calls.length).toBeGreaterThan(before))
+    expect(onbook).toHaveBeenCalled()
+  })
+
+  it('a bubble drag can be undone and redone, through the same route', async () => {
+    vi.mocked(api.put).mockResolvedValue(comicView())
+    showComic()
+    await previewLoaded()
+    await fireEvent.pointerDown(bubbleBody(1), { clientX: 60, clientY: 30, pointerId: 1 })
+    await fireEvent.pointerMove(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    await fireEvent.pointerUp(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    await waitFor(() => expect(bubblePuts()).toHaveLength(1))
+    const moved = (bubblePuts()[0].body as { bubbles: PlanBubble[] }).bubbles
+    expect(moved[0]).toMatchObject({ x: 0.3, y: 0.4 })
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(bubblePuts()).toHaveLength(2))
+    expect(bubblePuts()[1]).toEqual({
+      path: '/books/moon-rabbit/layout/panels/panel-1',
+      body: { bubbles: [bubbleOf(1), bubbleOf(2, { x: 0.5, y: 0.5 })] },
+    })
+    await userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
+    await waitFor(() => expect(bubblePuts()).toHaveLength(3))
+    expect(bubblePuts()[2].body).toEqual({ bubbles: moved })
+  })
+
+  it('a bubble undo the server refuses (409) leaves the bubbles as the server has them, with the reason', async () => {
+    vi.mocked(api.put).mockResolvedValueOnce(comicView())
+    showComic()
+    await previewLoaded()
+    await fireEvent.pointerDown(bubbleBody(1), { clientX: 60, clientY: 30, pointerId: 1 })
+    await fireEvent.pointerMove(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    await fireEvent.pointerUp(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    await waitFor(() => expect(bubblePuts()).toHaveLength(1))
+    expect(bubbleBody(1).style.left).toBe('30%')
+
+    vi.mocked(api.put).mockRejectedValueOnce(new ApiError(409, 'The text for this step is being generated right now.', { code: 'job_running' }))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('being generated right now')
+    expect(bubbleBody(1).style.left).toBe('30%') // the server still has the dragged place
+    await new Promise((r) => setTimeout(r, 700))
+    expect(bubblePuts()).toHaveLength(2) // nothing left over to send the undone place later
+  })
+
+  it('a drag the server refuses (422) shows the reason and puts the bubble back', async () => {
+    vi.mocked(api.put).mockRejectedValueOnce(
+      new ApiError(422, 'Some values are not valid.', { detail: [{ loc: [], msg: 'panel panel-1: bubble bubble-1 line_index 0 has no matching line', page_id: 'page-1' }] }),
+    )
+    showComic()
+    await previewLoaded()
+    await fireEvent.pointerDown(bubbleBody(1), { clientX: 60, clientY: 30, pointerId: 1 })
+    await fireEvent.pointerMove(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    expect(bubbleBody(1).style.left).toBe('30%')
+    await fireEvent.pointerUp(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    expect(await screen.findByRole('alert')).toHaveTextContent('has no matching line')
+    expect(bubbleBody(1).style.left).toBe('10%')
+    expect(bubbleBody(1).style.top).toBe('20%')
+  })
+
+  it('a read-only book shows the bubbles but cannot move them', async () => {
+    showComic({ readOnly: true })
+    await previewLoaded()
+    expect(bubbleBody(1)).toBeDisabled()
+    expect(screen.getAllByRole('button', { name: /^Tail of speech bubble/ })[0]).toBeDisabled()
+    await fireEvent.pointerDown(bubbleBody(1), { clientX: 60, clientY: 30, pointerId: 1 })
+    await fireEvent.pointerMove(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    await fireEvent.pointerUp(bubbleBody(1), { clientX: 100, clientY: 50, pointerId: 1 })
+    expect(api.put).not.toHaveBeenCalled()
+  })
+
+  it('new default bubbles the server made for a changed number of lines replace the ones on screen', async () => {
+    const answer = comicView()
+    answer.plan!.pages[0].panels[0].bubbles = [bubbleOf(1, { x: 0.04 }), bubbleOf(2, { x: 0.52 }), bubbleOf(3, { x: 0.04, y: 0.44 })]
+    answer.plan!.pages[0].panels[0].lines.push({ speaker: 'max', text: 'Kwestia 1.2' }, { speaker: 'max', text: 'Nowa' })
+    vi.mocked(api.put).mockResolvedValue(answer)
+    showComic()
+    await previewLoaded()
+    expect(screen.queryByRole('button', { name: /^Speech bubble 3 on page 1, panel 1/ })).not.toBeInTheDocument()
+    await userEvent.click(screen.getAllByRole('button', { name: 'Add a line' })[0])
+    await userEvent.type(screen.getAllByRole('textbox', { name: 'Line 3 text' })[0], 'Nowa')
+    await userEvent.tab()
+    await waitFor(() => expect(puts().some((p) => p.path.endsWith('/text'))).toBe(true))
+    expect(await screen.findByRole('button', { name: /^Speech bubble 3 on page 1, panel 1/ })).toBeInTheDocument()
+    expect(bubbleBody(1).style.left).toBe('4%')
   })
 })

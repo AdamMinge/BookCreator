@@ -10,6 +10,7 @@ only choose which templates a book may use.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -29,6 +30,9 @@ IMAGE_BESIDE_FRACTION = 0.55
 GAP_MM = 6.0  # between a picture and its text
 CAPTION_FRACTION = 0.25  # height of the caption box over a full-page picture
 SPREAD_TEXT_SIDE: Side = "right"  # the half of a two-page spread that carries the text
+COMIC_MARGIN_MM = 5.0  # between the panels and the edge of the trimmed page
+COMIC_CAPTION_BAND = 0.18  # share of a panel's height that its caption box takes at the top
+COMIC_CAPTION_INSET_MM = 2.0  # the caption box sits this far inside its panel
 
 
 @dataclass(frozen=True)
@@ -89,15 +93,64 @@ def _caption(box: PageBox, side: Side) -> Slot:
     return Slot("caption", x, box.trim_h_mm - box.safe_mm - h, w, h)
 
 
+def comic_panels(
+    template: TemplateId, box: PageBox, side: Side, spec: BookSpec
+) -> list[tuple[float, float, float, float]]:
+    """`(x, y, w, h)` of each panel of a comic page, in reading order.
+
+    The panels fill the page inside a margin (a little more on the side of the spine), with the
+    format's gutter between them. The first panel is on the left, or on the right when the book
+    is read right to left (the order stays the same, the positions are mirrored)."""
+    comic = spec.format.comic
+    gutter = comic.gutter_mm if comic else 4.0
+    rtl = bool(comic and comic.reading == "rtl")
+    left = COMIC_MARGIN_MM + (GUTTER_EXTRA_MM if side == "right" else 0.0)
+    right = COMIC_MARGIN_MM + (GUTTER_EXTRA_MM if side == "left" else 0.0)
+    top = COMIC_MARGIN_MM
+    width = box.trim_w_mm - left - right
+    height = box.trim_h_mm - 2 * top
+    rows = (height - gutter) / 2
+    cols = (width - gutter) / 2
+    if template == "comic_1":
+        cells = [(left, top, width, height)]
+    elif template == "comic_2":
+        cells = [(left, top, width, rows), (left, top + rows + gutter, width, rows)]
+    elif template == "comic_3":
+        cells = [
+            (left, top, width, rows),
+            (left, top + rows + gutter, cols, rows),
+            (left + cols + gutter, top + rows + gutter, cols, rows),
+        ]
+    elif template == "comic_4":
+        cells = [
+            (left, top, cols, rows),
+            (left + cols + gutter, top, cols, rows),
+            (left, top + rows + gutter, cols, rows),
+            (left + cols + gutter, top + rows + gutter, cols, rows),
+        ]
+    else:
+        raise BookError(f"The template {template} cannot be drawn by the comic renderer")
+    if rtl:  # mirror inside the panel area, keeping the margins where they are
+        cells = [(left + width - (x - left) - w, y, w, h) for x, y, w, h in cells]
+    return cells
+
+
 def template_slots(
     template: TemplateId,
     box: PageBox,
     side: Side,
     spec: BookSpec,
     text_side: Side = SPREAD_TEXT_SIDE,
+    panel_ids: Sequence[str] = (),
 ) -> list[Slot]:
-    """The slots of one page. For `spread`, `side` is the half of the spread this page shows."""
+    """The slots of one page. For `spread`, `side` is the half of the spread this page shows.
+    A comic page has one `image` slot per panel, in reading order, named by `panel_ids`."""
     b, width, height = box.bleed_mm, box.trim_w_mm, box.trim_h_mm
+    if template.startswith("comic_"):
+        return [
+            Slot("image", x, y, w, h, panel_ids[i] if i < len(panel_ids) else None)
+            for i, (x, y, w, h) in enumerate(comic_panels(template, box, side, spec))
+        ]
     x0, y0, fw, fh = full_bleed(box)
     if template == "image_above_text":
         image_h = height * IMAGE_ABOVE_FRACTION

@@ -74,6 +74,8 @@ def export_fingerprint(store: BookStore) -> str:
             "crops": {
                 panel.id: panel.crop.model_dump() for page in plan.pages for panel in page.panels
             },
+            # gutters and reading direction move the panels (bubbles are in the plan revision)
+            "comic": spec.format.comic.model_dump() if spec.format.comic else None,
             "page": {
                 "size": list(spec.format.page_sizes[spec.page_size]),
                 "bleed": spec.format.bleed_mm,

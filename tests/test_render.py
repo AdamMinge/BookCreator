@@ -546,12 +546,13 @@ def test_no_plan_is_one_clear_issue(store):
         render_html(store, "print")
 
 
-def test_a_template_the_renderer_cannot_draw_is_one_error(store):
+def test_a_page_the_renderer_cannot_draw_is_one_error(store):
+    # comic pages are drawn now (see test_comics.py); a template that wants two panels, given one, is not
     plan = seed(store, count=1, size=SMALL)
-    plan.pages[0].template = "comic_1"
+    plan.pages[0].template = "comic_2"
     store.save_revision("plan", plan)
     found = [i for i in check_book(store) if i["code"] == "layout_failed"]
-    assert len(found) == 1 and found[0]["severity"] == "error" and "comic_1" in found[0]["message"]
+    assert len(found) == 1 and found[0]["severity"] == "error" and "comic_2" in found[0]["message"]
 
 
 def test_rendering_logs_no_warnings(store, caplog):

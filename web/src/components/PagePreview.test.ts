@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -72,5 +73,85 @@ describe('PagePreview', () => {
     render(PagePreview, { bookId: 'a', page: null, version: 0, label: 'page 1' })
     expect(api.text).not.toHaveBeenCalled()
     expect(screen.getByText('Choose a page to preview.')).toBeInTheDocument()
+  })
+
+  it('sizes the frame to the page itself, though the pages sit in the middle of the wide measuring frame', async () => {
+    vi.mocked(api.text).mockResolvedValue('<p>one</p>')
+    render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1' })
+    await waitFor(() => expect(frame().srcdoc).toBe('<p>one</p>'))
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+    const doc = new DOMParser().parseFromString('<section class="page"></section><section class="page"></section>', 'text/html')
+    const [one, two] = [...doc.querySelectorAll<HTMLElement>('.page')]
+    one.getBoundingClientRect = () => rect(1000, 30, 400, 600) // a spread, in the middle of 4000 px
+    two.getBoundingClientRect = () => rect(1445, 30, 400, 600)
+    Object.defineProperty(frame(), 'contentDocument', { value: doc, configurable: true })
+    await fireEvent.load(frame())
+    await waitFor(() => expect(frame().style.width).toBe('907px')) // 845 wide + 30 margin each side + 2, not 1845 + 30 + 2
+    expect(frame().style.height).toBe('660px')
+  })
+
+  describe('over the panels of a comic page', () => {
+    const overlay = createRawSnippet<[string]>((id) => ({ render: () => `<span data-testid="over">${id()}</span>` }))
+
+    /** A frame whose document has two panels at known places, as a page of the preview does. */
+    async function loaded(props: Record<string, unknown> = {}) {
+      vi.mocked(api.text).mockResolvedValue('<p>one</p>')
+      render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay, ...props })
+      await waitFor(() => expect(frame().srcdoc).toBe('<p>one</p>'))
+      const doc = new DOMParser().parseFromString(
+        '<section class="page"></section><div class="panel" data-panel-id="panel-1-1"></div><div class="panel" data-panel-id="panel-1-2"></div><svg data-panel-id="panel-1-1"></svg>',
+        'text/html',
+      )
+      const rect = (left: number, top: number, width: number, height: number) =>
+        ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+      const boxes: Record<string, DOMRect> = { 'panel-1-1': rect(20, 40, 300, 200), 'panel-1-2': rect(20, 260, 300, 200) }
+      doc.querySelectorAll<HTMLElement>('.panel').forEach((el) => {
+        el.getBoundingClientRect = () => boxes[el.dataset.panelId!]
+      })
+      doc.querySelector<HTMLElement>('.page')!.getBoundingClientRect = () => rect(10, 10, 400, 600)
+      Object.defineProperty(frame(), 'contentDocument', { value: doc, configurable: true })
+      await fireEvent.load(frame())
+    }
+
+    it('puts what it is given over each panel, in the scale of the preview', async () => {
+      await loaded()
+      const layers = document.querySelectorAll<HTMLElement>('.layer')
+      expect(layers).toHaveLength(2) // the bubbles svg with the same id is not a panel
+      expect([...layers].map((l) => l.textContent)).toEqual(['panel-1-1', 'panel-1-2'])
+      const scale = Number(/scale\(([\d.]+)\)/.exec(frame().style.transform)?.[1])
+      expect(scale).toBeGreaterThan(0)
+      expect(parseFloat(layers[0].style.left)).toBeCloseTo(20 * scale, 1)
+      expect(parseFloat(layers[0].style.top)).toBeCloseTo(40 * scale, 1)
+      expect(parseFloat(layers[0].style.width)).toBeCloseTo(300 * scale, 1)
+      expect(parseFloat(layers[1].style.top)).toBeCloseTo(260 * scale, 1)
+    })
+
+    it('measures the panels once the frame has its final width, because the pages sit in the middle of it', async () => {
+      vi.mocked(api.text).mockResolvedValue('<p>one</p>')
+      render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay })
+      await waitFor(() => expect(frame().srcdoc).toBe('<p>one</p>'))
+      const rect = (left: number, top: number, width: number, height: number) =>
+        ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+      const doc = new DOMParser().parseFromString('<section class="page"></section><div class="panel" data-panel-id="panel-1-1"></div>', 'text/html')
+      // while the frame is as wide as the measuring frame the page is centred far to the right
+      const shifted = () => (frame().style.width === '4000px' ? 1900 : 0)
+      doc.querySelector<HTMLElement>('.page')!.getBoundingClientRect = () => rect(shifted() + 10, 10, 400, 600)
+      doc.querySelector<HTMLElement>('.panel')!.getBoundingClientRect = () => rect(shifted() + 20, 40, 300, 200)
+      Object.defineProperty(frame(), 'contentDocument', { value: doc, configurable: true })
+      await fireEvent.load(frame())
+      const layer = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('.layer')
+        expect(found).not.toBeNull()
+        return found!
+      })
+      const scale = Number(/scale\(([\d.]+)\)/.exec(frame().style.transform)?.[1])
+      expect(parseFloat(layer.style.left)).toBeCloseTo(20 * scale, 1) // not (1900 + 20) * scale
+    })
+
+    it('draws nothing over the page when it is not given anything to draw', async () => {
+      await loaded({ panel: undefined })
+      expect(document.querySelectorAll('.layer')).toHaveLength(0)
+    })
   })
 })

@@ -413,6 +413,8 @@ _TEMPLATE_HELP = {
 BUBBLE_W, BUBBLE_H = 0.44, 0.2
 BUBBLE_LEFT_X, BUBBLE_RIGHT_X = 0.04, 0.52
 BUBBLE_TOP, BUBBLE_ROW = 0.04, 0.22
+# A caption box takes the top of a panel (`render.geometry.COMIC_CAPTION_BAND`); the first bubbles go below it.
+BUBBLE_TOP_UNDER_CAPTION = 0.22
 
 
 def _aspect(template: str, index: int, width: float, height: float) -> float:
@@ -446,13 +448,15 @@ def panel_aspect(spec: BookSpec, template: str, index: int) -> float:
     return _aspect(template, index, width, height)
 
 
-def default_bubbles(panel_id: str, lines: list[Line]) -> list[Bubble]:
-    """Conservative first positions: top area, alternating sides, tail toward the panel centre."""
+def default_bubbles(panel_id: str, lines: list[Line], caption: bool = False) -> list[Bubble]:
+    """Conservative first positions: top area (below the caption box when the panel has narration),
+    alternating sides, tail toward the panel centre."""
+    top = BUBBLE_TOP_UNDER_CAPTION if caption else BUBBLE_TOP
     bubbles = []
     for i in range(len(lines)):
         right = i % 2 == 1
         x = BUBBLE_RIGHT_X if right else BUBBLE_LEFT_X
-        y = min(BUBBLE_TOP + (i // 2) * BUBBLE_ROW, 1 - BUBBLE_H)
+        y = min(top + (i // 2) * BUBBLE_ROW, 1 - BUBBLE_H)
         bubbles.append(
             Bubble(id=f"bubble-{i + 1}", line_index=i, x=x, y=y, w=BUBBLE_W, h=BUBBLE_H,
                    tail_x=0.5, tail_y=0.5)
@@ -564,7 +568,7 @@ Answer with this JSON shape:
                 panels.append(Panel(
                     id=panel_id, beat_ids=beat_ids, illustration_id=illustration_id,
                     narration=narration, lines=lines,
-                    bubbles=default_bubbles(panel_id, lines) if spec.format.kind == "comic" else []))
+                    bubbles=default_bubbles(panel_id, lines, bool(narration)) if spec.format.kind == "comic" else []))
             pages.append(Page(id=f"page-{p}", template=template, panels=panels))
         for kind, key, ill_id in [("cover", "cover", "cover")] + ([("back_cover", "back_cover", "back-cover")] if back else []):
             description, cast = _illustration(spec, body.get(key), key.replace("_", " "), [])

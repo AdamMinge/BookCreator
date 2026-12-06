@@ -20,10 +20,13 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from bookcreator.core.models import BookSpec, Candidate, Crop, Illustration, Line, PagePlan
+from bookcreator.core.models import BookSpec, Bubble, Candidate, Crop, Illustration, Line, PagePlan, Panel
 from bookcreator.core.store import BookError, BookStore
+from bookcreator.render.bubbles import body_of, panel_svg, text_box
 from bookcreator.render.fetch import FONT_URL
 from bookcreator.render.geometry import (
+    COMIC_CAPTION_BAND,
+    COMIC_CAPTION_INSET_MM,
     PageBox,
     Sheet,
     Slot,
@@ -35,6 +38,7 @@ from bookcreator.render.geometry import (
     text_span,
 )
 from bookcreator.services.illustrations import scene_name
+from bookcreator.story.planner import default_bubbles
 
 Mode = Literal["preview", "print"]
 
@@ -116,6 +120,11 @@ body{{font-family:"{family}",{generic};font-size:{pt(typo.body_pt)};line-height:
 .placeholder{{box-sizing:border-box;width:100%;height:100%;border:0.6mm dashed #8a8580;background:#ece8e2;color:#5b5650;text-align:center;padding:4mm;font-family:"BookSans",sans-serif;font-size:11pt}}
 .text,.caption{{overflow:visible;overflow-wrap:anywhere;word-break:normal;text-align:left}}
 .caption{{background:rgba(255,255,255,0.88);padding:3mm;border-radius:3mm}}
+.panel{{border:0.5mm solid #1d1b1a}}
+.bubbles{{position:absolute;margin:0;overflow:visible}}
+.bubble-text{{display:flex;align-items:center;justify-content:center;overflow:visible;overflow-wrap:anywhere;text-align:center}}
+.bubble-text .fit-inner{{width:100%}}
+.comic-caption{{background:rgba(255,255,255,0.92);border:0.4mm solid #1d1b1a;border-radius:0;padding:1.5mm}}
 .fit-inner p{{margin:0 0 0.5em 0}}
 .fit-inner p:last-child{{margin-bottom:0}}
 .fit-inner .who{{font-weight:700}}
@@ -150,10 +159,17 @@ class _Builder:
         self.images[url] = rel
         return url
 
+    @staticmethod
+    def frame(slot: Slot) -> str:
+        """The class and attributes of a picture's frame: a comic panel also has an outline and its id."""
+        if slot.panel_id is None:
+            return 'class="slot art"'
+        return f'class="slot art panel" data-panel-id="{esc(slot.panel_id)}"'
+
     def placeholder(self, illustration: Illustration | None, label: str, slot: Slot) -> str:
         note = f"{label}: no picture yet" if illustration is not None else f"{label}: not planned"
         return (
-            f'<div class="slot art" style="{self.place(slot)}">'
+            f'<div {self.frame(slot)} style="{self.place(slot)}">'
             f'<div class="placeholder">{esc(note)}</div></div>'
         )
 
@@ -195,7 +211,7 @@ class _Builder:
             img = f'<img class="pic spread" src="{esc(url)}" alt="" style="{style}">'
         else:
             img = f'<img class="pic" src="{esc(url)}" alt="" style="{style}">'
-        return f'<div class="slot art" style="{self.place(slot)}">{img}</div>'
+        return f'<div {self.frame(slot)} style="{self.place(slot)}">{img}</div>'
 
     # ----------------------------------------------------------------------- text
 
@@ -208,14 +224,16 @@ class _Builder:
         *,
         maximum: float | None = None,
         classes: str = "",
+        fit_kind: str | None = None,
     ) -> str:
         top = self.body_pt if maximum is None else maximum
         low = min(self.min_pt, top)
         size = min(max(self.sizes.get(block_id, top), low), top)
         kind = "caption" if slot.kind == "caption" else "text"
         extra = f" {classes}" if classes else ""
+        what = f' data-fit-kind="{fit_kind}"' if fit_kind else ""
         return (
-            f'<div class="slot {kind}{extra}" data-fit="{esc(block_id)}" '
+            f'<div class="slot {kind}{extra}" data-fit="{esc(block_id)}"{what} '
             f'data-page-id="{esc(sheet.page_id)}" data-fit-max="{top:g}" data-fit-min="{low:g}" '
             f'style="{self.place(slot)};font-size:{pt(size)}"><div class="fit-inner">{inner}</div></div>'
         )
@@ -242,9 +260,58 @@ class _Builder:
             f'data-side="{sheet.side}">{body}</section>'
         )
 
+    def comic(self, sheet: Sheet) -> str:
+        """A comic page: the panels in reading order, each with its picture, bubbles and caption."""
+        page = sheet.page
+        assert page is not None
+        panels = page.panels
+        slots = template_slots(page.template, self.box, sheet.side, self.spec, panel_ids=[p.id for p in panels])
+        if len(slots) != len(panels):
+            raise BookError(f"Page {page.id}: the template {page.template} has {len(slots)} panels, the plan {len(panels)}")
+        return "".join(self.comic_panel(sheet, panel, slot) for panel, slot in zip(panels, slots, strict=True))
+
+    def comic_panel(self, sheet: Sheet, panel: Panel, slot: Slot) -> str:
+        illustration = next((i for i in self.plan.illustrations if i.id == panel.illustration_id), None)
+        label = scene_name(self.plan, illustration) if illustration else panel.id
+        out = [self.picture(illustration, label, slot, panel.crop, sheet)]
+        bubbles = self.bubbles_of(panel)
+        if bubbles:
+            style = f"{self.place(slot)};width:{mm(slot.w_mm)};height:{mm(slot.h_mm)}"
+            out.append(panel_svg([b for _line, b in bubbles], panel.id, slot.w_mm, slot.h_mm, style))
+        if panel.narration.strip():
+            inset = COMIC_CAPTION_INSET_MM
+            box = Slot("caption", slot.x_mm + inset, slot.y_mm + inset, slot.w_mm - 2 * inset, slot.h_mm * COMIC_CAPTION_BAND)
+            out.append(self.block(f"text:{panel.id}", sheet, box, self.paragraphs(panel.narration), classes="comic-caption"))
+        for line, bubble in bubbles:
+            area = text_box(body_of(bubble, slot.w_mm, slot.h_mm))
+            where = Slot("text", slot.x_mm + area.x, slot.y_mm + area.y, area.w, area.h)
+            out.append(
+                self.block(
+                    f"bubble:{panel.id}:{bubble.id}", sheet, where, f"<p>{esc(line.text)}</p>",
+                    classes="bubble-text", fit_kind="bubble",
+                )
+            )
+        return "".join(out)
+
+    @staticmethod
+    def bubbles_of(panel: Panel) -> list[tuple[Line, Bubble]]:
+        """Each line with its bubble, in the order the lines are spoken. A line that lost its
+        bubble gets the first-guess one, so that no dialogue is dropped from the page."""
+        by_line = {b.line_index: b for b in panel.bubbles}
+        guesses = default_bubbles(panel.id, panel.lines, bool(panel.narration.strip()))
+        pairs = []
+        for index, line in enumerate(panel.lines):
+            bubble = by_line.get(index) or guesses[index]
+            if bubble.id in {b.id for _l, b in pairs}:  # keep ids unique in the page
+                bubble = bubble.model_copy(update={"id": f"{bubble.id}-line-{index + 1}"})
+            pairs.append((line, bubble))
+        return pairs
+
     def content(self, sheet: Sheet) -> str:
         page = sheet.page
         assert page is not None
+        if page.template.startswith("comic_"):
+            return self.comic(sheet)
         if len(page.panels) != 1:
             raise BookError(f"Page {page.id} has {len(page.panels)} panels; the picture-book renderer draws one")
         panel = page.panels[0]

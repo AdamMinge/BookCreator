@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import { get } from 'svelte/store'
+  import BubbleHandles from '../../components/BubbleHandles.svelte'
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import CropHandles from '../../components/CropHandles.svelte'
   import PagePreview from '../../components/PagePreview.svelte'
@@ -12,7 +13,7 @@
   import { isLive, runKey, runsFor } from '../../lib/stepRuns'
   import { TEMPLATE_NAMES } from '../../lib/templates'
   import { UndoStack } from '../../lib/undo'
-  import type { BeatText, BookPayload, Crop, JobRun, LayoutView, PagePlan, PlanPanel, Sheet } from '../../lib/types'
+  import type { BeatText, BookPayload, Crop, JobRun, LayoutView, PagePlan, PlanBubble, PlanPanel, Sheet } from '../../lib/types'
 
   let {
     bookId,
@@ -32,6 +33,7 @@
   type Entry =
     | { kind: 'crop'; panelId: string; before: Crop; after: Crop }
     | { kind: 'text'; panelId: string; before: BeatText[]; after: BeatText[] }
+    | { kind: 'bubbles'; panelId: string; before: PlanBubble[]; after: PlanBubble[] }
     | { kind: 'template'; pageId: string; before: string; after: string }
 
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
@@ -46,8 +48,10 @@
   let texts = $state<Record<string, BeatText[]>>({})
   let savedCrops: Record<string, Crop> = {}
   let savedTexts: Record<string, string> = {}
+  let savedBubbles: Record<string, string> = {} // JSON of each panel's bubbles, as the server has them
   const dirtyCrops = new Set<string>()
   const dirtyTexts = new Set<string>()
+  const dirtyBubbles = new Set<string>()
 
   let selectedId = $state<string | null>(null)
   let previewVersion = $state(0)
@@ -80,18 +84,23 @@
     texts = clone(next.beats)
     savedTexts = Object.fromEntries(Object.entries(next.beats).map(([id, beats]) => [id, JSON.stringify(beats)]))
     savedCrops = {}
+    savedBubbles = {}
     for (const page of next.plan?.pages ?? []) {
-      for (const panel of page.panels) savedCrops[panel.id] = { ...DEFAULT_CROP, ...(panel.crop ?? {}) }
+      for (const panel of page.panels) {
+        savedCrops[panel.id] = { ...DEFAULT_CROP, ...(panel.crop ?? {}) }
+        savedBubbles[panel.id] = JSON.stringify(panel.bubbles ?? [])
+      }
     }
     dirtyCrops.clear()
     dirtyTexts.clear()
+    dirtyBubbles.clear()
     if (plan) for (const page of plan.pages) for (const panel of page.panels) panel.crop = { ...savedCrops[panel.id] }
     if (!selectedId || !next.pages.some((p) => p.page_id === selectedId)) selectedId = firstPageId(next)
   }
 
   const firstPageId = (v: LayoutView) => (v.pages.find((p) => p.kind === 'content') ?? v.pages[0])?.page_id ?? null
 
-  const unsaved = () => get(cropSave.state) !== 'saved' || get(textSave.state) !== 'saved'
+  const unsaved = () => [cropSave, textSave, bubbleSave].some((save) => get(save.state) !== 'saved')
 
   async function load(): Promise<void> {
     const started = epoch
@@ -152,6 +161,49 @@
     sync()
   }
 
+  async function saveBubbles(panelId: string): Promise<void> {
+    const panel = findPanel(panelId)
+    const before = savedBubbles[panelId]
+    if (!panel || before === undefined) {
+      dirtyBubbles.delete(panelId)
+      return
+    }
+    const sent = JSON.stringify(panel.bubbles ?? [])
+    if (sent === before) {
+      dirtyBubbles.delete(panelId)
+      return
+    }
+    const started = epoch
+    let next: LayoutView
+    try {
+      next = await api.put<LayoutView>(`${base}/layout/panels/${encodeURIComponent(panelId)}`, { bubbles: JSON.parse(sent) })
+    } catch (e) {
+      if (started === epoch) {
+        // refused: the bubbles go back to where the server has them, and nothing is left to send
+        panel.bubbles = JSON.parse(before)
+        dirtyBubbles.delete(panelId)
+      }
+      throw e
+    }
+    if (!saved(next, started)) return
+    savedBubbles[panelId] = sent
+    if (JSON.stringify(panel.bubbles ?? []) === sent) dirtyBubbles.delete(panelId)
+    else bubbleSave.schedule() // moved on while saving
+    if (!applying) history.push({ kind: 'bubbles', panelId, before: JSON.parse(before), after: JSON.parse(sent) })
+    sync()
+  }
+
+  /** The server's bubbles for a panel, after a text edit: it makes new ones when the number of
+  lines changed. Bubbles the author is moving right now stay. */
+  function takeBubbles(next: LayoutView, panelId: string): void {
+    if (dirtyBubbles.has(panelId)) return
+    const theirs = next.plan?.pages.flatMap((p) => p.panels).find((p) => p.id === panelId)
+    const mine = findPanel(panelId)
+    if (!theirs || !mine) return
+    mine.bubbles = clone(theirs.bubbles ?? [])
+    savedBubbles[panelId] = JSON.stringify(mine.bubbles)
+  }
+
   async function saveText(panelId: string): Promise<void> {
     const beats = texts[panelId]
     if (!beats) {
@@ -169,6 +221,7 @@
     const next = await api.put<LayoutView>(`${base}/layout/panels/${encodeURIComponent(panelId)}/text`, body)
     if (!saved(next, started)) return
     savedTexts[panelId] = sent
+    takeBubbles(next, panelId)
     if (JSON.stringify(texts[panelId]) === sent) dirtyTexts.delete(panelId)
     else textSave.schedule()
     storyNote = next.story_approval.status === 'changes_not_approved'
@@ -182,23 +235,35 @@
   const textSave = createAutosave(async () => {
     for (const id of [...dirtyTexts]) await saveText(id)
   }, 700)
+  const bubbleSave = createAutosave(async () => {
+    for (const id of [...dirtyBubbles]) {
+      try {
+        await saveBubbles(id)
+      } catch (e) {
+        actionError = detail(e) // the bubble is already back where the server has it
+      }
+    }
+  }, 400)
 
   onDestroy(() => {
     void cropSave.flush()
     void textSave.flush()
+    void bubbleSave.flush()
     cropSave.destroy()
     textSave.destroy()
+    bubbleSave.destroy()
   })
 
   const cropState = cropSave.state
   const textState = textSave.state
   const cropError = cropSave.error
   const textError = textSave.error
+  const bubbleState = bubbleSave.state
   const rank: SaveStateName[] = ['error', 'saving', 'unsaved', 'saved']
-  const overall = $derived(rank.find((s) => s === $cropState || s === $textState) ?? 'saved')
+  const overall = $derived(rank.find((s) => s === $cropState || s === $textState || s === $bubbleState) ?? 'saved')
 
   async function flushAll(): Promise<boolean> {
-    for (const save of [cropSave, textSave]) {
+    for (const save of [cropSave, textSave, bubbleSave]) {
       await save.flush()
       if (get(save.state) === 'error') {
         actionError = `Your last edit could not be saved: ${get(save.error) ?? 'unknown problem'}`
@@ -221,6 +286,19 @@
     dirtyCrops.add(panelId)
     cropSave.schedule()
     if (now) void cropSave.flush()
+  }
+
+  function bubbled(panelId: string, next: PlanBubble[]): void {
+    const panel = findPanel(panelId)
+    if (!panel) return
+    panel.bubbles = next
+    dirtyBubbles.add(panelId)
+  }
+
+  function bubbleCommitted(panelId: string, now: boolean): void {
+    dirtyBubbles.add(panelId)
+    bubbleSave.schedule()
+    if (now) void bubbleSave.flush()
   }
 
   function typed(panelId: string): void {
@@ -301,6 +379,12 @@
         panel.crop = { ...entry[which] }
         dirtyCrops.add(entry.panelId)
         await saveCrop(entry.panelId)
+      } else if (entry.kind === 'bubbles') {
+        const panel = findPanel(entry.panelId)
+        if (!panel) return false
+        panel.bubbles = clone(entry[which])
+        dirtyBubbles.add(entry.panelId)
+        await saveBubbles(entry.panelId)
       } else {
         texts[entry.panelId] = clone(entry[which])
         dirtyTexts.add(entry.panelId)
@@ -322,6 +406,10 @@
       const panel = findPanel(entry.panelId)
       if (panel && savedCrops[entry.panelId]) panel.crop = { ...savedCrops[entry.panelId] }
       dirtyCrops.delete(entry.panelId)
+    } else if (entry.kind === 'bubbles') {
+      const panel = findPanel(entry.panelId)
+      if (panel && savedBubbles[entry.panelId] !== undefined) panel.bubbles = JSON.parse(savedBubbles[entry.panelId])
+      dirtyBubbles.delete(entry.panelId)
     } else if (entry.kind === 'text') {
       if (savedTexts[entry.panelId] !== undefined) texts[entry.panelId] = JSON.parse(savedTexts[entry.panelId])
       dirtyTexts.delete(entry.panelId)
@@ -415,6 +503,20 @@
 
 <svelte:window onkeydown={keydown} />
 
+{#snippet bubbleLayer(panelId: string)}
+  {@const found = findPanel(panelId)}
+  {#if found?.bubbles?.length && selectedPage && selected}
+    {@const where = `page ${selected.pageIndex + 1}, panel ${selectedPage.panels.findIndex((p) => p.id === panelId) + 1}`}
+    <BubbleHandles
+      bubbles={found.bubbles}
+      label={where}
+      disabled={locked || working}
+      onchange={(next) => bubbled(panelId, next)}
+      oncommit={(now) => bubbleCommitted(panelId, now)}
+    />
+  {/if}
+{/snippet}
+
 <section class="layout">
   <header>
     <div>
@@ -465,7 +567,16 @@
       </nav>
 
       <div class="stage">
-        <PagePreview {bookId} page={selected?.sheet.number ?? null} version={previewVersion} label={selected ? selected.label.toLowerCase() : 'the page'} />
+        <PagePreview
+          {bookId}
+          page={selected?.sheet.number ?? null}
+          version={previewVersion}
+          label={selected ? selected.label.toLowerCase() : 'the page'}
+          panel={bubbleLayer}
+        />
+        {#if selectedPage?.panels.some((p) => p.bubbles?.length)}
+          <p class="muted small">Drag a speech bubble on the preview to move it, and drag its dot to point the tail at the speaker.</p>
+        {/if}
         <p class="muted small">The preview shows placeholders where a picture is missing. Nothing is cut off: text that does not fit is reported in Export.</p>
       </div>
 
