@@ -39,29 +39,25 @@ from bookcreator.images.prompts import scene_request
 from bookcreator.presets.loader import BUILTIN_DIR, list_formats, list_styles
 
 SCENE = (
-    "a child and a grandparent reading a picture book under a tree on a sunny afternoon, "
-    "a small dog nearby"
-)
+    "a child and a grandparent flying a red kite on a grassy hill on a sunny afternoon, "
+    "a small dog running beside them"
+)  # nothing in it carries text (no books, signs, screens), so no style invents lettering
 QUALITY = "balanced"  # 4 steps, 1024 px
 LONG_SIDE = 512
 SAMPLES = BUILTIN_DIR / "samples"
 STYLES = BUILTIN_DIR / "styles"
 
 # The seed that made each committed sample. 7 is the first try; a style whose picture showed
-# lettering (a book is in the scene, and klein invents pseudo-text on covers) was redone with
-# seed 8, then 9: at most 3 tries per style, the cleanest one kept. Tries made:
-#   anime-film  7 (caption lines in the book), 8 (clean, kept), 9 (clean)
-#   flat-vector 7 (clean, kept)
-#   ink-comic   7, 8, 9 all show pseudo-lettering on the book; 8 kept (smallest, least readable)
-#   storybook   7 (pseudo-title), 8 (pseudo-title), 9 (clean, kept)
-#   watercolor  7 (letter-like scribbles on the shirt), 8 (kept: only a faint mark on a cover),
-#               9 (scribble signature bottom right)
+# lettering or was broken would be redone with seeds 8 and 9 (at most 3 tries per style).
+# With this scene (no book, sign or screen) all five styles were clean at seed 7, checked at
+# 100% and at 2x zoom. (An earlier scene, two people reading a picture book, made every style
+# invent pseudo-lettering on the book cover, which is why it was replaced.)
 SEEDS: dict[str, int] = {
-    "anime-film": 8,
+    "anime-film": 7,
     "flat-vector": 7,
-    "ink-comic": 8,
-    "storybook": 9,
-    "watercolor": 8,
+    "ink-comic": 7,
+    "storybook": 7,
+    "watercolor": 7,
 }
 
 
