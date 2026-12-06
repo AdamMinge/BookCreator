@@ -713,3 +713,28 @@ describe('Layout, text typed while the follow-up load is out', () => {
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
   })
 })
+
+describe('Layout, a save that a load overtakes', () => {
+  it('drops a load that started before a save answered, and keeps the save\'s labels', async () => {
+    vi.mocked(api.text).mockResolvedValue(HTML)
+    vi.mocked(api.get).mockResolvedValue(view())
+    const storyRun = (done: number): JobRun => ({ run_id: 'r1', label: 'Story', state: 'complete', done, total: 3, current: null, error: null, target: 'story' })
+    const { rerender } = render(Layout, { bookId: 'moon-rabbit', book: book(), runs: [storyRun(0)], onbook: vi.fn() })
+    const field = await screen.findByRole('textbox', { name: 'Narration' })
+    const save = deferred<LayoutView>()
+    vi.mocked(api.put).mockReturnValue(save.promise)
+    await userEvent.type(field, '!')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 }) // the save is out
+    const load = deferred<LayoutView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValue(load.promise)
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [storyRun(1)], onbook: vi.fn() })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1))
+    // the save answers first: the first page's picture is out of date
+    save.resolve(view({ pictures: { ...view().pictures, 'ill-1': { path: 'images/illustration-ill-1/c1.png', status: 'stale' } } }))
+    await waitFor(() => expect(screen.getAllByText('Out of date').length).toBeGreaterThan(0))
+    load.resolve(view()) // older than the save's answer: nothing out of date
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getAllByText('Out of date').length).toBeGreaterThan(0)
+  })
+})

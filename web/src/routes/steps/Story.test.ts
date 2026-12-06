@@ -324,7 +324,12 @@ describe('Story', () => {
       expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Max found a ladder.!')
     })
 
-    it('ignores the answer of a save that a newer load has overtaken', async () => {
+    it('keeps the text being saved when a load answers first, and takes the save\'s answer', async () => {
+      // This replaces "ignores the answer of a save that a newer load has overtaken", which asserted
+      // that the server's text from the load wins over the text being saved and that the save's
+      // answer is dropped. That loses an edit (the PUT lands anyway, and the screen then shows the
+      // older text with nothing unsaved); the UI freezes edits during runs, so there is no real
+      // scenario where the server's text should beat what the author is saving.
       let finish!: (v: StoryView) => void
       vi.mocked(api.put).mockReturnValue(new Promise((resolve) => (finish = resolve)))
       vi.mocked(api.get).mockResolvedValue(view())
@@ -332,17 +337,44 @@ describe('Story', () => {
       const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [], onbook })
       await userEvent.type(await screen.findByRole('textbox', { name: 'Narration, beat 1' }), '!')
       await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
-      // meanwhile a run finishes and the draft is loaded again
+      // meanwhile a load answers first, with the server's older text and another label
       vi.mocked(api.get).mockResolvedValue(
         view({ revision: 'r9', approval: { status: 'approved', label: 'Approved', revision: 'r9' }, draft: draft({ beats: [{ ...draft().beats[0], narration: 'From the server.' }, draft().beats[1]] }) }),
       )
       await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete')], onbook })
       const approval = await screen.findByRole('region', { name: 'Approval' })
       await waitFor(() => expect(within(approval).getByText('Approved')).toBeInTheDocument())
-      finish(view({ revision: 'r8', approval: { status: 'not_approved', label: 'Not approved', revision: null } }))
-      await new Promise((r) => setTimeout(r, 50))
-      expect(within(approval).getByText('Approved')).toBeInTheDocument()
-      expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('From the server.')
+      expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Max found a ladder.!')
+      const saved = view({ revision: 'r8', approval: { status: 'not_approved', label: 'Not approved', revision: null } })
+      finish(saved)
+      await waitFor(() => expect(within(approval).getByText('Not approved')).toBeInTheDocument()) // the save's answer is taken
+      expect(onbook).toHaveBeenCalledWith(saved.book)
+      expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Max found a ladder.!')
+      expect(screen.getByText('Saved')).toBeInTheDocument()
+    })
+
+    it('loses nothing when the author types again while a save runs and a load answers meanwhile', async () => {
+      let finish!: (v: StoryView) => void
+      vi.mocked(api.put).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+      vi.mocked(api.put).mockResolvedValue(view())
+      vi.mocked(api.get).mockResolvedValue(view())
+      const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn() })
+      const field = await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+      await userEvent.type(field, '1') // T1
+      await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 3000 }) // the save is out
+      await userEvent.type(field, '2') // T2, typed while it runs
+      vi.mocked(api.get).mockResolvedValue(
+        view({ draft: draft({ beats: [{ ...draft().beats[0], narration: 'From the server.' }, draft().beats[1]] }) }),
+      )
+      await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete')], onbook: vi.fn() })
+      await new Promise((r) => setTimeout(r, 30)) // the slow load answers before the save does
+      finish(view())
+      await waitFor(() => expect(screen.getByText('Unsaved changes')).toBeInTheDocument()) // T2 is not saved yet
+      expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Max found a ladder.12')
+      // the next autosave sends T1 and T2, not the server's older text
+      await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2), { timeout: 3000 })
+      const sent = vi.mocked(api.put).mock.calls[1][1] as StoryDraft
+      expect(sent.beats[0].narration).toBe('Max found a ladder.12')
     })
   })
 })

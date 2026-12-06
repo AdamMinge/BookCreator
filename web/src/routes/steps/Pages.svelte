@@ -57,10 +57,10 @@
 
   /** Take the server's view. With `keepEdits`, the plan on screen stays (it has an edit not saved). */
   function adopt(next: PlanView, keepEdits = false, fromLoad = false): void {
-    epoch += 1
     if (!fromLoad) actionEpoch += 1
     view = next
-    if (keepEdits) return
+    if (keepEdits) return // the edit stays, and so does the answer of a save that is out: `epoch` is kept
+    epoch += 1
     plan = next.plan ? clone(next.plan) : null
     savedPlan = JSON.stringify(plan)
     planSave.reset()

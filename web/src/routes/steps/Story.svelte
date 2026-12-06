@@ -84,10 +84,9 @@
     try {
       const next = await api.get<StoryView>(`${base}/story`)
       if (mine !== loadSeq || started !== actionEpoch) return // a newer load, or an action, got there first
-      if (['unsaved', 'error'].includes(get(storySave.state))) {
-        // an edit not sent yet (or refused): what is on screen stays, only the labels follow.
-        // (An edit already in flight is not kept: the server's later view wins, as before.)
-        epoch += 1
+      if (get(storySave.state) !== 'saved') {
+        // text the author is typing, or that is being saved, always wins: only the labels follow.
+        // `epoch` stays, so the answer of a save that is out is still taken (its text is not lost).
         view = { ...next, draft: view?.draft ?? next.draft }
       } else adopt(next, true)
       loadError = null

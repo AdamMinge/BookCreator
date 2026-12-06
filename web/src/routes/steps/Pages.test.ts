@@ -523,3 +523,25 @@ describe('Pages, text typed while the follow-up load is out', () => {
     expect(within(approval).getByText('Approved')).toBeInTheDocument()
   })
 })
+
+describe('Pages, a save that a load overtakes', () => {
+  it('still takes the save\'s answer when a load answered while the edit was being saved', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 0 })], onbook })
+    const fields = await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    const save = deferred<PlanView>()
+    vi.mocked(api.put).mockReturnValue(save.promise)
+    await userEvent.type(fields[1], '!')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    // a load answers while the save is out: the edit stays on screen
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 1 })], onbook })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    await new Promise((r) => setTimeout(r, 30))
+    const saved = view({ book: { ...book(), spec: { ...book().spec, title: 'Saved by the save' } } })
+    save.resolve(saved)
+    await waitFor(() => expect(onbook).toHaveBeenCalledWith(saved.book)) // its answer was not thrown away
+    expect(descriptions()[1]).toBe('Scene 2!')
+    expect(screen.getByText('Saved')).toBeInTheDocument()
+  })
+})
