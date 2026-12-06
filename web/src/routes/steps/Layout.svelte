@@ -117,6 +117,7 @@
       else adopt(next, true)
       loadError = null
     } catch (e) {
+      if (mine !== loadSeq) return // an answer to an older request is not news
       loadError = e instanceof Error ? e.message : 'Could not load the layout.'
     }
   }
@@ -135,6 +136,7 @@
   /** A save answered: take the labels and numbers, keep what is being edited, refresh the preview. */
   function saved(next: LayoutView, started: number): boolean {
     if (started !== epoch) return false
+    actionEpoch += 1 // loads that started before this answer are older than it
     view = { ...next, plan: view?.plan ?? next.plan }
     seen = keyOf(next.book, runs)
     onbook(next.book)
@@ -352,6 +354,7 @@
       const next = await api.put<LayoutView>(path, { template, dry_run: false })
       adopt(next)
       seen = keyOf(next.book, runs)
+      void load() // settle on what the server knows now
       onbook(next.book)
       previewVersion += 1
       if (record) history.push({ kind: 'template', pageId, before, after: template })

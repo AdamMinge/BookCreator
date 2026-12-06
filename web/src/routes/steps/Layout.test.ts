@@ -276,6 +276,7 @@ describe('Layout', () => {
       if (!sent.dry_run) template = sent.template
       const answer = view()
       answer.plan!.pages[1].template = template
+      if (!sent.dry_run) vi.mocked(api.get).mockResolvedValue(answer) // the load that follows sees it too
       return { ...answer, stales: [], dry_run: sent.dry_run }
     })
     show()

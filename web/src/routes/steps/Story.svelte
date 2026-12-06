@@ -87,6 +87,7 @@
       adopt(next, true)
       loadError = null
     } catch (e) {
+      if (mine !== loadSeq) return // an answer to an older request is not news
       loadError = e instanceof Error ? e.message : 'Could not load the story.'
     }
   }
@@ -114,6 +115,7 @@
     if (started !== epoch) return // the screen has taken a newer view since: this answer is old
     savedDraft = sent
     // what is on screen stays (the author may have typed more); only the labels follow
+    actionEpoch += 1 // loads that started before this answer are older than it
     view = { ...next, draft: view?.draft ?? next.draft }
     onbook(next.book)
   })
@@ -167,8 +169,10 @@
   const approve = () =>
     attempt(async () => {
       const next = await api.post<StoryView>(`${base}/story/approve`)
+      actionEpoch += 1
       view = next
       onbook(next.book)
+      void load() // settle on what the server knows now
     })
 
   const restore = (rev: string) =>
@@ -176,6 +180,7 @@
       const next = await api.post<StoryView>(`${base}/story/restore`, { rev })
       adopt(next)
       onbook(next.book)
+      void load() // settle on what the server knows now
     })
 
   function addLine(beat: StoryDraft['beats'][number]): void {

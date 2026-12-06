@@ -90,6 +90,15 @@ const run = (state: JobRun['state'], extra: Partial<JobRun> = {}): JobRun => ({
   ...extra,
 })
 
+
+/** The server answers an action with the view, and has that view from then on (a load follows). */
+function answersWith<T>(next: T): void {
+  vi.mocked(api.post).mockImplementation(async () => {
+    vi.mocked(api.get).mockResolvedValue(next)
+    return next
+  })
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
 })
@@ -118,7 +127,7 @@ describe('Pages', () => {
 
   it('takes the order the server answers after a move', async () => {
     const moved = view({ plan: plan([1, 3, 2]) })
-    vi.mocked(api.post).mockResolvedValue(moved)
+    answersWith(moved)
     const onbook = show()
     await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
     await userEvent.click(screen.getByRole('button', { name: 'Move page 3 up' }))
@@ -145,7 +154,7 @@ describe('Pages', () => {
   it('changes a template with the chips', async () => {
     const changed = view()
     changed.plan!.pages[0].template = 'full_page_caption'
-    vi.mocked(api.post).mockResolvedValue(changed)
+    answersWith(changed)
     show()
     const first = (await screen.findAllByRole('group', { name: /^Template, page/ }))[0]
     expect(within(first).getByRole('button', { name: 'Image above text' })).toHaveAttribute('aria-pressed', 'true')
@@ -288,7 +297,7 @@ describe('Pages', () => {
 
   it('approves the plan and restores an older one', async () => {
     const approved = view({ approval: { status: 'approved', label: 'Approved', revision: 'p2' } })
-    vi.mocked(api.post).mockResolvedValue(approved)
+    answersWith(approved)
     show()
     const approval = await screen.findByRole('region', { name: 'Approval' })
     expect(within(approval).getByText('Changes not approved')).toBeInTheDocument()
@@ -403,5 +412,63 @@ describe('Answers that arrive out of order', () => {
     await new Promise((r) => setTimeout(r, 20))
     newer.resolve(withScene('Newest scene 1'))
     await waitFor(() => expect(descriptions()[0]).toBe('Newest scene 1'))
+  })
+})
+
+describe('Pages, actions and loads', () => {
+  const sceneOne = (text: string) => {
+    const next = view()
+    next.plan!.illustrations[0].description = text
+    return next
+  }
+
+  it('shows no error when an older load fails after a newer one succeeded', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 0 })], onbook })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    let failOld!: (e: Error) => void
+    const older = new Promise<PlanView>((_, reject) => (failOld = reject))
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(older).mockResolvedValueOnce(sceneOne('Newest scene 1'))
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 1 })], onbook })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 2 })], onbook })
+    await waitFor(() => expect(descriptions()[0]).toBe('Newest scene 1'))
+    failOld(new Error('the old request failed'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('the old request failed')).not.toBeInTheDocument()
+  })
+
+  it('settles on the server\'s truth when an action answers after a newer load', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 0 })], onbook })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    const action = deferred<PlanView>()
+    vi.mocked(api.post).mockReturnValue(action.promise)
+    await userEvent.click(screen.getAllByRole('button', { name: /^Split page 1/ })[0])
+    // while the action is out, a run finishes and the plan is loaded: the server already has more
+    vi.mocked(api.get).mockResolvedValue(sceneOne('Server truth'))
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 1 })], onbook })
+    await waitFor(() => expect(descriptions()[0]).toBe('Server truth'))
+    action.resolve(sceneOne('The action\'s own answer'))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(descriptions()[0]).toBe('Server truth') // the load after the action put it back
+  })
+
+  it('keeps a load that started after the action\'s answer', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [], onbook })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    const after = deferred<PlanView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValue(after.promise)
+    vi.mocked(api.post).mockResolvedValue(sceneOne('The action\'s own answer'))
+    await userEvent.click(screen.getAllByRole('button', { name: /^Split page 1/ })[0])
+    await waitFor(() => expect(api.get).toHaveBeenCalled()) // the load that follows the action
+    await waitFor(() => expect(descriptions()[0]).toBe('The action\'s own answer'))
+    after.resolve(sceneOne('Newer on the server'))
+    await waitFor(() => expect(descriptions()[0]).toBe('Newer on the server'))
   })
 })

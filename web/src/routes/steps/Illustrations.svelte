@@ -53,6 +53,7 @@
       adopt(next, true)
       loadError = null
     } catch (e) {
+      if (mine !== loadSeq) return // an answer to an older request is not news
       loadError = e instanceof Error ? e.message : 'Could not load the illustrations.'
     }
   }
@@ -145,6 +146,7 @@
     if (!next) return
     adopt(next)
     if (next.book) onbook(next.book)
+    void load() // the answer is what the server knew when it was asked: settle on what it knows now
   }
 
   function opened(id: string): void {

@@ -29,6 +29,9 @@
   let stepStatus = $state<StepStatus | null>(null)
   let statusTimer: ReturnType<typeof setTimeout> | undefined
   let statusAsked = 0
+  // Every load of the book takes a number; only the newest one's answer (or error) is used, and a
+  // new book id outdates every load of the old one.
+  let bookSeq = 0
 
   async function loadStatus(): Promise<void> {
     const mine = ++statusAsked
@@ -49,10 +52,14 @@
   })
 
   async function load(): Promise<void> {
+    const mine = ++bookSeq
     try {
-      book = await api.get<BookPayload>(`/books/${encodeURIComponent(id)}`)
+      const next = await api.get<BookPayload>(`/books/${encodeURIComponent(id)}`)
+      if (mine !== bookSeq) return
+      book = next
       loadError = null
     } catch (e) {
+      if (mine !== bookSeq) return
       loadError =
         e instanceof ApiError && e.status === 404
           ? 'This book is not open. Open it again from the library.'
@@ -68,6 +75,8 @@
     book = null
     runs = []
     stepStatus = null
+    bookSeq += 1 // answers still on their way for the old book are dropped
+    statusAsked += 1
     void load()
   })
 

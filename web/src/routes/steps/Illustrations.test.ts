@@ -330,7 +330,9 @@ describe('The pilot', () => {
     show({ view: pending })
     const ok = view({ pilot: { ids: ['ill-1-1'], ok: true, count: 3 } })
     vi.mocked(api.post).mockResolvedValueOnce(ok)
-    await userEvent.click(await screen.findByRole('button', { name: 'The pilot looks right' }))
+    const click = userEvent.click(await screen.findByRole('button', { name: 'The pilot looks right' }))
+    vi.mocked(api.get).mockImplementation(async () => ok) // the server knows it from now on
+    await click
     expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/pilot-ok')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Generate all' })).toBeEnabled())
 
@@ -419,7 +421,7 @@ describe('Answers that arrive out of order', () => {
     await screen.findAllByRole('article')
     const late = deferred<IllustrationsView>()
     vi.mocked(api.get).mockReset()
-    vi.mocked(api.get).mockReturnValueOnce(late.promise)
+    vi.mocked(api.get).mockReturnValueOnce(late.promise).mockResolvedValue({ ...grid({ candidate_count: 3 }), pilot: { ids: ['ill-1-1'], ok: true, count: 3 } })
     await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 2, state: 'complete' })], onbook: vi.fn() })
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1))
     // the author marks the pilot OK: the server's answer to that is shown at once
@@ -607,5 +609,40 @@ describe('Versions that arrive out of order', () => {
     resolveOld(candidates('illustration/ill-1-1', ['a', 'b'], null)) // the older request, answering last
     await new Promise((r) => setTimeout(r, 30))
     expect(within(detail).getByRole('button', { name: 'Choose version 3' })).toBeInTheDocument()
+  })
+})
+
+describe('Illustrations, errors and actions', () => {
+  it('shows no error when an older load fails after a newer one succeeded', async () => {
+    const { rerender } = show({ runs: [run({ done: 0, state: 'complete' })] })
+    await screen.findAllByRole('article')
+    let failOld!: (e: Error) => void
+    const older = new Promise<IllustrationsView>((_, reject) => (failOld = reject))
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(older).mockResolvedValueOnce(view())
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 1, state: 'complete' })], onbook: vi.fn() })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 2, state: 'complete' })], onbook: vi.fn() })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    failOld(new Error('the old request failed'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('the old request failed')).not.toBeInTheDocument()
+  })
+
+  it('settles on the server after the pilot is marked OK', async () => {
+    const pending = view({
+      illustrations: [ill('ill-1-1', 'Page 1', { candidate_count: 2 }), ill('ill-2-1', 'Page 2')],
+      pilot: { ids: ['ill-1-1'], ok: false, count: 3 },
+    })
+    show({ view: pending })
+    const button = await screen.findByRole('button', { name: 'The pilot looks right' })
+    // the answer to the click is what the server knew a moment ago; a picture has arrived since
+    const newer = view({
+      illustrations: [ill('ill-1-1', 'Page 1', { candidate_count: 2 }), ill('ill-2-1', 'Page 2', { candidate_count: 3 })],
+      pilot: { ids: ['ill-1-1'], ok: true, count: 3 },
+    })
+    vi.mocked(api.get).mockImplementation(async () => newer)
+    vi.mocked(api.post).mockResolvedValue({ ...pending, pilot: { ids: ['ill-1-1'], ok: true, count: 3 } })
+    await userEvent.click(button)
+    await waitFor(() => expect(within(screen.getByRole('article', { name: 'Page 2' })).getByText('Choose one')).toBeInTheDocument())
   })
 })

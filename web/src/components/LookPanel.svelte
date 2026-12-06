@@ -80,6 +80,7 @@
       designs = d
       views = { face, body, three_quarter: three }
     } catch (e) {
+      if (mine !== refreshSeq) return // an answer to an older request is not news
       error = e instanceof Error ? e.message : 'Could not load the pictures.'
     }
   }
@@ -109,6 +110,7 @@
       onbook(payload)
       notice = `Chose ${what}.`
       undoTarget = list.target
+      void refresh() // a refresh already on its way started before the choice: it is dropped, this one is not
     })
 
   const undo = (target: string) =>

@@ -80,7 +80,10 @@ describe('Characters', () => {
   it('chooses a candidate with POST select and offers Undo', async () => {
     serve({ 'design/max': list('design/max', ['d1', 'd2'], null) })
     const updated = bookWith()
-    vi.mocked(api.post).mockResolvedValue(updated)
+    vi.mocked(api.post).mockImplementation(async () => {
+      serve({ 'design/max': list('design/max', ['d1', 'd2'], 'd2') }) // what the server has after the choice
+      return updated
+    })
     const onbook = show(bookWith())
 
     await userEvent.click(await screen.findByRole('button', { name: 'Choose design 2' }))
@@ -393,5 +396,33 @@ describe('Pictures that arrive out of order', () => {
     releaseOld() // the older refresh answers last
     await new Promise((r) => setTimeout(r, 30))
     expect(screen.getByRole('button', { name: 'Choose design 3' })).toBeInTheDocument()
+  })
+})
+
+describe('A choice and a refresh on their way', () => {
+  it('keeps the choice when a refresh that started before it answers after it', async () => {
+    serve({ 'design/max': list('design/max', ['d1', 'd2'], null) })
+    const book = bookWith()
+    const runOf = (done: number): JobRun => ({ run_id: 'r1', label: 'Designs for Max', state: 'complete', done, total: 3, current: null, error: null, target: 'character:max' })
+    const { rerender } = render(Characters, { bookId: 'moon-rabbit', book, runs: [runOf(0)], onbook: vi.fn() })
+    await screen.findByRole('button', { name: 'Choose design 2' })
+
+    let releaseOld!: () => void
+    const oldGate = new Promise<void>((r) => (releaseOld = r))
+    let started = 0
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const target = decodeURIComponent(path.split('target=')[1] ?? '')
+      const old = started++ < 4 // the first four requests belong to the refresh that is already out
+      if (old) await oldGate
+      return list(target, target.startsWith('design/') ? ['d1', 'd2'] : [], old ? null : target.startsWith('design/') ? 'd2' : null)
+    })
+    vi.mocked(api.post).mockResolvedValue(bookWith())
+    await rerender({ bookId: 'moon-rabbit', book, runs: [runOf(1)], onbook: vi.fn() })
+    await userEvent.click(screen.getByRole('button', { name: 'Choose design 2' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Choose design 2' })).toHaveAttribute('aria-pressed', 'true'))
+    releaseOld() // the older refresh still says nothing is chosen
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getByRole('button', { name: 'Choose design 2' })).toHaveAttribute('aria-pressed', 'true')
   })
 })

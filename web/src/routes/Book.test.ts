@@ -11,7 +11,8 @@ vi.mock('../lib/jobs', async (importOriginal) => ({
 }))
 
 import { api } from '../lib/api'
-import { makePayload } from '../test-fixtures'
+import { watchJobs } from '../lib/jobs'
+import { makePayload, makeSpec } from '../test-fixtures'
 import Book from './Book.svelte'
 
 function serve(payload = makePayload(), stepStatus: unknown = { layout: { status: 'attention', errors: 1 }, export: { status: 'done', out_of_date: 0 } }) {
@@ -64,5 +65,75 @@ describe('Book', () => {
     render(Book, { id: 'moon-rabbit', step: 'settings' })
     await screen.findByRole('link', { name: /Layout/ })
     expect(screen.queryByText('Made in test mode')).not.toBeInTheDocument()
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+const titled = (title: string, id = 'moon-rabbit') => makePayload({ spec: makeSpec({ title, id }) })
+const titleShown = () => document.querySelector('.book-title strong')?.textContent
+
+describe('Book, answers that arrive out of order', () => {
+  it('keeps the newest book when an older load answers last', async () => {
+    let onEvent: (run: unknown) => void = () => {}
+    vi.mocked(watchJobs).mockImplementation(((_id: string, _runs: unknown, event: (run: unknown) => void) => {
+      onEvent = event
+      return () => {}
+    }) as never)
+    serve(titled('First'))
+    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    await waitFor(() => expect(titleShown()).toBe('First'))
+    const older = deferred<unknown>()
+    const newer = deferred<unknown>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith('/step-status')) return undefined
+      return (vi.mocked(api.get).mock.calls.filter(([p]) => p === '/books/moon-rabbit').length === 1 ? older : newer).promise
+    })
+    const done = { run_id: 'r', label: 'x', state: 'complete', done: 1, total: 1, current: null, error: null, target: 'story' }
+    onEvent(done)
+    onEvent(done)
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([p]) => p === '/books/moon-rabbit')).toHaveLength(2))
+    newer.resolve(titled('Newest'))
+    await waitFor(() => expect(titleShown()).toBe('Newest'))
+    older.resolve(titled('Older')) // the older request, answering last
+    await new Promise((r) => setTimeout(r, 30))
+    expect(titleShown()).toBe('Newest')
+  })
+
+  it('does not show the old book under the new id', async () => {
+    const oldBook = deferred<unknown>()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith('/step-status')) return undefined
+      return path === '/books/a' ? oldBook.promise : titled('Book B', 'b')
+    })
+    const { rerender } = render(Book, { id: 'a', step: 'settings' })
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/books/a'))
+    await rerender({ id: 'b', step: 'settings' })
+    await waitFor(() => expect(titleShown()).toBe('Book B'))
+    oldBook.resolve(titled('Book A', 'a'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(titleShown()).toBe('Book B')
+  })
+
+  it('does not show the old book\'s step statuses under the new id', async () => {
+    const oldStatus = deferred<unknown>()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === '/books/a/step-status') return oldStatus.promise
+      if (path === '/books/b/step-status') return { layout: { status: 'done', errors: 0 }, export: { status: 'todo', out_of_date: 0 } }
+      return path === '/books/a' ? titled('Book A', 'a') : titled('Book B', 'b')
+    })
+    const { rerender } = render(Book, { id: 'a', step: 'settings' })
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/books/a/step-status'), { timeout: 3000 })
+    await rerender({ id: 'b', step: 'settings' })
+    // the old book's answer lands before the new book has asked for its own
+    oldStatus.resolve({ layout: { status: 'attention', errors: 3 }, export: { status: 'todo', out_of_date: 0 } })
+    await screen.findByRole('link', { name: /Layout/ })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getByRole('link', { name: /Layout/ })).not.toHaveTextContent('needs attention')
+    await waitFor(() => expect(screen.getByRole('link', { name: /Layout/ })).toHaveTextContent('done'), { timeout: 3000 })
   })
 })

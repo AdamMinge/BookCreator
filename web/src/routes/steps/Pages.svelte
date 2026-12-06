@@ -75,6 +75,7 @@
       adopt(next, keepEdits, true)
       loadError = null
     } catch (e) {
+      if (mine !== loadSeq) return // an answer to an older request is not news
       loadError = e instanceof Error ? e.message : 'Could not load the pages.'
     }
   }
@@ -100,6 +101,7 @@
       if (started !== epoch) return
       refused = []
       savedPlan = sent
+      actionEpoch += 1 // loads that started before this answer are older than it
       view = { ...next, plan: view?.plan ?? next.plan } // what is on screen stays
       onbook(next.book)
     } catch (e) {
@@ -169,6 +171,7 @@
     if (!next) return false
     adopt(next)
     onbook(next.book)
+    void load(get(planSave.state) !== 'saved') // settle on what the server knows now (it cannot loop: a load never starts an action)
     return true
   }
 

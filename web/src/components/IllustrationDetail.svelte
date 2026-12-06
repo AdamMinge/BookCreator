@@ -117,6 +117,7 @@
       const next = await api.get<CandidateList>(`${base}/candidates?target=${encodeURIComponent(target)}`)
       if (mine === refreshSeq) list = next
     } catch (e) {
+      if (mine !== refreshSeq) return // an answer to an older request is not news
       error = e instanceof Error ? e.message : 'Could not load the versions.'
     }
   }

@@ -83,6 +83,15 @@ const run = (state: JobRun['state'], extra: Partial<JobRun> = {}): JobRun => ({
   ...extra,
 })
 
+
+/** The server answers an action with the view, and has that view from then on (a load follows). */
+function answersWith<T>(next: T): void {
+  vi.mocked(api.post).mockImplementation(async () => {
+    vi.mocked(api.get).mockResolvedValue(next)
+    return next
+  })
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
 })
@@ -128,7 +137,7 @@ describe('Story', () => {
         { rev: 'r1', created_at: '2026-12-06T10:00:00+00:00', current: true, approved: true, summary: 'Outline, 2 beats' },
       ],
     })
-    vi.mocked(api.post).mockResolvedValue(restored)
+    answersWith(restored)
     const onbook = show()
     const history = await screen.findByRole('list', { name: 'Draft history' })
     expect(within(history).getAllByRole('button', { name: /Restore/ })).toHaveLength(1) // the current one has none
@@ -141,7 +150,7 @@ describe('Story', () => {
 
   it('says when changes are not approved, and approves with POST approve', async () => {
     const approved = view({ approval: { status: 'approved', label: 'Approved', revision: 'r2' } })
-    vi.mocked(api.post).mockResolvedValue(approved)
+    answersWith(approved)
     show()
     const approval = await screen.findByRole('region', { name: 'Approval' })
     expect(within(approval).getByText('Changes not approved')).toBeInTheDocument()
@@ -291,7 +300,7 @@ describe('Story', () => {
       let finish!: (v: StoryView) => void
       vi.mocked(api.put).mockReturnValue(new Promise((resolve) => (finish = resolve)))
       const restored = view({ revision: 'r1', approval: { status: 'approved', label: 'Approved', revision: 'r1' } })
-      vi.mocked(api.post).mockResolvedValue(restored)
+      answersWith(restored)
       show()
       await userEvent.type(await screen.findByRole('textbox', { name: 'Outline, beat 1' }), '!')
       await userEvent.click(within(screen.getByRole('list', { name: 'Draft history' })).getByRole('button', { name: /Restore/ }))
@@ -362,5 +371,59 @@ describe('Answers that arrive out of order', () => {
     await new Promise((r) => setTimeout(r, 20))
     newer.resolve(withText('Newest words.'))
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Newest words.'))
+  })
+})
+
+describe('Story, actions and loads', () => {
+  const withText = (text: string, over: Partial<StoryView> = {}) =>
+    view({ draft: draft({ beats: [{ ...draft().beats[0], narration: text }, draft().beats[1]] }), ...over })
+
+  it('shows no error when an older load fails after a newer one succeeded', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 0 })], onbook })
+    await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+    let failOld!: (e: Error) => void
+    const older = new Promise<StoryView>((_, reject) => (failOld = reject))
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(older).mockResolvedValueOnce(withText('Newest words.'))
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 1 })], onbook })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 2 })], onbook })
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Newest words.'))
+    failOld(new Error('the old request failed'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('the old request failed')).not.toBeInTheDocument()
+  })
+
+  it('settles on the server\'s truth when an action answers after a newer load', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 0 })], onbook })
+    const history = await screen.findByRole('list', { name: 'Draft history' })
+    const action = deferred<StoryView>()
+    vi.mocked(api.post).mockReturnValue(action.promise)
+    await userEvent.click(within(history).getByRole('button', { name: /Restore/ }))
+    vi.mocked(api.get).mockResolvedValue(withText('Server truth'))
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 1 })], onbook })
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Server truth'))
+    action.resolve(withText('The action\'s own answer'))
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Server truth')
+  })
+
+  it('keeps a load that started after the action\'s answer', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    render(Story, { bookId: 'moon-rabbit', book: book(), runs: [], onbook })
+    const history = await screen.findByRole('list', { name: 'Draft history' })
+    const after = deferred<StoryView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValue(after.promise)
+    vi.mocked(api.post).mockResolvedValue(withText('The action\'s own answer'))
+    await userEvent.click(within(history).getByRole('button', { name: /Restore/ }))
+    await waitFor(() => expect(api.get).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('The action\'s own answer'))
+    after.resolve(withText('Newer on the server'))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Newer on the server'))
   })
 })
