@@ -27,7 +27,7 @@ from bookcreator.context import AppContext
 from bookcreator.core.models import Candidate, Target
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.subjects import find_character
-from bookcreator.services import characters
+from bookcreator.services import characters, packages, photos
 
 router = APIRouter()
 
@@ -140,7 +140,7 @@ def add_photo(
     ctx: AppContext = Depends(get_ctx),
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    data = file.file.read(characters.MAX_PHOTO_BYTES + 1)  # never more than the limit in memory
+    data = file.file.read(photos.MAX_PHOTO_BYTES + 1)  # never more than the limit in memory
     with service_errors():
         characters.add_photo(book, character_id, file.filename or "photo", data)
     return book_payload(book)
@@ -259,14 +259,14 @@ def import_character(
     book_id: str, file: UploadFile = File(), ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    limit = characters.MAX_PACKAGE_BYTES + _UPLOAD_SLACK
+    limit = packages.MAX_PACKAGE_BYTES + _UPLOAD_SLACK
     with tempfile.TemporaryDirectory() as scratch:
         upload = Path(scratch) / "package.zip"
         with open(upload, "wb") as out:
             shutil.copyfileobj(file.file, out, 1 << 20)
             if out.tell() > limit:
                 raise ApiError(413, "too_large", "That package is more than 50 MB, so it was not imported.")
-        character_id = characters.import_character(book, upload)
+        character_id = packages.import_character(book, upload)
     return {**book_payload(book), "character_id": character_id}
 
 
@@ -281,7 +281,7 @@ def export_download(
     scratch = tempfile.mkdtemp(prefix="bookcreator-export-")
     package = Path(scratch) / f"{character_id}{_PACKAGE_SUFFIX}"
     try:
-        characters.export_character(book, character_id, package)
+        packages.export_character(book, character_id, package)
     except BaseException:
         shutil.rmtree(scratch, ignore_errors=True)
         raise
@@ -309,7 +309,7 @@ def export_to_folder(
     while (target := folder / f"{stem}{'' if n == 1 else f'-{n}'}{_PACKAGE_SUFFIX}").exists():
         n += 1  # never overwrite a file that is already there
     try:
-        characters.export_character(book, character_id, target)
+        packages.export_character(book, character_id, target)
     except OSError as exc:
         raise ApiError(500, "cannot_export", f"Cannot write {target}: {exc.strerror}") from exc
     return {"path": str(target)}

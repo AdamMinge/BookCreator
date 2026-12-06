@@ -290,6 +290,9 @@ def test_a_job_in_the_way_is_a_409_with_the_jobs_code(client, ctx, book_id, monk
     from bookcreator.jobs.queue import JobError
 
     cid = add_max(client, book_id)
+    assert client.post(url(book_id, f"characters/{cid}/designs"), json={"count": 1}).status_code == 200
+    wait(ctx, book_id)
+    design = client.get(url(book_id, "candidates"), params={"target": f"design/{cid}"}).json()["candidates"][0]
 
     async def refuse(*args, **kwargs):
         raise JobError("A run for this character is already going.")
@@ -297,8 +300,28 @@ def test_a_job_in_the_way_is_a_409_with_the_jobs_code(client, ctx, book_id, monk
     monkeypatch.setattr(ctx.open_books[book_id].queue, "submit_images", refuse)
     designs = client.post(url(book_id, f"characters/{cid}/designs"), json={"count": 1})
     assert designs.status_code == 409 and designs.json()["code"] == "jobs"
-    views = client.post(url(book_id, f"characters/{cid}/views"), json={"canonical_candidate_id": "c1"})
-    assert views.status_code in (400, 409)  # an unknown design is refused first
+    views = client.post(url(book_id, f"characters/{cid}/views"), json={"canonical_candidate_id": design["id"]})
+    assert views.status_code == 409 and views.json()["code"] == "jobs"
+    assert "already going" in views.json()["message"]
+    chosen = client.get(url(book_id, "candidates"), params={"target": f"design/{cid}"}).json()["selected"]
+    assert chosen is None  # a refused views run records no canonical choice
+
+
+def test_approving_pictures_made_from_old_inputs_is_a_409(client, ctx, book_id):
+    cid = add_max(client, book_id)
+    assert client.post(url(book_id, f"characters/{cid}/designs"), json={"count": 1}).status_code == 200
+    wait(ctx, book_id)
+    design = client.get(url(book_id, "candidates"), params={"target": f"design/{cid}"}).json()["candidates"][0]
+    assert client.put(url(book_id, f"characters/{cid}"), json={"description": "A girl"}).status_code == 200
+    assert client.post(url(book_id, f"characters/{cid}/views"), json={"canonical_candidate_id": design["id"]}).status_code == 200
+    wait(ctx, book_id)
+    for role in ROLES:
+        views = client.get(url(book_id, "candidates"), params={"target": f"view/{cid}/{role}"}).json()
+        client.post(url(book_id, "select"), json={"target": f"view/{cid}/{role}", "candidate_id": views["candidates"][0]["id"]})
+    refused = client.post(url(book_id, f"characters/{cid}/approve"))
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "made_from_old_inputs"
+    assert "Accept as is" in refused.json()["message"]
 
 
 def test_an_unknown_character_is_a_404_on_every_character_route(client, book_id):

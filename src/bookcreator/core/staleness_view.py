@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from bookcreator.core.models import Candidate, Illustration, PagePlan, StoryDraft, Target
+from bookcreator.core.models import Candidate, Character, Illustration, PagePlan, StoryDraft, Target
 from bookcreator.core.staleness import (
     _ILLUSTRATION_PREFIX,
     _REFERENCES_PREFIX,
@@ -32,7 +32,7 @@ from bookcreator.core.staleness import (
     style_image_fields,
 )
 from bookcreator.core.store import BookError, BookStore, sha256_file
-from bookcreator.core.subjects import NotFound, find_character
+from bookcreator.core.subjects import AnySubject, NotFound, find_character, find_subject
 
 _INPUT_WORDS = {
     "description": "description",
@@ -100,9 +100,18 @@ class StalenessView:
 
     # ----------------------------------------------------------------------- references
 
-    def _reference_inputs(self, character_id: str, provider: str | None = None) -> dict:
+    def reference_inputs(self, subject: AnySubject, provider: str | None = None) -> dict:
+        """What a subject's reference images are made from, by the subject's type.
+        `provider` is the one the images are made under; None is the current one."""
+        if isinstance(subject, Character):
+            return self._character_reference_inputs(subject, provider)
+        raise TypeError(f"No reference inputs for {type(subject).__name__}")  # Task 9: places
+
+    def _reference_inputs(self, subject_id: str, provider: str | None = None) -> dict:
+        return self.reference_inputs(find_subject(self.store.spec, subject_id), provider)
+
+    def _character_reference_inputs(self, character: Character, provider: str | None) -> dict:
         spec = self.store.spec
-        character = find_character(spec, character_id)
         photos = photo_paths_used(spec, character, provider)
         return {
             "description": character.description,

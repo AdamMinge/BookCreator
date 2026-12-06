@@ -5,16 +5,58 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 
-from bookcreator.core.models import BookSpec, ComicSettings, PagePlan, StoryDraft
+from bookcreator.core.models import (
+    Beat,
+    BookSpec,
+    CastMember,
+    ComicSettings,
+    Line,
+    PagePlan,
+    StoryDraft,
+)
+from bookcreator.core.subjects import all_subjects, subject_type
 
 
 def _duplicates(label: str, ids: Iterable[str]) -> list[str]:
     return [f"duplicate {label} id {i}" for i, n in Counter(ids).items() if n > 1]
 
 
+def subject_problems(
+    spec: BookSpec,
+    where: str,
+    *,
+    cast: Iterable[CastMember] = (),
+    lines: Iterable[Line] = (),
+    places: Iterable[str] = (),
+) -> list[str]:
+    """The one check of the subjects a beat, panel or picture names: unknown speakers, then
+    unknown characters or outfits in the cast, then unknown places or things. Each message starts
+    with `where` ("beat b3", "illustration ill-1")."""
+    characters = {c.id: c for c in spec.characters}
+    known_places = {s.id for s in all_subjects(spec) if subject_type(s) != "character"}
+    errors = [f"{where}: unknown speaker {line.speaker}" for line in lines if line.speaker not in characters]
+    for member in cast:
+        char = characters.get(member.character_id)
+        if char is None:
+            errors.append(f"{where}: unknown character {member.character_id}")
+        elif member.outfit not in char.outfits:
+            errors.append(f"{where}: unknown outfit {member.outfit} for {member.character_id}")
+    errors += [f"{where}: unknown place or thing {place}" for place in places if place not in known_places]
+    return errors
+
+
+def story_problems(spec: BookSpec, beats: Iterable[Beat]) -> list[str]:
+    """`subject_problems` of every story beat, in order (what the story writer and the page plan
+    check alike). Task 9: pass `places=beat.places`."""
+    return [
+        problem
+        for beat in beats
+        for problem in subject_problems(spec, f"beat {beat.id}", lines=beat.lines, cast=beat.cast)
+    ]
+
+
 def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str]:
     errors: list[str] = []
-    characters = {c.id: c for c in spec.characters}
 
     # Duplicate ids
     errors += _duplicates("character", (c.id for c in spec.characters))
@@ -28,26 +70,9 @@ def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str
             errors += _duplicates(f"bubble in panel {panel.id},", (b.id for b in panel.bubbles))
 
     # Speakers, cast and outfits
-    def check_cast(where: str, cast) -> None:
-        for member in cast:
-            char = characters.get(member.character_id)
-            if char is None:
-                errors.append(f"{where}: unknown character {member.character_id}")
-            elif member.outfit not in char.outfits:
-                errors.append(
-                    f"{where}: unknown outfit {member.outfit} for {member.character_id}"
-                )
-
-    def check_lines(where: str, lines) -> None:
-        for line in lines:
-            if line.speaker not in characters:
-                errors.append(f"{where}: unknown speaker {line.speaker}")
-
-    for beat in draft.beats:
-        check_lines(f"beat {beat.id}", beat.lines)
-        check_cast(f"beat {beat.id}", beat.cast)
+    errors += story_problems(spec, draft.beats)
     for illustration in plan.illustrations:
-        check_cast(f"illustration {illustration.id}", illustration.cast)
+        errors += subject_problems(spec, f"illustration {illustration.id}", cast=illustration.cast)
 
     # Pages, templates, panels
     comic = spec.format.comic or ComicSettings()
@@ -72,7 +97,7 @@ def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str
         for panel in page.panels:
             if panel.illustration_id not in illustration_ids:
                 errors.append(f"panel {panel.id}: unknown illustration {panel.illustration_id}")
-            check_lines(f"panel {panel.id}", panel.lines)
+            errors += subject_problems(spec, f"panel {panel.id}", lines=panel.lines)
             for bubble in panel.bubbles:
                 if not 0 <= bubble.line_index < len(panel.lines):
                     errors.append(

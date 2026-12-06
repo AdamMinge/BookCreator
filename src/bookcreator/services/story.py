@@ -155,7 +155,8 @@ async def generate_outline(book: OpenBook) -> str:
         return _asking(lambda: planner.generate_outline(spec, _llm(book)))
 
     def commit(outline: Any) -> None:
-        book.store.save_revision("story", StoryDraft(outline=outline, beats=[]))
+        with book.write_lock:  # lands like every other write of the story
+            book.store.save_revision("story", StoryDraft(outline=outline, beats=[]))
 
     return await _submit(book, "Outline", "story", run, commit)
 

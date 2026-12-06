@@ -15,9 +15,9 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from bookcreator.core.models import Accepted, BookSpec, Character, StylePreset
+from bookcreator.core.models import Accepted, BookSpec, StylePreset
 from bookcreator.core.store import BookError, BookStore
-from bookcreator.core.subjects import find_character
+from bookcreator.core.subjects import AnySubject, Subject, find_subject
 
 PROMPT_VERSION = 1
 
@@ -83,16 +83,16 @@ def recorded_quality(metadata: dict) -> dict | None:
     return None
 
 
-def photo_paths_used(spec: BookSpec, character: Character, provider: str | None = None) -> list[str]:
-    """The photos that really go into a character's pictures: all of them for a local engine
-    (they stay on this computer), only those of a character who allows it for OpenAI.
+def photo_paths_used(spec: BookSpec, subject: Subject, provider: str | None = None) -> list[str]:
+    """The photos that really go into a subject's pictures: all of them for a local engine
+    (they stay on this computer), only those of a subject that allows it for OpenAI.
 
     `provider` is the one the pictures are made (or were made) under; None is the current one.
     The one rule for both the prompts (what is attached) and the fingerprints (what counts)."""
     if provider is None:
         provider = spec.generation.image_provider
-    if provider == "local" or character.use_photos_with_openai:
-        return list(character.photos)
+    if provider == "local" or subject.use_photos_with_openai:
+        return list(subject.photos)
     return []
 
 
@@ -130,8 +130,14 @@ def _view(store: BookStore):
     return StalenessView(store)
 
 
-def _reference_inputs(store: BookStore, character_id: str, provider: str | None = None) -> dict:
-    return _view(store)._reference_inputs(character_id, provider)
+def reference_inputs(store: BookStore, subject: AnySubject, provider: str | None = None) -> dict:
+    """What a subject's reference images are made from, by the subject's type (a character's
+    dict is what it always was, so its fingerprints do not change)."""
+    return _view(store).reference_inputs(subject, provider)
+
+
+def _reference_inputs(store: BookStore, subject_id: str, provider: str | None = None) -> dict:
+    return _view(store)._reference_inputs(subject_id, provider)
 
 
 def reference_inputs_fingerprint(
@@ -210,12 +216,12 @@ def accept_stale(store: BookStore, target_key: str) -> None:
     A picture is accepted as it is now: only the chosen candidate, under today's inputs."""
     candidate_id = None
     if target_key.startswith(_REFERENCES_PREFIX):
-        character_id = target_key[len(_REFERENCES_PREFIX) :]
-        find_character(store.spec, character_id)
-        if references_status(store, character_id) == "missing":
-            raise BookError(f"{character_id} has no approved references to accept")
+        subject_id = target_key[len(_REFERENCES_PREFIX) :]
+        find_subject(store.spec, subject_id)
+        if references_status(store, subject_id) == "missing":
+            raise BookError(f"{subject_id} has no approved references to accept")
         current = reference_inputs_fingerprint(
-            store, character_id, recorded_provider(store, character_id)
+            store, subject_id, recorded_provider(store, subject_id)
         )
     elif target_key.startswith(_ILLUSTRATION_PREFIX):
         illustration_id = target_key[len(_ILLUSTRATION_PREFIX) :]

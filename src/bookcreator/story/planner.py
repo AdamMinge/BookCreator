@@ -33,7 +33,7 @@ from bookcreator.core.models import (
     Panel,
     StoryDraft,
 )
-from bookcreator.core.validate import validate_plan
+from bookcreator.core.validate import story_problems, validate_plan
 from bookcreator.text.base import TextBackend
 
 T = TypeVar("T")
@@ -233,23 +233,6 @@ def _cast(spec: BookSpec, raw: object, where: str) -> list[CastMember]:
     return members
 
 
-def _undeclared(spec: BookSpec, beats: list[Beat]) -> list[str]:
-    """Problems with characters and outfits in story beats (what `validate_plan` also checks)."""
-    chars = {c.id: c for c in spec.characters}
-    errors = []
-    for beat in beats:
-        for line in beat.lines:
-            if line.speaker not in chars:
-                errors.append(f"beat {beat.id}: unknown speaker {line.speaker}")
-        for member in beat.cast:
-            char = chars.get(member.character_id)
-            if char is None:
-                errors.append(f"beat {beat.id}: unknown character {member.character_id}")
-            elif member.outfit not in char.outfits:
-                errors.append(f"beat {beat.id}: unknown outfit {member.outfit} for {member.character_id}")
-    return errors
-
-
 def suggest_missing_characters(spec: BookSpec, draft: StoryDraft) -> list[str]:
     """Speaker and cast ids the story uses that the book does not declare, in order of appearance."""
     declared = {c.id for c in spec.characters}
@@ -374,7 +357,7 @@ Answer with this JSON shape:
         ids = [b.id for b in beats]
         if ids != wanted:
             raise ValueError(f"the beats must have exactly the outline's ids in order {wanted}, got {ids}")
-        _reject(_undeclared(spec, beats))
+        _reject(story_problems(spec, beats))
         return StoryResult(
             draft=StoryDraft(outline=outline, beats=beats),
             suggested_characters=_suggested(spec, body.get("new_characters")),
@@ -543,7 +526,7 @@ def plan_pages(spec: BookSpec, draft: StoryDraft, llm: TextBackend) -> PagePlan:
     The answer is checked with `validate_plan`, so a plan that breaks a rule is sent back. Panel text
     comes from the story's beats. Comic panels get one first-guess bubble per line.
     """
-    problems = _undeclared(spec, draft.beats)
+    problems = story_problems(spec, draft.beats)
     if problems:
         raise PlanningError(
             "The story uses characters or outfits the book does not declare, so it cannot be laid "

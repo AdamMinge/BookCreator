@@ -26,7 +26,7 @@ from bookcreator.core.staleness import (
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.images.fake import FakeImageProvider
 from bookcreator.images.prompts import scene_request
-from bookcreator.services import Conflict, NotFound, OpenBook, characters
+from bookcreator.services import Conflict, NotFound, OpenBook, characters, packages, photos
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, new_book_spec
 from bookcreator.testing.fakes import VaryingImageProvider
@@ -413,7 +413,7 @@ def test_photos_must_be_images_and_can_be_removed_from_a_character(book):
     with pytest.raises(BookError, match="not a readable image"):
         characters.add_photo(book, "max", "notes.png", b"%PDF-1.4 not an image")
     with pytest.raises(BookError, match="too large"):
-        characters.add_photo(book, "max", "big.png", b"0" * (characters.MAX_PHOTO_BYTES + 1))
+        characters.add_photo(book, "max", "big.png", b"0" * (photos.MAX_PHOTO_BYTES + 1))
     assert book.store.spec.characters[0].photos == []
     rel = characters.add_photo(book, "max", "me.png", png_bytes())
     characters.update_character(book, "max", {"photos": []})
@@ -476,7 +476,7 @@ def test_a_read_only_book_cannot_generate_or_change_anything(tmp_path):
 
 def export_to(book, tmp_path, cid="max", name="max.zip") -> Path:
     dest = tmp_path / name
-    characters.export_character(book, cid, dest)
+    packages.export_character(book, cid, dest)
     return dest
 
 
@@ -535,16 +535,20 @@ def test_references_made_locally_stay_fresh_when_the_book_switches_to_openai(pho
     assert references_status(book.store, "max") == "fresh"
 
 
-def test_an_approval_from_an_older_design_is_stale_and_still_records_the_provider(photo_book):
+def test_an_approval_from_an_older_design_is_refused(photo_book):
+    """Approving pictures made from older inputs would record a look that is already out of
+    date (I2): it is refused, and nothing is recorded."""
     book = photo_book
     designs = make_designs(book)
     characters.update_character(book, "max", {"description": "A tall boy with a blue beard"})
     make_views(book, designs[1].id)  # views of the new description from the old design
     select_views(book)
     use_provider(book, "local", LocalProvider())
-    characters.approve_references(book, "max")
-    assert book.store.state.references["max"].provider == "openai"
-    assert references_status(book.store, "max") == "stale"
+    with pytest.raises(Conflict) as refused:
+        characters.approve_references(book, "max")
+    assert refused.value.code == "made_from_old_inputs"
+    assert "max" not in book.store.state.references
+    assert references_status(book.store, "max") == "missing"
 
 
 def test_an_imported_character_records_the_provider_of_the_book_it_joins(photo_book, tmp_path):
@@ -553,7 +557,7 @@ def test_an_imported_character_records_the_provider_of_the_book_it_joins(photo_b
     other = make_book(tmp_path, "other")
     try:
         use_provider(other, "local")
-        characters.import_character(other, dest)
+        packages.import_character(other, dest)
         assert other.store.state.references["max"].provider == "local"
         use_provider(other, "openai")
         assert references_status(other.store, "max") == "fresh"
@@ -563,7 +567,7 @@ def test_an_imported_character_records_the_provider_of_the_book_it_joins(photo_b
 
 def test_export_needs_approved_references(book, tmp_path):
     with pytest.raises(BookError, match="approved"):
-        characters.export_character(book, "max", tmp_path / "x.zip")
+        packages.export_character(book, "max", tmp_path / "x.zip")
     assert not (tmp_path / "x.zip").exists()
 
 
@@ -587,7 +591,7 @@ def test_package_roundtrip_independent_snapshot(book, tmp_path):
     dest = export_to(book, tmp_path)
     other = make_book(tmp_path, "other")
     try:
-        new_id = characters.import_character(other, dest)
+        new_id = packages.import_character(other, dest)
         assert new_id == "max"
         imported = other.store.spec.characters[0]
         assert imported.photos == [] and imported.use_photos_with_openai is False
@@ -604,7 +608,7 @@ def test_package_roundtrip_independent_snapshot(book, tmp_path):
         assert references_status(book.store, "max") == "stale"
 
         # it survives a reopen, and a second import does not overwrite the first
-        assert characters.import_character(other, dest) == "max-2"
+        assert packages.import_character(other, dest) == "max-2"
         assert [c.id for c in other.store.spec.characters] == ["max", "max-2"]
         assert other.store.state.references["max-2"].revision != copy_set.revision
         assert set(BookStore.peek(other.store.root).state.references) == {"max", "max-2"}
@@ -617,7 +621,7 @@ def test_import_from_a_book_with_another_style_is_stale(book, tmp_path):
     dest = export_to(book, tmp_path)
     other = make_book(tmp_path, "other", style="watercolor")
     try:
-        characters.import_character(other, dest)
+        packages.import_character(other, dest)
         assert references_status(other.store, "max") == "stale"
         assert "style" in references_stale_reason(other.store, "max")
     finally:
@@ -648,7 +652,7 @@ def refuse(book, tmp_path, package, match):
     before_book, before_all = tree(book.store.root), tree(tmp_path)
     spec_before = book.store.spec.model_copy(deep=True)
     with pytest.raises(BookError, match=match):
-        characters.import_character(book, package)
+        packages.import_character(book, package)
     # nothing was imported, and nothing was written anywhere (no temp files left behind)
     assert tree(book.store.root) == before_book and tree(tmp_path) == before_all
     assert book.store.spec == spec_before
@@ -674,7 +678,7 @@ def build_json(**changes) -> bytes:
 
 
 def test_a_good_hand_built_package_imports(book, tmp_path):
-    assert characters.import_character(book, build_package(tmp_path / "ok.zip", None)) == "max-2"
+    assert packages.import_character(book, build_package(tmp_path / "ok.zip", None)) == "max-2"
 
 
 def test_package_rejects_traversal_and_extra_entries(book, tmp_path):
@@ -752,7 +756,7 @@ def test_package_rejects_missing_entries(book, tmp_path):
 
 def test_package_rejects_more_than_50_mb_uncompressed(book, tmp_path):
     entries = good_entries()
-    entries["references/face.png"] = b"\0" * (characters.MAX_PACKAGE_BYTES + 1)  # tiny when zipped
+    entries["references/face.png"] = b"\0" * (packages.MAX_PACKAGE_BYTES + 1)  # tiny when zipped
     path = build_package(tmp_path / "big.zip", entries)
     assert path.stat().st_size < 1_000_000
     refuse(book, tmp_path, path, "50 MB")
@@ -760,8 +764,8 @@ def test_package_rejects_more_than_50_mb_uncompressed(book, tmp_path):
 
 def test_package_caps_what_is_actually_read_not_only_what_is_declared(book, tmp_path, monkeypatch):
     path = build_package(tmp_path / "p.zip", good_entries())
-    monkeypatch.setattr(characters, "MAX_PACKAGE_BYTES", 100)  # declared sizes are small enough...
-    monkeypatch.setattr(characters, "_declared_total", lambda infos: 0)  # ...as a lying header says
+    monkeypatch.setattr(packages, "MAX_PACKAGE_BYTES", 100)  # declared sizes are small enough...
+    monkeypatch.setattr(packages, "_declared_total", lambda infos: 0)  # ...as a lying header says
     refuse(book, tmp_path, path, "50 MB|too large")
 
 
@@ -802,12 +806,12 @@ def test_package_that_is_not_a_zip_is_refused(book, tmp_path):
     path.write_bytes(b"this is not a zip")
     refuse(book, tmp_path, path, "not a BookCreator character package")
     with pytest.raises(BookError, match="Cannot read"):
-        characters.import_character(book, tmp_path / "missing.zip")
+        packages.import_character(book, tmp_path / "missing.zip")
 
 
 def test_jpeg_pictures_are_stored_as_png(book, tmp_path):
     entries = {**good_entries(), "references/face.png": png_bytes("blue", fmt="JPEG")}
-    new_id = characters.import_character(book, build_package(tmp_path / "p.zip", entries))
+    new_id = packages.import_character(book, build_package(tmp_path / "p.zip", entries))
     face = book.store.path(book.store.state.references[new_id].files["face"]).read_bytes()
     assert face.startswith(b"\x89PNG")
     assert book.store.state.references[new_id].hashes["face"] != ""
@@ -830,7 +834,7 @@ def test_imported_pngs_are_re_encoded_without_ancillary_chunks(book, tmp_path):
     dirty = png_with_chunks()
     assert all(tag in dirty for tag in (b"tEXt", b"iTXt", b"eXIf"))  # the fixture really has them
     entries = {**good_entries(), "references/face.png": dirty, "references/canonical.png": dirty}
-    new_id = characters.import_character(book, build_package(tmp_path / "p.zip", entries))
+    new_id = packages.import_character(book, build_package(tmp_path / "p.zip", entries))
     for role, rel in book.store.state.references[new_id].files.items():
         data = book.store.path(rel).read_bytes()
         assert data.startswith(b"\x89PNG")
@@ -846,7 +850,7 @@ def test_import_never_writes_through_a_symlinked_character_folder(book, tmp_path
     outside.mkdir()
     (book.store.root / "characters").mkdir(exist_ok=True)
     os.symlink(outside, book.store.root / "characters" / "max-2")
-    new_id = characters.import_character(book, build_package(tmp_path / "p.zip", None))
+    new_id = packages.import_character(book, build_package(tmp_path / "p.zip", None))
     assert new_id == "max-3"  # a taken name is skipped, even one that is a link
     assert list(outside.iterdir()) == []
 
