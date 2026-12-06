@@ -5,7 +5,7 @@
   import SaveState from '../../components/SaveState.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
-  import { DRAFT_ERROR_KEY, buildSpec, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
+  import { DRAFT_ERROR_KEY, buildSpec, settingsPatch, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
   import { focusTarget } from '../../lib/focus'
   import { FONTS, IMAGE_PROVIDERS, LOCAL_QUALITIES, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
   import type { BookPayload, BookSpec, CleanupAnswer, PresetKind, PresetUpdate } from '../../lib/types'
@@ -42,10 +42,11 @@
   const autosave = createAutosave(async () => {
     const problems = validateDraft(draft, saved)
     // a field the server refused stays out until it is edited again
-    const spec = buildSpec(saved, draft, { ...problems, ...serverErrors })
-    if (JSON.stringify(spec) !== JSON.stringify(saved)) {
+    const patch = settingsPatch(saved, buildSpec(saved, draft, { ...problems, ...serverErrors }))
+    if (Object.keys(patch).length > 0) {
       try {
-        const payload = await api.put<BookPayload>(`/books/${bookId}/spec`, spec)
+        // only what changed: the server merges it into the book as it is now
+        const payload = await api.put<BookPayload>(`/books/${bookId}/settings`, patch)
         saved = payload.spec
         serverErrors = {}
         conflict = false

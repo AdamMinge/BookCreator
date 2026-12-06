@@ -1,5 +1,5 @@
 // Shapes copied from what the Python API returns, for the component tests.
-import type { BookPayload, BookSpec } from './lib/types'
+import type { BookPayload, BookSpec, SettingsPatch } from './lib/types'
 
 export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
   return {
@@ -42,6 +42,17 @@ export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
       max_requests_per_run: 100,
     },
     ...overrides,
+  }
+}
+
+/** What the server answers to PUT /settings: the saved spec with the patch merged in. */
+export function applySettings(base: BookSpec, patch: SettingsPatch): BookSpec {
+  const { typography, generation, ...scalars } = patch
+  return {
+    ...base,
+    ...scalars,
+    format: { ...base.format, typography: { ...base.format.typography, ...typography } },
+    generation: { ...base.generation, ...generation },
   }
 }
 

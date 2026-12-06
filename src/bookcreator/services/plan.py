@@ -80,17 +80,7 @@ def require_no_live_run(book: OpenBook, target: Literal["story", "plan"]) -> Non
         raise Conflict("job_running", RUNNING_MESSAGE)
 
 
-def _story(book: OpenBook) -> StoryDraft:
-    draft = book.store.load_revision("story")
-    if not isinstance(draft, StoryDraft):
-        raise Conflict("no_story", "Write the story first, then plan its pages.")
-    return draft
-
-
-def _current(book: OpenBook) -> PagePlan | None:
-    plan = book.store.load_revision("plan")
-    assert plan is None or isinstance(plan, PagePlan)
-    return plan
+_PLAN_NEEDS_STORY = "Write the story first, then plan its pages."
 
 
 def _refresh_aspects(book: OpenBook, plan: PagePlan) -> None:
@@ -112,7 +102,7 @@ def save_plan(
     Raises `PlanInvalid` and saves nothing when the plan is worse than the current one. Returns
     the plan as it is (or, with `dry_run`, as it would be: checked the same way, never saved),
     with the pictures' shapes made again."""
-    draft = _story(book)
+    draft = book.require_story(_PLAN_NEEDS_STORY)
     plan = plan.model_copy(deep=True)
     _refresh_aspects(book, plan)
     errors = validate_plan(book.store.spec, draft, plan)
@@ -131,15 +121,13 @@ def save_plan(
 def replace_plan(book: OpenBook, plan: PagePlan) -> None:
     """The author's edit of the whole plan (descriptions, cast, ...)."""
     require_no_live_run(book, "plan")
-    save_plan(book, plan, _current(book))
+    save_plan(book, plan, book.store.current_plan())
 
 
 @locked
 def approve_plan(book: OpenBook) -> None:
-    current = _current(book)
-    if current is None:
-        raise Conflict("no_plan", "There is no page plan to approve yet.")
-    errors = validate_plan(book.store.spec, _story(book), current)
+    current = book.require_plan("There is no page plan to approve yet.")
+    errors = validate_plan(book.store.spec, book.require_story(_PLAN_NEEDS_STORY), current)
     if errors:
         raise PlanInvalid(problem_items(current, errors))
     book.store.state.step_approvals["plan"] = book.store.state.current["plan"]
@@ -151,10 +139,7 @@ def approve_plan(book: OpenBook) -> None:
 
 def _working_copy(book: OpenBook) -> PagePlan:
     require_no_live_run(book, "plan")
-    plan = _current(book)
-    if plan is None:
-        raise Conflict("no_plan", "Plan the pages first.")
-    return plan.model_copy(deep=True)
+    return book.require_plan().model_copy(deep=True)
 
 
 def _page_index(plan: PagePlan, page_id: str) -> int:
@@ -180,7 +165,7 @@ def _commit(book: OpenBook, plan: PagePlan, dry_run: bool = False) -> PagePlan:
         plan = PagePlan.model_validate(plan.model_dump())
     except ValidationError as exc:  # e.g. a template that does not exist
         raise _refuse(None, "; ".join(e["msg"] for e in exc.errors())) from exc
-    return save_plan(book, plan, _current(book), dry_run=dry_run)
+    return save_plan(book, plan, book.store.current_plan(), dry_run=dry_run)
 
 
 @locked
@@ -212,7 +197,7 @@ def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
     """Split a page in two. A comic page splits between panels (`at` panels stay on the first
     page); a picture-book page splits its beats, and the second page starts from a copy of the
     picture (the author then rewrites its description)."""
-    draft = _story(book)
+    draft = book.require_story(_PLAN_NEEDS_STORY)
     plan = _working_copy(book)
     index = _page_index(plan, page_id)
     page = plan.pages[index]
@@ -256,7 +241,7 @@ def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
 def merge_pages(book: OpenBook, page_id: str, with_page_id: str) -> None:
     """Merge two neighbouring pages into the first one. Comic panels are put together on one
     page; a picture-book page keeps its first picture and shows both pages' beats."""
-    draft = _story(book)
+    draft = book.require_story(_PLAN_NEEDS_STORY)
     plan = _working_copy(book)
     a, b = _page_index(plan, page_id), _page_index(plan, with_page_id)
     if b != a + 1:
@@ -297,8 +282,8 @@ def follow_story(book: OpenBook, plan: PagePlan) -> PagePlan:
     there stay where the author put them, new lines get first-guess bubbles. A panel with a beat
     the story no longer has, or with no beat, is left alone. Nothing is checked or refused:
     problems show on Pages."""
-    draft = book.store.load_revision("story")
-    if not isinstance(draft, StoryDraft):
+    draft = book.store.current_story()
+    if draft is None:
         return plan
     beats = {b.id: b for b in draft.beats}
     comic = book.store.spec.format.kind == "comic"
@@ -324,7 +309,7 @@ def sync_text(book: OpenBook) -> bool:
     """Make the current plan say what the current story says. True if a new plan revision was made.
 
     No revision is made for nothing, and illustrations are not touched, so they stay fresh."""
-    plan = _current(book)
+    plan = book.store.current_plan()
     if plan is None:
         return False
     new = follow_story(book, plan)

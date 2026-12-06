@@ -41,9 +41,7 @@ def save_story_inputs(
     book_id: str, body: StoryInputs, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    spec = book.store.spec.model_copy(deep=True)
-    spec.story = body
-    book.store.save_spec(spec)
+    story.update_story_inputs(book, body)
     return book_payload(book)
 
 

@@ -118,7 +118,7 @@
     if (!Number.isInteger(n) || n < 1) return false
     if (n === book.spec.content_pages) return
     await planSave.flush() // a description or cast edit still waiting is saved first, not wiped
-    onbook(await api.put<BookPayload>(`${base}/spec`, { ...book.spec, content_pages: n }))
+    onbook(await api.put<BookPayload>(`${base}/settings`, { content_pages: n }))
     await planSave.flush()
     await load(get(planSave.state) !== 'saved') // an edit the server refused stays on screen
   })

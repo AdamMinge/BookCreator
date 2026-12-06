@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
-from bookcreator.core.models import BookSpec, Character, Illustration, PagePlan
+from bookcreator.core.models import BookSpec, Character
 from bookcreator.core.staleness import (
     illustration_fingerprint,
     illustration_input_parts,
@@ -20,6 +20,7 @@ from bookcreator.core.staleness import (
     references_status,
 )
 from bookcreator.core.store import BookError, BookStore, sha256_file
+from bookcreator.core.subjects import find_character
 from bookcreator.images.base import GenerationError, ImageRequest, Reference
 from bookcreator.images.local import LOCAL_ROLES
 from bookcreator.images.local import local_options as _local_options
@@ -92,13 +93,6 @@ def _role_label(role: str) -> str:
     return _ROLE_LABELS.get(role, role.replace("_", " "))
 
 
-def _character(spec: BookSpec, character_id: str) -> Character:
-    character = next((c for c in spec.characters if c.id == character_id), None)
-    if character is None:
-        raise BookError(f"No character {character_id!r} in this book")
-    return character
-
-
 def _outfit_text(character: Character, outfit: str) -> str:
     if outfit not in character.outfits:
         raise BookError(f"{character.name} has no outfit called {outfit!r}")
@@ -149,7 +143,7 @@ def _provider(spec: BookSpec) -> str:
 def design_request(spec: BookSpec, store: BookStore, character_id: str) -> ImageRequest:
     """One full-figure design of a character, optionally guided by their photos."""
     provider = _provider(spec)
-    character = _character(spec, character_id)
+    character = find_character(spec, character_id)
     photos = [
         _reference(store, rel, character, "photo") for rel in photo_paths_used(spec, character)
     ]
@@ -191,7 +185,7 @@ def view_request(
 ) -> ImageRequest:
     """One reference view (face, body, ...) of the approved design; the design is the only reference."""
     provider = _provider(spec)
-    character = _character(spec, character_id)
+    character = find_character(spec, character_id)
     canonical = next(
         (c for c in store.candidates(f"design/{character_id}") if c.id == canonical_candidate_id),
         None,
@@ -231,16 +225,6 @@ def view_request(
 
 
 # ---------------------------------------------------------------------- scenes
-
-
-def _illustration(store: BookStore, illustration_id: str) -> Illustration:
-    plan = store.load_revision("plan")
-    if not isinstance(plan, PagePlan):
-        raise BookError("This book has no page plan yet")
-    found = next((i for i in plan.illustrations if i.id == illustration_id), None)
-    if found is None:
-        raise BookError(f"No illustration {illustration_id!r} in the current page plan")
-    return found
 
 
 def _approved_references(
@@ -291,11 +275,16 @@ def scene_request(
     references are missing, stale or incomplete; nothing is ever left out silently.
     """
     provider = _provider(spec)
-    illustration = _illustration(store, illustration_id)
+    plan = store.current_plan()
+    if plan is None:
+        raise BookError("This book has no page plan yet")
+    illustration = next((i for i in plan.illustrations if i.id == illustration_id), None)
+    if illustration is None:
+        raise BookError(f"No illustration {illustration_id!r} in the current page plan")
 
     members = []
     for member in illustration.cast:
-        character = _character(spec, member.character_id)
+        character = find_character(spec, member.character_id)
         members.append((character, _outfit_text(character, member.outfit), member.outfit))
 
     references: list[Reference] = []

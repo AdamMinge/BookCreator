@@ -1,7 +1,7 @@
 // The book settings form: spec <-> text fields, validation and the spec to send.
 // A field that is not valid keeps its text in the form but the saved value is sent instead.
 
-import type { BookSpec } from './types'
+import type { BookSpec, SettingsPatch } from './types'
 import { POSITIVE_NUMBER, WHOLE_NUMBER, positiveNumber, wholeNumber, type Errors } from './validate'
 
 export interface BookDraft {
@@ -158,6 +158,40 @@ export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpe
   if (ok('generation.pilot_count')) g.pilot_count = num(d.pilotCount)
   if (ok('generation.max_requests_per_run')) g.max_requests_per_run = num(d.maxRequests)
   return spec
+}
+
+const SCALAR_SETTINGS = [
+  'title',
+  'language',
+  'audience',
+  'age_range',
+  'content_pages',
+  'page_size',
+  'dedication',
+  'end_text',
+] as const
+
+/** What differs between the saved spec and the spec built from the form: the body of
+ * PUT /settings. Only changed settings are sent, so the server never has to be told about (and
+ * can never be made to overwrite) a character, a place, the style, or a setting this form did
+ * not touch. Empty when nothing changed. */
+export function settingsPatch(saved: BookSpec, next: BookSpec): SettingsPatch {
+  const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b)
+  const patch: Record<string, unknown> = {}
+  for (const key of SCALAR_SETTINGS) if (differs(saved[key], next[key])) patch[key] = next[key]
+  const groups = [
+    ['typography', saved.format.typography, next.format.typography],
+    ['generation', saved.generation, next.generation],
+  ] as const
+  for (const [name, before, after] of groups) {
+    const changed: Record<string, unknown> = {}
+    const was: Record<string, unknown> = { ...before }
+    for (const [key, value] of Object.entries(after)) {
+      if (differs(was[key], value)) changed[key] = value
+    }
+    if (Object.keys(changed).length > 0) patch[name] = changed
+  }
+  return patch as SettingsPatch
 }
 
 /** Which draft field a form control edits, for clearing that field's server error. */

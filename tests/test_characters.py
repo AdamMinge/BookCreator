@@ -25,7 +25,7 @@ from bookcreator.core.staleness import (
 )
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.images.prompts import scene_request
-from bookcreator.services import OpenBook, characters
+from bookcreator.services import Conflict, NotFound, OpenBook, characters
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, new_book_spec
 from bookcreator.testing.fakes import VaryingImageProvider
@@ -887,3 +887,102 @@ def test_character_runs_have_a_target_and_one_live_run_per_character(book):
     run_id = asyncio.run(characters.generate_designs(book, "max", 1))
     assert book.queue.wait_idle(WAIT)
     assert next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)["target"] == "character:max"
+
+
+# ---------------------------------------------------- one write path, photos by intent
+
+
+def test_concurrent_character_updates_keep_both(book, monkeypatch):
+    """Two cards saved at once (different fields): each is read, changed and saved under the
+    book's write lock, so neither writes over the other."""
+    import threading
+    import time
+
+    real_save = book.store.save_spec
+
+    def slow_save(spec):
+        time.sleep(0.15)  # long enough for the other thread to have read the old character
+        real_save(spec)
+
+    monkeypatch.setattr(book.store, "save_spec", slow_save)
+    ready = threading.Barrier(2)
+    errors = []
+
+    def update(fields):
+        try:
+            ready.wait(5)
+            characters.update_character(book, "max", fields)
+        except Exception as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=update, args=({"role": "hero"},)),
+        threading.Thread(target=update, args=({"personality": "brave"},)),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert errors == []
+    reread = BookStore.peek(book.store.root).spec.characters[0]
+    assert (reread.role, reread.personality) == ("hero", "brave")
+
+
+def test_remove_photo_removes_only_that_photo(book):
+    """A photo added after the client last looked survives: removal names the photo, it does not
+    send back the list the client had."""
+    first = characters.add_photo(book, "max", "a.png", png_bytes("red"))
+    second = characters.add_photo(book, "max", "b.png", png_bytes("blue"))
+    third = characters.add_photo(book, "max", "c.png", png_bytes("green"))  # "added after the client's last load"
+    characters.remove_photo(book, "max", second)
+    assert book.store.spec.characters[0].photos == [first, third]
+    assert BookStore.peek(book.store.root).spec.characters[0].photos == [first, third]
+    characters.remove_photo(book, "max", second)  # already gone: nothing to do, nothing else lost
+    assert book.store.spec.characters[0].photos == [first, third]
+
+
+def test_remove_photo_refuses_a_read_only_book_and_an_unknown_character(tmp_path):
+    first = make_book(tmp_path)
+    characters.create_character(first, {"name": "Max"})
+    second = OpenBook.open(BookStore.open(first.store.root), first.ctx)
+    try:
+        with pytest.raises(BookError, match="read-only"):
+            characters.remove_photo(second, "max", "characters/max/photos/x.png")
+        with pytest.raises(NotFound):
+            characters.remove_photo(first, "nobody", "characters/nobody/photos/x.png")
+    finally:
+        second.close()
+        first.close()
+
+
+def test_a_missing_character_is_a_not_found_and_still_a_book_error(book):
+    from bookcreator.core.subjects import find_character
+
+    assert find_character(book.store.spec, "max").name == "Max"
+    with pytest.raises(NotFound):
+        find_character(book.store.spec, "nobody")
+    with pytest.raises(BookError, match="No character"):
+        find_character(book.store.spec, "nobody")
+
+
+def test_selecting_and_undoing_are_locked_service_calls(book):
+    asyncio.run(characters.generate_designs(book, "max", 2))
+    assert book.queue.wait_idle(WAIT)
+    ids = [c.id for c in book.store.candidates("design/max")]
+    characters.select_candidate(book, "design/max", ids[0])
+    characters.select_candidate(book, "design/max", ids[1])
+    assert book.store.selected("design/max").id == ids[1]
+    characters.undo_selection(book, "design/max")
+    assert book.store.selected("design/max").id == ids[0]
+
+
+def test_a_job_in_the_way_is_a_conflict_with_the_jobs_code(book, monkeypatch):
+    from bookcreator.jobs.queue import JobError
+
+    async def refuse(*args, **kwargs):
+        raise JobError("A run for this character is already going.")
+
+    monkeypatch.setattr(book.queue, "submit_images", refuse)
+    with pytest.raises(Conflict) as caught:
+        asyncio.run(characters.generate_designs(book, "max", 1))
+    assert caught.value.code == "jobs" and "already going" in caught.value.message

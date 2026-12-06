@@ -171,9 +171,7 @@ def seed(ctx, book_id, story=None, plan=None):
 
 
 def set_pages(client, book_id, n):
-    spec = client.get(url(book_id)).json()["spec"]
-    spec["content_pages"] = n
-    response = client.put(url(book_id, "spec"), json=spec)
+    response = client.put(url(book_id, "settings"), json={"content_pages": n})
     assert response.status_code == 200, response.text
 
 

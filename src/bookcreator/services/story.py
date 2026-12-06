@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from bookcreator.core.models import Character, PagePlan, StoryDraft
+from bookcreator.core.models import BookSpec, Character, PagePlan, StoryDraft, StoryInputs
 from bookcreator.core.store import BookError, RevisionKind
 from bookcreator.core.validate import validate_plan
 from bookcreator.jobs.queue import JobError, JobRunning, TextWork
@@ -89,8 +89,7 @@ def _shown_suggestions(book: OpenBook, draft: StoryDraft) -> list[Character]:
 
 def story_view(book: OpenBook) -> dict[str, Any]:
     store = book.store
-    draft = store.load_revision("story")
-    assert draft is None or isinstance(draft, StoryDraft)
+    draft = store.current_story()
     return {
         "revision": store.state.current.get("story"),
         "draft": draft.model_dump(mode="json") if draft else None,
@@ -104,11 +103,10 @@ def story_view(book: OpenBook) -> dict[str, Any]:
 
 def plan_view(book: OpenBook) -> dict[str, Any]:
     store = book.store
-    plan = store.load_revision("plan")
-    draft = store.load_revision("story")
-    assert plan is None or isinstance(plan, PagePlan)
+    plan = store.current_plan()
+    draft = store.current_story()
     problems: list[dict[str, Any]] = []
-    if plan is not None and isinstance(draft, StoryDraft):
+    if plan is not None and draft is not None:
         problems = problem_items(plan, validate_plan(store.spec, draft, plan))
     return {
         "revision": store.state.current.get("plan"),
@@ -117,29 +115,19 @@ def plan_view(book: OpenBook) -> dict[str, Any]:
         "approval": approval(book, "plan"),
         "problems": problems,
         "story_revision": store.state.current.get("story"),
-        "story_beats": len(draft.beats) if isinstance(draft, StoryDraft) else 0,
+        "story_beats": len(draft.beats) if draft is not None else 0,
         # pages that show beats the story no longer has: their text could not follow the story
         "out_of_date_pages": out_of_date_pages(plan, draft) if plan is not None else [],
     }
-
-
-# ----------------------------------------------------------------------- guards
-
-
-def _current_draft(book: OpenBook) -> StoryDraft | None:
-    draft = book.store.load_revision("story")
-    assert draft is None or isinstance(draft, StoryDraft)
-    return draft
 
 
 # ------------------------------------------------------------------- generation
 
 
 async def _submit(book: OpenBook, label: str, target: Literal["story", "plan"], run, commit) -> str:
-    if book.queue is None:
-        raise Conflict("no_queue", "This book cannot run jobs.")
+    queue = book.require_queue()
     try:  # the queue refuses a second run of the same target under its own lock
-        return await book.queue.submit_text(label, TextWork(target, run, commit))
+        return await queue.submit_text(label, TextWork(target, run, commit))
     except JobRunning as exc:
         raise Conflict("job_running", RUNNING_MESSAGE) from exc
     except JobError as exc:
@@ -174,7 +162,7 @@ async def generate_outline(book: OpenBook) -> str:
 
 async def write_story(book: OpenBook) -> str:
     """Story job: one beat per beat of the current outline."""
-    draft = _current_draft(book)
+    draft = book.store.current_story()
     if draft is None or not draft.outline.beats:
         raise Conflict("no_outline", "Make an outline first, then write the story from it.")
     spec, outline = book.store.spec.model_copy(deep=True), draft.outline.model_copy(deep=True)
@@ -204,8 +192,7 @@ def _commit_generated_plan(book: OpenBook, plan: PagePlan) -> None:
     """A planned plan replaces the current one: pictures that tell the same part of the story
     keep their ids (so their versions and choices stay), and the pilot keeps the scenes still there."""
     state = book.store.state
-    old = book.store.load_revision("plan")
-    plan = carry_ids(old if isinstance(old, PagePlan) else None, plan, _used_ids(book))
+    plan = carry_ids(book.store.current_plan(), plan, _used_ids(book))
     book.store.save_revision("plan", follow_story(book, plan))
     still = {i.id for i in plan.illustrations}
     if any(i not in still for i in state.pilot_ids):
@@ -215,7 +202,7 @@ def _commit_generated_plan(book: OpenBook, plan: PagePlan) -> None:
 
 
 async def generate_plan(book: OpenBook) -> str:
-    draft = _current_draft(book)
+    draft = book.store.current_story()
     if draft is None or not draft.beats:
         raise Conflict("no_story", "Write the story first, then plan its pages.")
     spec, story = book.store.spec.model_copy(deep=True), draft.model_copy(deep=True)
@@ -235,10 +222,20 @@ async def generate_plan(book: OpenBook) -> str:
 
 
 @locked
+def update_story_inputs(book: OpenBook, inputs: StoryInputs) -> BookSpec:
+    """Save the premise, tone and the other inputs of the story, leaving the rest of the book as it is now."""
+    book.store.require_writable()
+    spec = book.store.spec.model_copy(deep=True)
+    spec.story = inputs
+    book.store.save_spec(spec)
+    return book.store.spec
+
+
+@locked
 def update_story(book: OpenBook, draft: StoryDraft) -> None:
     """Inline edits: a new working revision (nothing when nothing changed)."""
     require_no_live_run(book, "story")
-    if draft != _current_draft(book):
+    if draft != book.store.current_story():
         book.store.save_revision("story", draft)
     sync_text(book)
 
@@ -252,8 +249,9 @@ def restore(book: OpenBook, kind: RevisionKind, rev: str) -> None:
         sync_text(book)
 
 
+@locked
 def approve_story(book: OpenBook) -> None:
-    draft = _current_draft(book)
+    draft = book.store.current_story()
     if draft is None or not draft.beats:
         raise Conflict("no_story", "There is no written story to approve yet.")
     book.store.state.step_approvals["story"] = book.store.state.current["story"]

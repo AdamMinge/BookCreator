@@ -64,8 +64,8 @@ def pt(value: float) -> str:
 
 
 def plan_of(store: BookStore) -> PagePlan:
-    plan = store.load_revision("plan")
-    if not isinstance(plan, PagePlan):
+    plan = store.current_plan()
+    if plan is None:
         raise BookError("Plan the pages first: the book has no page plan yet")
     return plan
 

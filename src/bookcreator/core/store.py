@@ -253,7 +253,8 @@ class BookStore:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def _require_writable(self) -> None:
+    def require_writable(self) -> None:
+        """Raise `BookError` (the one read-only message) unless this store may write."""
         if self._closed:
             raise BookError("This book is closed and read-only")
         if self.read_only:
@@ -276,7 +277,7 @@ class BookStore:
 
     def save_spec(self, spec: BookSpec) -> None:
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             try:
                 spec = BookSpec.model_validate(spec.model_dump())
             except ValidationError as exc:
@@ -310,7 +311,7 @@ class BookStore:
 
     def save_state(self) -> None:
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             atomic_write(self.root / STATE_FILE, self.state.model_dump_json(indent=2))
 
     def _load_state(self) -> None:
@@ -340,7 +341,7 @@ class BookStore:
     def save_revision(self, kind: RevisionKind, model: StoryDraft | PagePlan) -> str:
         """Write a new immutable revision and make it current. Returns its id."""
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             model_type = self._check_kind(kind)
             if not isinstance(model, model_type):
                 raise BookError(f"A {kind} revision must be a {model_type.__name__}")
@@ -354,6 +355,20 @@ class BookStore:
             self.state.current[kind] = rev
             self.save_state()
             return rev
+
+    def current_story(self) -> StoryDraft | None:
+        """The current story draft, or None while there is none."""
+        draft = self.load_revision("story")
+        if draft is not None and not isinstance(draft, StoryDraft):
+            raise BookError("The current story is not a story draft")
+        return draft
+
+    def current_plan(self) -> PagePlan | None:
+        """The current page plan, or None while there is none."""
+        plan = self.load_revision("plan")
+        if plan is not None and not isinstance(plan, PagePlan):
+            raise BookError("The current page plan is not a page plan")
+        return plan
 
     def load_revision(
         self, kind: RevisionKind, rev: str | None = None
@@ -388,7 +403,7 @@ class BookStore:
     def restore_revision(self, kind: RevisionKind, rev: str) -> None:
         """Make an existing revision current again (nothing is copied or deleted)."""
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             self._check_kind(kind)
             self._check_rev(rev)
             if not (self.root / kind / f"{rev}.json").is_file():
@@ -416,7 +431,7 @@ class BookStore:
     def add_candidate(self, target: Target, staged: Path, metadata: dict[str, Any]) -> Candidate:
         """Store a generated image as a new candidate. Never changes the selection."""
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             target = Target.model_validate(target.model_dump())
             png = self._to_png(Path(staged))
             folder = self._candidate_dir(target)
@@ -509,7 +524,7 @@ class BookStore:
         Safe if interrupted: the sidecar goes first, so the picture stops being a candidate in
         one step; an image left without its sidecar is ignored when the folder is read."""
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             key = self._parse_target(target_key).key
             found = next((c for c in self._candidates.get(key, []) if c.id == candidate_id), None)
             if found is None:
@@ -536,7 +551,7 @@ class BookStore:
 
     def select(self, target_key: str, candidate_id: str) -> None:
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             key = self._parse_target(target_key).key
             if not any(c.id == candidate_id for c in self._candidates.get(key, [])):
                 raise BookError(f"No candidate {candidate_id} for {key}")
@@ -555,7 +570,7 @@ class BookStore:
         Without a target, the most recent change in the book. With one, the most recent change
         of that target only; changes made to other targets since are left alone."""
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             if target_key is None:
                 if not self.state.selection_history:
                     raise BookError("Nothing to undo")
@@ -597,7 +612,7 @@ class BookStore:
         The folder appears all at once (it is written aside and renamed), so a crash never leaves
         a half-written revision that looks approved."""
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             if not re.fullmatch(ID_PATTERN, character_id):
                 raise BookError(f"Invalid character id {character_id!r}")
             if not images or not all(re.fullmatch(ROLE_PATTERN, role) for role in images):
@@ -637,7 +652,7 @@ class BookStore:
     def import_photo(self, character_id: str, source: Path) -> str:
         """Copy a reference photo into the book. Returns its book-relative path."""
         with self._mutex:
-            self._require_writable()
+            self.require_writable()
             if not re.fullmatch(ID_PATTERN, character_id):
                 raise BookError(f"Invalid character id {character_id!r}")
             source = Path(source)

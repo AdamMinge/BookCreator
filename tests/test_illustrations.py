@@ -31,7 +31,6 @@ from bookcreator.core.staleness import (
 from bookcreator.core.store import BookError
 from bookcreator.images.base import Capabilities, GenerationError
 from bookcreator.images.fake import FakeImageProvider
-from bookcreator.jobs.queue import JobError
 from bookcreator.services import Conflict, NotFound, characters, illustrations
 from bookcreator.settings.library import Library
 from bookcreator.story.planner import panel_aspect
@@ -453,8 +452,9 @@ def test_character_runs_carry_the_character_as_target(book, provider):
     assert gated.started.wait(WAIT)
     summary = next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)
     assert summary["target"] == "character:max"
-    with pytest.raises(JobError):  # the card's buttons are off while it works
+    with pytest.raises(Conflict) as busy:  # the card's buttons are off while it works
         run(characters.generate_designs(book, "max", 1))
+    assert busy.value.code == "jobs"
     other = run(characters.generate_designs(book, "zoe", 1))  # another character is independent
     assert next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == other)["target"] == "character:zoe"
     gated.proceed.set()

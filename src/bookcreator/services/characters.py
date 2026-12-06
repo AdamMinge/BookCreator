@@ -37,9 +37,10 @@ from bookcreator.core.staleness import (
     reference_inputs_fingerprint,
 )
 from bookcreator.core.store import BookError, atomic_write
+from bookcreator.core.subjects import find_character
 from bookcreator.images import prompts
-from bookcreator.jobs.queue import ImageWork
-from bookcreator.services import OpenBook
+from bookcreator.jobs.queue import ImageWork, JobError
+from bookcreator.services import Conflict, OpenBook, locked
 from bookcreator.services.precheck import check_requests_async
 
 VIEW_ROLES = ("face", "body", "three_quarter")
@@ -76,30 +77,9 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _writable(book: OpenBook) -> None:
-    if book.store.read_only:
-        raise BookError(
-            "This book is open read-only because another BookCreator window has it open"
-        )
-
-
 def character_target(character_id: str) -> str:
     """The target of a character's picture runs (designs and views): one live run at a time."""
     return f"character:{character_id}"
-
-
-def _find(book: OpenBook, character_id: str) -> Character:
-    found = next((c for c in book.store.spec.characters if c.id == character_id), None)
-    if found is None:
-        raise BookError(f"No character {character_id!r} in this book")
-    return found
-
-
-def _queue(book: OpenBook):
-    _writable(book)
-    if book.queue is None:
-        raise BookError("This book cannot make pictures right now")
-    return book.queue
 
 
 def _replace_character(book: OpenBook, character: Character) -> None:
@@ -164,9 +144,10 @@ def _clean_encode(pixels: Image.Image, fmt: str) -> bytes:
 # ------------------------------------------------------------------ the cards
 
 
+@locked
 def create_character(book: OpenBook, fields: dict[str, Any]) -> Character:
     """Add a character. The id comes from the name (never typed by the author)."""
-    _writable(book)
+    book.store.require_writable()
     unknown = set(fields) - set(CHARACTER_FIELDS)
     if unknown:
         raise BookError(f"A new character cannot set {', '.join(sorted(unknown))}")
@@ -181,11 +162,12 @@ def create_character(book: OpenBook, fields: dict[str, Any]) -> Character:
     return character
 
 
+@locked
 def update_character(book: OpenBook, character_id: str, fields: dict[str, Any]) -> Character:
     """Change a card. Editing what a character looks like makes its references stale (the
     staleness rules notice; nothing is deleted)."""
-    _writable(book)
-    old = _find(book, character_id)
+    book.store.require_writable()
+    old = find_character(book.store.spec, character_id)
     if fields.get("id", character_id) != character_id:
         raise BookError("A character's id cannot be changed")
     unknown = set(fields) - set(CHARACTER_FIELDS) - {"id", "photos"}
@@ -203,13 +185,14 @@ def update_character(book: OpenBook, character_id: str, fields: dict[str, Any]) 
     return character
 
 
+@locked
 def delete_character(book: OpenBook, character_id: str) -> None:
     """Remove a character from the book. Its images stay in the folder; a scene or beat that
     uses it blocks the removal."""
-    _writable(book)
-    _find(book, character_id)
+    book.store.require_writable()
+    find_character(book.store.spec, character_id)
     store = book.store
-    story, plan = store.load_revision("story"), store.load_revision("plan")
+    story, plan = store.current_story(), store.current_plan()
     for illustration in getattr(plan, "illustrations", []):
         if any(m.character_id == character_id for m in illustration.cast):
             raise BookError(
@@ -227,10 +210,11 @@ def delete_character(book: OpenBook, character_id: str) -> None:
     store.save_spec(spec)
 
 
+@locked
 def add_photo(book: OpenBook, character_id: str, filename: str, data: bytes) -> str:
     """Copy a photo into the book for this character. Returns its book-relative path."""
-    _writable(book)
-    character = _find(book, character_id)
+    book.store.require_writable()
+    character = find_character(book.store.spec, character_id)
     name = Path(filename or "photo").name or "photo"
     if len(data) > MAX_PHOTO_BYTES:
         raise BookError(f"{name} is too large (the limit is {MAX_PHOTO_BYTES // 2**20} MB).")
@@ -249,13 +233,38 @@ def add_photo(book: OpenBook, character_id: str, filename: str, data: bytes) -> 
     return rel
 
 
+@locked
+def remove_photo(book: OpenBook, character_id: str, rel: str) -> None:
+    """Take one photo off a character's card. Only that photo goes: whatever else the card
+    holds now (a photo added from another window or tab a moment ago) stays. A photo that is not
+    on the card is not an error; the picture file itself stays in the book."""
+    book.store.require_writable()
+    character = find_character(book.store.spec, character_id)
+    if rel in character.photos:
+        _replace_character(
+            book, character.model_copy(update={"photos": [p for p in character.photos if p != rel]})
+        )
+
+
 # ----------------------------------------------------------------- the flow
+
+
+@locked
+def select_candidate(book: OpenBook, target: str, candidate_id: str) -> None:
+    """Choose one of the candidates of `target` (a design, a view or a picture)."""
+    book.store.select(target, candidate_id)
+
+
+@locked
+def undo_selection(book: OpenBook, target: str | None = None) -> None:
+    """Undo the latest choice of `target`, or of the whole book without one."""
+    book.store.undo_selection(target)
 
 
 async def generate_designs(book: OpenBook, character_id: str, count: int | None = None) -> str:
     """Queue `count` design candidates (the book's setting by default). Returns the run id."""
-    queue = _queue(book)
-    character = _find(book, character_id)
+    queue = book.require_queue()
+    character = find_character(book.store.spec, character_id)
     spec, store = book.store.spec, book.store
     count = spec.generation.design_versions if count is None else count
     if count < 1:
@@ -272,9 +281,12 @@ async def generate_designs(book: OpenBook, character_id: str, count: int | None 
                 f"{character.name}: design {n} of {count}",
             )
         )
-    return await queue.submit_images(
-        f"Designs for {character.name}", items, target=character_target(character_id)
-    )
+    try:
+        return await queue.submit_images(
+            f"Designs for {character.name}", items, target=character_target(character_id)
+        )
+    except JobError as exc:
+        raise Conflict("jobs", str(exc)) from exc
 
 
 async def generate_views(
@@ -286,8 +298,8 @@ async def generate_views(
     """Queue the views of one chosen design, and record that design as the canonical look.
 
     Each view is made from the canonical image alone (never from another view)."""
-    queue = _queue(book)
-    character = _find(book, character_id)
+    queue = book.require_queue()
+    character = find_character(book.store.spec, character_id)
     spec, store = book.store.spec, book.store
     wanted = list(dict.fromkeys(roles)) if roles else list(VIEW_ROLES)
     unknown = [role for role in wanted if role not in VIEW_ROLES]
@@ -310,21 +322,25 @@ async def generate_views(
                 f"{character.name}: {role.replace('_', ' ')} view",
             )
         )
-    run_id = await queue.submit_images(
-        f"Views of {character.name}", items, target=character_target(character_id)
-    )
-    store.select(f"design/{character_id}", canonical_candidate_id)  # recorded once the run is queued
+    try:
+        run_id = await queue.submit_images(
+            f"Views of {character.name}", items, target=character_target(character_id)
+        )
+    except JobError as exc:
+        raise Conflict("jobs", str(exc)) from exc
+    select_candidate(book, f"design/{character_id}", canonical_candidate_id)  # recorded once the run is queued
     return run_id
 
 
+@locked
 def approve_references(book: OpenBook, character_id: str) -> str:
     """Approve the chosen canonical image and the three chosen views. Returns the new revision.
 
     Raises unless all four are chosen, and unless every view was made from the chosen design.
     The set is recorded as made from the character as it is now, unless a chosen picture was made
     from older inputs; then it is recorded as made from those, so it reads stale and says why."""
-    _writable(book)
-    character = _find(book, character_id)
+    book.store.require_writable()
+    character = find_character(book.store.spec, character_id)
     store = book.store
     chosen = {"canonical": store.selected(f"design/{character_id}")}
     for role in VIEW_ROLES:
@@ -383,7 +399,7 @@ def approve_references(book: OpenBook, character_id: str) -> str:
 
 def export_character(book: OpenBook, character_id: str, dest: Path) -> None:
     """Write the character and its approved references to the zip file `dest`."""
-    character = _find(book, character_id)
+    character = find_character(book.store.spec, character_id)
     store = book.store
     approved = store.state.references.get(character_id)
     if approved is None or not all(role in approved.files for role in REFERENCE_ROLES):
@@ -516,12 +532,13 @@ def _read_description(raw: bytes) -> tuple[Character, str]:
         raise BookError(f"{bad} ({where}).") from None
 
 
+@locked
 def import_character(book: OpenBook, src: Path) -> str:
     """Add the character of a package to this book as an independent copy. Returns its id.
 
     The id is changed if this book already has it. The copy is a snapshot: editing the original
     later changes nothing here. References made in another art style read as stale."""
-    _writable(book)
+    book.store.require_writable()
     src = Path(src)
     if not src.is_file():
         raise BookError(f"Cannot read {src.name}")

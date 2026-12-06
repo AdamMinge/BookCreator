@@ -75,16 +75,7 @@ def illustration_target(illustration_id: str) -> str:
 # ---------------------------------------------------------------- the plan, in order
 
 
-def _plan(book: OpenBook) -> PagePlan:
-    plan = book.store.load_revision("plan")
-    if not isinstance(plan, PagePlan):
-        raise Conflict("no_plan", "Plan the pages first; the pictures come from the page plan.")
-    return plan
-
-
-def _story(book: OpenBook) -> StoryDraft | None:
-    draft = book.store.load_revision("story")
-    return draft if isinstance(draft, StoryDraft) else None
+_NEEDS_PLAN = "Plan the pages first; the pictures come from the page plan."
 
 
 def _ordered(plan: PagePlan) -> list[Illustration]:
@@ -180,15 +171,16 @@ def pilot_ok(book: OpenBook) -> bool:
         return False
 
 
+@locked
 def mark_pilot_ok(book: OpenBook) -> None:
     """The author looked at the pilot and the characters are right. Needs a chosen, current
     picture for every pilot scene (the one that was looked at)."""
-    _writable(book)
+    book.store.require_writable()
     store = book.store
     ids = store.state.pilot_ids
     if not ids:
         raise Conflict("no_pilot", "Make the pilot first, then check the pictures.")
-    plan = _plan(book)
+    plan = book.require_plan(_NEEDS_PLAN)
     known = {i.id for i in plan.illustrations}
     if any(i not in known for i in ids):
         raise Conflict("pilot_stale", "A pilot picture is no longer in the plan. Make the pilot again.")
@@ -213,11 +205,6 @@ def mark_pilot_ok(book: OpenBook) -> None:
 # ------------------------------------------------------------------ counts and checks
 
 
-def _writable(book: OpenBook) -> None:
-    if book.store.read_only:
-        raise BookError("This book is open read-only because another BookCreator window has it open")
-
-
 def _versions(book: OpenBook, versions: int | None) -> int:
     n = book.store.spec.generation.illustration_versions if versions is None else versions
     if n < 1:
@@ -240,7 +227,7 @@ def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict
     """What starting a batch of `ids` would do: the number of image requests (pictures × versions),
     whether they are paid, and how they compare with the run's request limit. `generate` submits
     exactly `requests` of them."""
-    chosen = _chosen_ids(_plan(book), ids)
+    chosen = _chosen_ids(book.require_plan(_NEEDS_PLAN), ids)
     count = _versions(book, versions)
     generation = book.store.spec.generation
     requests, limit = len(chosen) * count, generation.max_requests_per_run
@@ -272,8 +259,8 @@ def check_approvable(book: OpenBook) -> None:
     """Raise `Conflict("cannot_approve")` unless the current story and page plan can be approved."""
     store = book.store
     needed = approvals_needed(book)
-    story, plan = _story(book), store.load_revision("plan")
-    if story is not None and isinstance(plan, PagePlan) and needed["plan"] != "approved":
+    story, plan = book.store.current_story(), store.current_plan()
+    if story is not None and plan is not None and needed["plan"] != "approved":
         errors = validate_plan(store.spec, story, plan)
         if errors:
             raise Conflict(
@@ -284,9 +271,10 @@ def check_approvable(book: OpenBook) -> None:
             )
 
 
+@locked
 def approve_current(book: OpenBook) -> None:
     """Approve the current story and page plan. Nothing is approved unless both can be."""
-    _writable(book)
+    book.store.require_writable()
     store = book.store
     check_approvable(book)
     needed = approvals_needed(book)
@@ -313,7 +301,7 @@ def remaining_ids(book: OpenBook) -> list[str]:
     store = book.store
     on_the_way = book.queue.pending_targets() if book.queue is not None else set()
     left = []
-    for illustration in _ordered(_plan(book)):
+    for illustration in _ordered(book.require_plan(_NEEDS_PLAN)):
         if f"{_KEY}{illustration.id}" in on_the_way:
             continue
         current = illustration_fingerprint(store, illustration.id)
@@ -328,13 +316,6 @@ def remaining_ids(book: OpenBook) -> list[str]:
 # ------------------------------------------------------------------- generating
 
 
-def _queue(book: OpenBook):
-    _writable(book)
-    if book.queue is None:
-        raise BookError("This book cannot make pictures right now")
-    return book.queue
-
-
 async def _submit(
     book: OpenBook,
     chosen: list[Illustration],
@@ -343,8 +324,8 @@ async def _submit(
     label: str,
     approve: bool,
 ) -> str:
-    queue = _queue(book)
-    plan, store = _plan(book), book.store
+    queue = book.require_queue()
+    plan, store = book.require_plan(_NEEDS_PLAN), book.store
     if approve:
         check_approvable(book)  # a plan that cannot be approved stops everything before it starts
     requests = []
@@ -387,11 +368,11 @@ async def generate(
 
     One picture is its own run (target `illustration:<id>`, so "Generate more" works while a
     batch runs); several are a batch (target `illustrations`, one at a time)."""
-    chosen = _chosen_ids(_plan(book), ids)
+    chosen = _chosen_ids(book.require_plan(_NEEDS_PLAN), ids)
     _check_estimate(book, estimated, [i.id for i in chosen])
     count = _versions(book, versions)
     if len(chosen) == 1:
-        plan = _plan(book)
+        plan = book.require_plan(_NEEDS_PLAN)
         return await _submit(
             book, chosen, count, illustration_target(chosen[0].id),
             f"Pictures for {scene_name(plan, chosen[0])}", approve,
@@ -409,8 +390,8 @@ async def generate_pilot(
     estimated: Estimated | None = None,
 ) -> str:
     """Make the pilot scenes first. Starting a pilot undoes an earlier "pilot OK"."""
-    plan = _plan(book)
-    ids = pilot_ids(plan, book.store.spec.generation.pilot_count, _story(book))
+    plan = book.require_plan(_NEEDS_PLAN)
+    ids = pilot_ids(plan, book.store.spec.generation.pilot_count, book.store.current_story())
     if not ids:
         raise Conflict("no_scenes", "The plan has no scenes to make a pilot of. Plan the pages first.")
     _check_estimate(book, estimated, ids)
@@ -418,9 +399,10 @@ async def generate_pilot(
         book, _chosen_ids(plan, ids), _versions(book, versions), BATCH_TARGET,
         f"Pilot illustrations: {len(ids)} pictures", approve,
     )
-    book.store.state.pilot_ids = ids
-    book.store.state.pilot_ok = None
-    book.store.save_state()
+    with book.write_lock:
+        book.store.state.pilot_ids = ids
+        book.store.state.pilot_ok = None
+        book.store.save_state()
     return run_id
 
 
@@ -443,7 +425,7 @@ async def generate_remaining(
     _check_estimate(book, estimated, ids)
     if not ids:
         raise Conflict("nothing_left", "Every picture already has versions made from what it is now.")
-    plan = _plan(book)
+    plan = book.require_plan(_NEEDS_PLAN)
     return await _submit(
         book, _chosen_ids(plan, ids), _versions(book, versions), BATCH_TARGET,
         f"Illustrations: {len(ids)} pictures", approve,
@@ -466,7 +448,7 @@ def _candidate_info(candidate: Any) -> dict[str, Any]:
 def list_view(book: OpenBook) -> dict[str, Any]:
     """Every picture, cover first, with its status, its chosen version and the pilot's state."""
     store, spec = book.store, book.store.spec
-    plan = store.load_revision("plan")
+    plan = store.current_plan()
     generation = spec.generation
     shared = {
         "image_provider": generation.image_provider,
@@ -475,7 +457,7 @@ def list_view(book: OpenBook) -> dict[str, Any]:
         "limit": generation.max_requests_per_run,
         "approvals": approvals_needed(book),
     }
-    if not isinstance(plan, PagePlan):
+    if plan is None:
         return {
             "plan_revision": None,
             "illustrations": [],
@@ -520,7 +502,7 @@ def list_view(book: OpenBook) -> dict[str, Any]:
 
 def pilot_scope(book: OpenBook) -> list[str]:
     """The scenes a pilot would make now."""
-    return pilot_ids(_plan(book), book.store.spec.generation.pilot_count, _story(book))
+    return pilot_ids(book.require_plan(_NEEDS_PLAN), book.store.spec.generation.pilot_count, book.store.current_story())
 
 
 # ----------------------------------------------------------------- edits, accepting
@@ -535,9 +517,9 @@ def edit_illustration(
 ) -> None:
     """Change a picture's scene description and/or who is in it. This is a new plan revision
     through the plan's own validated save, so what it makes stale is the picture alone."""
-    _writable(book)
+    book.store.require_writable()
     plan_service.require_no_live_run(book, "plan")
-    current = _plan(book)
+    current = book.require_plan(_NEEDS_PLAN)
     plan = current.model_copy(deep=True)
     found = next((i for i in plan.illustrations if i.id == illustration_id), None)
     if found is None:
@@ -554,9 +536,10 @@ def edit_illustration(
     plan_service.save_plan(book, plan, current)
 
 
+@locked
 def accept_stale(book: OpenBook, target_key: str) -> None:
     """"Accept as is" for a picture (or a character's references)."""
-    _writable(book)
+    book.store.require_writable()
     _accept_stale(book.store, target_key)
 
 
@@ -574,7 +557,7 @@ def cleanup_unused(book: OpenBook, dry_run: bool, only: set[str] | None = None) 
     appeared after the count was shown stays. The answer lists what really went."""
     store = book.store
     if not dry_run:
-        _writable(book)
+        book.store.require_writable()
     live_runs, live_files = book.queue.live_usage() if book.queue is not None else (set(), set())
     state = store.state
     kept = {(target, cid) for target, cid in state.selections.items()}

@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from bookcreator.core.models import FormatPreset, PagePlan, StylePreset
+from bookcreator.core.models import FormatPreset, StylePreset
 from bookcreator.core.staleness import illustration_status, references_status
 from bookcreator.core.store import BookStore
 from bookcreator.presets.loader import list_formats, list_styles
@@ -63,10 +63,10 @@ def update_token(kind: Kind, preset: BaseModel, current: BaseModel) -> str:
 def _usable(store: BookStore) -> tuple[set[str], set[str]]:
     """The characters whose references, and the illustrations whose chosen picture, can be used now."""
     characters = {c.id for c in store.spec.characters if references_status(store, c.id) in USABLE}
-    plan = store.load_revision("plan")
+    plan = store.current_plan()
     pictures = (
         {i.id for i in plan.illustrations if illustration_status(store, i.id) in USABLE}
-        if isinstance(plan, PagePlan)
+        if plan is not None
         else set()
     )
     return characters, pictures
@@ -90,8 +90,8 @@ def _blocked(book: OpenBook, kind: Kind, preset: StylePreset | FormatPreset) -> 
             f"The page size {spec.page_size!r} is not in the preset any more, so the book would "
             "have no page size. Put it back in the preset, or choose another preset."
         )
-    plan = book.store.load_revision("plan")
-    if isinstance(plan, PagePlan):
+    plan = book.store.current_plan()
+    if plan is not None:
         for number, page in enumerate(plan.pages, 1):
             if page.template not in preset.templates:
                 return (
@@ -153,7 +153,7 @@ def update_from_preset(
     hypothetical = copy.copy(store)
     hypothetical.spec = new_spec
     after_characters, after_pictures = _usable(hypothetical)
-    plan = store.load_revision("plan")
+    plan = store.current_plan()
     names = {c.id: c.name for c in old_spec.characters}
     answer["stale"] = {
         "characters": [
@@ -163,7 +163,7 @@ def update_from_preset(
         ],
         "illustrations": [
             {"id": i.id, "name": scene_name(plan, i)}
-            for i in (plan.illustrations if isinstance(plan, PagePlan) else [])
+            for i in (plan.illustrations if plan is not None else [])
             if i.id in before_pictures and i.id not in after_pictures
         ],
     }

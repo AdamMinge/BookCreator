@@ -15,9 +15,11 @@ from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 
 from bookcreator.api.deps import (
     ApiError,
+    field_error,
     from_validation_error,
     get_book,
     get_ctx,
+    service_errors,
     writable_book,
 )
 from bookcreator.api.routes.books import book_payload
@@ -25,8 +27,8 @@ from bookcreator.context import AppContext
 from bookcreator.core.models import Candidate, Target
 from bookcreator.core.staleness import made_from_current_inputs, reference_inputs_fingerprint
 from bookcreator.core.store import BookError, BookStore
-from bookcreator.jobs.queue import JobError
-from bookcreator.services import OpenBook, characters
+from bookcreator.core.subjects import find_character
+from bookcreator.services import characters
 
 router = APIRouter()
 
@@ -85,9 +87,12 @@ class ExportBody(BaseModel):
     folder: str = Field(min_length=1)
 
 
-def _character(book: OpenBook, character_id: str) -> None:
-    if not any(c.id == character_id for c in book.store.spec.characters):
-        raise ApiError(404, "not_found", f"No character {character_id!r} in this book")
+def _photo_path(character_id: str, name: str) -> str:
+    """The book-relative path of the photo file `name` in a character's photo folder.
+    `name` is a file name: a separator or a dot-dot in it is a 422."""
+    if not name or name in (".", "..") or any(c in name for c in "/\\\0"):
+        raise field_error("name", msg="A photo is named by its file name, without any folders")
+    return f"characters/{character_id}/photos/{name}"
 
 
 # ------------------------------------------------------------------ the cards
@@ -110,9 +115,9 @@ def update_character(
     book_id: str, character_id: str, body: CharacterFields, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    _character(book, character_id)
     try:
-        characters.update_character(book, character_id, body.given())
+        with service_errors():
+            characters.update_character(book, character_id, body.given())
     except ValidationError as exc:
         raise from_validation_error(exc) from None
     return book_payload(book)
@@ -123,8 +128,8 @@ def delete_character(
     book_id: str, character_id: str, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    _character(book, character_id)
-    characters.delete_character(book, character_id)
+    with service_errors():
+        characters.delete_character(book, character_id)
     return book_payload(book)
 
 
@@ -136,9 +141,21 @@ def add_photo(
     ctx: AppContext = Depends(get_ctx),
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    _character(book, character_id)
     data = file.file.read(characters.MAX_PHOTO_BYTES + 1)  # never more than the limit in memory
-    characters.add_photo(book, character_id, file.filename or "photo", data)
+    with service_errors():
+        characters.add_photo(book, character_id, file.filename or "photo", data)
+    return book_payload(book)
+
+
+@router.delete("/books/{book_id}/characters/{character_id}/photos/{name:path}")
+def remove_photo(
+    book_id: str, character_id: str, name: str, ctx: AppContext = Depends(get_ctx)
+) -> dict[str, Any]:
+    """Take one photo off the card. Only the named photo goes; the others stay."""
+    book = writable_book(ctx, book_id)
+    rel = _photo_path(character_id, name)
+    with service_errors():
+        characters.remove_photo(book, character_id, rel)
     return book_payload(book)
 
 
@@ -153,11 +170,8 @@ async def make_designs(
     ctx: AppContext = Depends(get_ctx),
 ) -> dict[str, str]:
     book = writable_book(ctx, book_id)
-    _character(book, character_id)
-    try:
+    with service_errors():
         run_id = await characters.generate_designs(book, character_id, body.count if body else None)
-    except JobError as exc:
-        raise ApiError(409, "jobs", str(exc)) from exc
     return {"run_id": run_id}
 
 
@@ -166,21 +180,18 @@ async def make_views(
     book_id: str, character_id: str, body: ViewsBody, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    _character(book, character_id)
-    try:
+    with service_errors():
         run_id = await characters.generate_views(
             book, character_id, body.canonical_candidate_id, body.roles
         )
-    except JobError as exc:
-        raise ApiError(409, "jobs", str(exc)) from exc
     return {"run_id": run_id, **book_payload(book)}
 
 
 @router.post("/books/{book_id}/characters/{character_id}/approve")
 def approve(book_id: str, character_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    _character(book, character_id)
-    revision = characters.approve_references(book, character_id)
+    with service_errors():
+        revision = characters.approve_references(book, character_id)
     return {**book_payload(book), "revision": revision}
 
 
@@ -238,7 +249,7 @@ def list_candidates(
 @router.post("/books/{book_id}/select")
 def select(book_id: str, body: SelectBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    book.store.select(body.target, body.candidate_id)
+    characters.select_candidate(book, body.target, body.candidate_id)
     return book_payload(book)
 
 
@@ -248,7 +259,7 @@ def undo_selection(
 ) -> dict[str, Any]:
     """Undo the latest choice of `target` (what an Undo button names), or of the whole book."""
     book = writable_book(ctx, book_id)
-    book.store.undo_selection(body.target if body else None)
+    characters.undo_selection(book, body.target if body else None)
     return book_payload(book)
 
 
@@ -277,7 +288,8 @@ def export_download(
 ) -> FileResponse:
     """The character as a zip, for a browser to save."""
     book = get_book(ctx, book_id)
-    _character(book, character_id)
+    with service_errors():
+        find_character(book.store.spec, character_id)
     scratch = tempfile.mkdtemp(prefix="bookcreator-export-")
     package = Path(scratch) / f"{character_id}{_PACKAGE_SUFFIX}"
     try:
@@ -299,7 +311,8 @@ def export_to_folder(
 ) -> dict[str, str]:
     """Save the package in a folder (the desktop app's way, after its folder picker)."""
     book = get_book(ctx, book_id)
-    _character(book, character_id)
+    with service_errors():
+        find_character(book.store.spec, character_id)
     folder = Path(body.folder).expanduser()
     if not folder.is_dir():
         raise ApiError(400, "invalid_folder", f"{folder} is not a folder")

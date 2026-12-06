@@ -304,41 +304,33 @@ def test_get_book(client):
     assert client.get("/api/books/missing").status_code == 404
 
 
-def test_spec_put_saves(client, ctx):
+def test_settings_put_saves(client, ctx):
     book_id = create_book(client)
-    spec = client.get(f"/api/books/{book_id}").json()["spec"]
-    spec["dedication"] = "For Mia"
-    response = client.put(f"/api/books/{book_id}/spec", json=spec)
+    response = client.put(f"/api/books/{book_id}/settings", json={"dedication": "For Mia"})
     assert response.status_code == 200
     assert response.json()["spec"]["dedication"] == "For Mia"
     on_disk = yaml.safe_load((Path(ctx.prefs.books_dir) / book_id / BOOK_FILE).read_text())
     assert on_disk["dedication"] == "For Mia"
 
 
-def test_spec_validation_errors_are_field_level(client):
+def test_settings_validation_errors_are_field_level(client):
     book_id = create_book(client)
-    spec = client.get(f"/api/books/{book_id}").json()["spec"]
-    spec["content_pages"] = 0
-    response = client.put(f"/api/books/{book_id}/spec", json=spec)
+    response = client.put(f"/api/books/{book_id}/settings", json={"content_pages": 0})
     assert response.status_code == 422
     errors = response.json()["detail"]
     assert errors[0]["loc"][-1] == "content_pages"
     assert set(errors[0]) == {"loc", "msg"}
     # changing the id is refused as a field error as well
-    spec = client.get(f"/api/books/{book_id}").json()["spec"]
-    spec["id"] = "renamed"
-    response = client.put(f"/api/books/{book_id}/spec", json=spec)
+    response = client.put(f"/api/books/{book_id}/settings", json={"id": "renamed"})
     assert response.status_code == 422 and response.json()["detail"][0]["loc"][-1] == "id"
-    assert client.put(f"/api/books/{book_id}/spec", json=[1]).status_code == 422
+    assert client.put(f"/api/books/{book_id}/settings", json=[1]).status_code == 422
 
 
 def test_external_edit_returns_409(client, ctx):
     book_id = create_book(client)
-    spec = client.get(f"/api/books/{book_id}").json()["spec"]
     book_file = Path(ctx.prefs.books_dir) / book_id / BOOK_FILE
     book_file.write_text(book_file.read_text() + "\n# edited elsewhere\n")
-    spec["dedication"] = "x"
-    response = client.put(f"/api/books/{book_id}/spec", json=spec)
+    response = client.put(f"/api/books/{book_id}/settings", json={"dedication": "x"})
     assert response.status_code == 409
     body = response.json()
     assert body["code"] == "changed_on_disk"
@@ -349,16 +341,12 @@ def test_reload_picks_up_an_external_edit_and_saving_works_again(client, ctx):
     book_id = create_book(client)
     book_file = Path(ctx.prefs.books_dir) / book_id / BOOK_FILE
     book_file.write_text(book_file.read_text().replace("title: My Book", "title: Edited Outside"))
-    spec = client.get(f"/api/books/{book_id}").json()["spec"]
-    spec["dedication"] = "x"
-    assert client.put(f"/api/books/{book_id}/spec", json=spec).status_code == 409
+    assert client.put(f"/api/books/{book_id}/settings", json={"dedication": "x"}).status_code == 409
 
     reloaded = client.post(f"/api/books/{book_id}/reload")
     assert reloaded.status_code == 200
     assert reloaded.json()["spec"]["title"] == "Edited Outside"
-    spec = reloaded.json()["spec"]
-    spec["dedication"] = "x"
-    saved = client.put(f"/api/books/{book_id}/spec", json=spec)
+    saved = client.put(f"/api/books/{book_id}/settings", json={"dedication": "x"})
     assert saved.status_code == 200 and saved.json()["spec"]["dedication"] == "x"
     assert client.post("/api/books/nope/reload").status_code == 404
 
@@ -381,9 +369,7 @@ def test_second_instance_read_only(client, ctx, tmp_path, web_dist):
             assert opened.json() == {"book_id": book_id, "read_only": True}
             data = other.get(f"/api/books/{book_id}").json()
             assert data["read_only"] is True
-            spec = data["spec"]
-            spec["dedication"] = "nope"
-            response = other.put(f"/api/books/{book_id}/spec", json=spec)
+            response = other.put(f"/api/books/{book_id}/settings", json={"dedication": "nope"})
             assert response.status_code == 409
             assert response.json()["code"] == "read_only"
             assert "another" in response.json()["message"]

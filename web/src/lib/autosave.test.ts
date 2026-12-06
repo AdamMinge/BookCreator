@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { get } from 'svelte/store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { makePayload, makeSpec } from '../test-fixtures'
+import { applySettings, makePayload, makeSpec } from '../test-fixtures'
 
 vi.mock('./api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./api')>()),
@@ -12,6 +12,7 @@ vi.mock('./api', async (importOriginal) => ({
 import BookSettings from '../routes/steps/BookSettings.svelte'
 import { api, ApiError } from './api'
 import { createAutosave } from './autosave'
+import type { SettingsPatch } from './types'
 
 describe('createAutosave', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -73,7 +74,9 @@ describe('createAutosave', () => {
 
 describe('book settings autosave', () => {
   beforeEach(() => {
-    vi.mocked(api.put).mockImplementation(async (_path: string, spec: unknown) => makePayload({ spec: spec as never }))
+    vi.mocked(api.put).mockImplementation(async (_path: string, patch: unknown) =>
+      makePayload({ spec: applySettings(makeSpec(), patch as SettingsPatch) }),
+    )
   })
 
   it('does not send an invalid value, keeps it in the form and stays unsaved', async () => {
@@ -96,9 +99,9 @@ describe('book settings autosave', () => {
     await userEvent.type(title, 'Moon Rabbit 2')
     expect(api.put).not.toHaveBeenCalled()
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 3000 })
-    const [path, spec] = vi.mocked(api.put).mock.calls[0]
-    expect(path).toBe('/books/moon-rabbit/spec')
-    expect((spec as { title: string }).title).toBe('Moon Rabbit 2')
+    const [path, patch] = vi.mocked(api.put).mock.calls[0]
+    expect(path).toBe('/books/moon-rabbit/settings')
+    expect(patch).toEqual({ title: 'Moon Rabbit 2' })
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved'))
     expect(onsaved).toHaveBeenCalledTimes(1)
   })
@@ -110,9 +113,8 @@ describe('book settings autosave', () => {
     await userEvent.clear(screen.getByLabelText('Dedication'))
     await userEvent.type(screen.getByLabelText('Dedication'), 'For Mia')
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 3000 })
-    const spec = vi.mocked(api.put).mock.calls[0][1] as ReturnType<typeof makeSpec>
-    expect(spec.dedication).toBe('For Mia')
-    expect(spec.content_pages).toBe(12)
+    const patch = vi.mocked(api.put).mock.calls[0][1] as Record<string, unknown>
+    expect(patch).toEqual({ dedication: 'For Mia' }) // the invalid page count is not sent
     expect(screen.getByLabelText('Number of story pages')).toHaveValue('x')
     expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes')
   })
@@ -152,7 +154,7 @@ describe('book settings autosave', () => {
     vi.mocked(api.put).mockClear()
     await userEvent.type(screen.getByLabelText('Dedication'), 'Again')
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 3000 })
-    expect((vi.mocked(api.put).mock.calls[0][1] as { title: string }).title).toBe('Edited Outside')
+    expect(vi.mocked(api.put).mock.calls[0][1]).toEqual({ dedication: 'Again' }) // from the disk's version
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Saved'))
   })
 

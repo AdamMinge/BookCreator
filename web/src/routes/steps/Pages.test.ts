@@ -279,7 +279,7 @@ describe('Pages', () => {
     await userEvent.clear(count)
     await userEvent.type(count, '4')
     await waitFor(
-      () => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/spec', expect.objectContaining({ content_pages: 4 })),
+      () => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/settings', { content_pages: 4 }),
       { timeout: 3000 },
     )
   })
@@ -327,7 +327,7 @@ describe('Pages', () => {
     })
     vi.mocked(api.put).mockImplementation(async (path: string, body: unknown) => {
       if (path.endsWith('/plan')) saved = (body as PagePlan).illustrations[0].description
-      return path.endsWith('/spec') ? book() : view()
+      return path.endsWith('/settings') ? book() : view()
     })
     render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn() })
     const field = (await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]
@@ -335,7 +335,7 @@ describe('Pages', () => {
     await userEvent.clear(count)
     await userEvent.type(count, '4')
     await userEvent.type(field, ' at night') // typed last: still waiting when the count is saved
-    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/spec', expect.objectContaining({ content_pages: 4 })), { timeout: 3000 })
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/settings', { content_pages: 4 }), { timeout: 3000 })
     expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/plan', expect.anything())
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
     expect((await screen.findAllByRole('textbox', { name: /^Picture description, page/ }))[0]).toHaveValue('Scene 1 at night')

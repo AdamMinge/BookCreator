@@ -207,6 +207,7 @@ MUTATING = [
     ("put", "characters/max", {"json": {"role": "x"}}),
     ("delete", "characters/max", {}),
     ("post", "characters/max/photos", {"files": {"file": ("me.png", b"x", "image/png")}}),
+    ("delete", "characters/max/photos/me.png", {}),
     ("post", "characters/max/designs", {"json": {}}),
     ("post", "characters/max/views", {"json": {"canonical_candidate_id": "c1"}}),
     ("post", "characters/max/approve", {}),
@@ -238,3 +239,76 @@ def test_designs_report_a_full_queue_and_unknown_runs(client, ctx, book_id):
     assert client.post(url(book_id, "characters/max/designs"), json={"count": 0}).status_code == 422
     assert client.post(url(book_id, "characters/max/designs"), json={"count": 99}).status_code == 422
     assert client.post(url(book_id, "characters/max/views"), json={"canonical_candidate_id": "cnope"}).status_code == 400
+
+
+# ------------------------------------------------------------ photos by intent
+
+
+def upload(client, book_id, cid, color):
+    response = client.post(url(book_id, f"characters/{cid}/photos"), files={"file": (f"{color}.png", png_bytes(color), "image/png")})
+    assert response.status_code == 200, response.text
+    return response.json()["spec"]["characters"][-1]["photos"]
+
+
+def test_deleting_a_photo_removes_only_that_one(client, ctx, book_id):
+    cid = add_max(client, book_id)
+    upload(client, book_id, cid, "red")
+    photos = upload(client, book_id, cid, "blue")
+    assert len(photos) == 2
+    name = photos[0].rsplit("/", 1)[1]
+    response = client.delete(url(book_id, f"characters/{cid}/photos/{name}"))
+    assert response.status_code == 200, response.text
+    assert response.json()["spec"]["characters"][0]["photos"] == [photos[1]]
+    assert ctx.open_books[book_id].store.spec.characters[0].photos == [photos[1]]
+    again = client.delete(url(book_id, f"characters/{cid}/photos/{name}"))  # already gone
+    assert again.status_code == 200 and again.json()["spec"]["characters"][0]["photos"] == [photos[1]]
+
+
+@pytest.mark.parametrize("name", ["%2E%2E", "a%2Fb", "..%2Fx.png", "x%5Cy.png", "%2E%2E%2F%2E%2E%2Fbook.yaml"])
+def test_deleting_a_photo_refuses_a_name_that_is_not_a_file_name(client, ctx, book_id, name):
+    cid = add_max(client, book_id)
+    photos = upload(client, book_id, cid, "red")
+    response = client.delete(url(book_id, f"characters/{cid}/photos/{name}"))
+    assert response.status_code == 422, response.text
+    assert ctx.open_books[book_id].store.spec.characters[0].photos == photos
+
+
+def test_deleting_a_photo_of_an_unknown_character_is_a_404(client, book_id):
+    assert client.delete(url(book_id, "characters/nobody/photos/x.png")).status_code == 404
+
+
+def test_the_old_photo_list_put_still_works(client, ctx, book_id):
+    cid = add_max(client, book_id)
+    upload(client, book_id, cid, "red")
+    photos = upload(client, book_id, cid, "blue")
+    response = client.put(url(book_id, f"characters/{cid}"), json={"photos": photos[:1]})
+    assert response.status_code == 200
+    assert response.json()["spec"]["characters"][0]["photos"] == photos[:1]
+
+
+def test_a_job_in_the_way_is_a_409_with_the_jobs_code(client, ctx, book_id, monkeypatch):
+    from bookcreator.jobs.queue import JobError
+
+    cid = add_max(client, book_id)
+
+    async def refuse(*args, **kwargs):
+        raise JobError("A run for this character is already going.")
+
+    monkeypatch.setattr(ctx.open_books[book_id].queue, "submit_images", refuse)
+    designs = client.post(url(book_id, f"characters/{cid}/designs"), json={"count": 1})
+    assert designs.status_code == 409 and designs.json()["code"] == "jobs"
+    views = client.post(url(book_id, f"characters/{cid}/views"), json={"canonical_candidate_id": "c1"})
+    assert views.status_code in (400, 409)  # an unknown design is refused first
+
+
+def test_an_unknown_character_is_a_404_on_every_character_route(client, book_id):
+    for method, tail, kwargs in [
+        ("put", "characters/nobody", {"json": {"role": "x"}}),
+        ("delete", "characters/nobody", {}),
+        ("post", "characters/nobody/designs", {"json": {}}),
+        ("post", "characters/nobody/views", {"json": {"canonical_candidate_id": "c1"}}),
+        ("post", "characters/nobody/approve", {}),
+        ("get", "characters/nobody/export", {}),
+    ]:
+        response = getattr(client, method)(url(book_id, tail), **kwargs)
+        assert response.status_code == 404 and response.json()["code"] == "not_found", (method, tail)

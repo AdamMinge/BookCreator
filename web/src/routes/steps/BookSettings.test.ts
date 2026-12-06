@@ -70,16 +70,42 @@ describe('Clean up unused images', () => {
   })
 })
 
+describe('Saving the settings', () => {
+  it('BookSettings saves through PUT settings without characters', async () => {
+    vi.mocked(api.put).mockImplementation(async () => makePayload())
+    show()
+    const title = screen.getByLabelText('Title')
+    await userEvent.clear(title)
+    await userEvent.type(title, 'Moon Rabbit 2')
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    const [path, body] = vi.mocked(api.put).mock.calls[0]
+    expect(path).toBe('/books/moon-rabbit/settings')
+    expect(body).toEqual({ title: 'Moon Rabbit 2' }) // only what changed: no characters, style, format
+    expect(body).not.toHaveProperty('characters')
+    expect(body).not.toHaveProperty('style')
+  })
+
+  it('sends only the changed keys of the text and generation settings', async () => {
+    vi.mocked(api.put).mockImplementation(async () => makePayload())
+    show()
+    const body = screen.getByLabelText('Text size (pt)')
+    await userEvent.clear(body)
+    await userEvent.type(body, '18')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    expect(vi.mocked(api.put).mock.calls.at(-1)![1]).toEqual({ typography: { body_pt: 18 } })
+  })
+})
+
 describe('Local quality', () => {
   it('saves the chosen quality with the book, and checks custom values', async () => {
-    vi.mocked(api.put).mockImplementation(async (_p: string, spec: unknown) => makePayload({ spec } as never))
+    vi.mocked(api.put).mockImplementation(async () => makePayload())
     show()
     const quality = screen.getByLabelText('Local quality')
     expect(quality).toHaveValue('balanced')
     await userEvent.selectOptions(quality, 'best')
     await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
-    const spec = vi.mocked(api.put).mock.calls.at(-1)![1] as { generation: { local_quality: string } }
-    expect(spec.generation.local_quality).toBe('best')
+    const patch = vi.mocked(api.put).mock.calls.at(-1)![1] as { generation: { local_quality: string } }
+    expect(patch.generation).toEqual({ local_quality: 'best' })
 
     await userEvent.selectOptions(quality, 'custom')
     const size = screen.getByLabelText('Local picture size (px)')

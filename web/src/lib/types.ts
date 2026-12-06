@@ -115,6 +115,21 @@ export interface BookSpec {
   generation: GenerationSettings
 }
 
+/** What PUT /books/{id}/settings takes: only the settings that changed. `typography` and
+ * `generation` hold only the keys that changed; the server merges them into what it has. */
+export interface SettingsPatch {
+  title?: string
+  language?: string
+  audience?: string
+  age_range?: [number, number] | null
+  content_pages?: number
+  page_size?: string
+  dedication?: string
+  end_text?: string
+  typography?: Partial<Typography>
+  generation?: Partial<GenerationSettings>
+}
+
 export interface Progress {
   step: Step
   chosen: number

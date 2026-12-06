@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 
 from bookcreator.api.deps import (
@@ -17,7 +17,6 @@ from bookcreator.api.deps import (
     writable_book,
 )
 from bookcreator.context import AppContext
-from bookcreator.core.models import BookSpec
 from bookcreator.core.staleness import (
     book_progress,
     illustration_status,
@@ -26,7 +25,7 @@ from bookcreator.core.staleness import (
 )
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.presets.loader import list_formats, list_styles
-from bookcreator.services import OpenBook
+from bookcreator.services import OpenBook, settings_update
 from bookcreator.settings.prefs import new_book_spec, slugify
 
 router = APIRouter()
@@ -48,7 +47,7 @@ class NewBookBody(BaseModel):
 
 def book_payload(book: OpenBook) -> dict[str, Any]:
     store = book.store
-    plan = store.load_revision("plan")
+    plan = store.current_plan()
     return {
         "spec": store.spec.model_dump(mode="json"),
         "state": store.state.model_dump(mode="json"),
@@ -131,18 +130,47 @@ def read_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any
     return book_payload(get_book(ctx, book_id))
 
 
-@router.put("/books/{book_id}/spec")
-def save_spec(
-    book_id: str, raw: dict[str, Any] = Body(), ctx: AppContext = Depends(get_ctx)
+_CLEARABLE = {"age_range"}  # the only setting that may be sent as null
+
+
+class SettingsBody(BaseModel):
+    """The settings the Settings step changes; every field is optional, so a PUT changes only
+    what it names. Characters, places, the style and the book's id are not here, and sending
+    one is a 422."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = None
+    language: str | None = None
+    audience: str | None = None
+    age_range: tuple[int, int] | None = None  # None clears it
+    content_pages: int | None = None
+    page_size: str | None = None
+    dedication: str | None = None
+    end_text: str | None = None
+    typography: dict[str, Any] | None = None  # merged into the book's text settings
+    generation: dict[str, Any] | None = None  # merged into the book's generation settings
+
+    def given(self) -> dict[str, Any]:
+        """What was sent, `null` included; the fields that are not optional in the book refuse it."""
+        sent = self.model_dump(exclude_unset=True)
+        for key in sent:
+            if sent[key] is None and key not in _CLEARABLE:
+                raise field_error(key, msg="Input should not be null")
+        return sent
+
+
+
+@router.put("/books/{book_id}/settings")
+def save_settings(
+    book_id: str, body: SettingsBody, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
+    fields = body.given()
     try:
-        spec = BookSpec.model_validate(raw)
+        settings_update.update_settings(book, fields)
     except ValidationError as exc:
         raise from_validation_error(exc) from None
-    if spec.id != book.store.spec.id:
-        raise field_error("id", msg="The book id cannot be changed")
-    book.store.save_spec(spec)  # "changed on disk" and other store errors map to 409 / 400
     return book_payload(book)
 
 

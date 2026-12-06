@@ -14,9 +14,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from bookcreator.core.models import Bubble, Crop, Line, PagePlan, Panel, StoryDraft, TemplateId
+from bookcreator.core.models import Bubble, Crop, Line, PagePlan, Panel, TemplateId
 from bookcreator.core.staleness import illustration_status
-from bookcreator.services import Conflict, NotFound, OpenBook, locked
+from bookcreator.services import NotFound, OpenBook, locked
 from bookcreator.services import plan as plan_service
 from bookcreator.services import story as story_service
 from bookcreator.services.export import sheet_list
@@ -29,13 +29,6 @@ class BeatText:
 
     def __init__(self, beat_id: str, narration: str, lines: list[Line]):
         self.beat_id, self.narration, self.lines = beat_id, narration, lines
-
-
-def _plan(book: OpenBook) -> PagePlan:
-    plan = book.store.load_revision("plan")
-    if not isinstance(plan, PagePlan):
-        raise Conflict("no_plan", "Plan the pages first.")
-    return plan
 
 
 def _find_panel(plan: PagePlan, panel_id: str) -> Panel:
@@ -53,7 +46,7 @@ def _find_panel(plan: PagePlan, panel_id: str) -> Panel:
 def edit_panel(book: OpenBook, panel_id: str, crop: Crop | None, bubbles: list[Bubble] | None) -> None:
     """Set a panel's crop and/or bubbles through the validated plan save."""
     plan_service.require_no_live_run(book, "plan")
-    current = _plan(book)
+    current = book.require_plan()
     new = current.model_copy(deep=True)
     panel = _find_panel(new, panel_id)
     if crop is not None:
@@ -76,7 +69,7 @@ def change_template(
     with no version has nothing to lose, one already out of date already is). The list is worked
     out by comparing the shape of every picture before and after, the same way for a dry run
     (which saves nothing) and for the change itself, so the warning is what then happens."""
-    before = _plan(book)
+    before = book.require_plan()
     shapes = {i.id: i.aspect_ratio for i in before.illustrations}
     usable = {i.id for i in before.illustrations if illustration_status(book.store, i.id) in USABLE}
     after = plan_service.set_template(book, page_id, template, dry_run=dry_run)
@@ -93,7 +86,7 @@ def edit_text(book: OpenBook, panel_id: str, beats: list[BeatText]) -> None:
     Goes through the story's own save: a new story revision, then the plan follows it. The
     pictures are not touched (narration is not part of what a picture is made from)."""
     plan_service.require_no_live_run(book, "plan")
-    plan = _plan(book)
+    plan = book.require_plan()
     panel = _find_panel(plan, panel_id)
     ids = [b.beat_id for b in beats]
     if not beats or len(set(ids)) != len(ids) or any(i not in panel.beat_ids for i in ids):
@@ -107,9 +100,7 @@ def edit_text(book: OpenBook, panel_id: str, beats: list[BeatText]) -> None:
                 raise plan_service.PlanInvalid(
                     [{"page_id": None, "message": f"Beat {beat.beat_id}: {line.speaker} is not a character of this book"}]
                 )
-    draft = book.store.load_revision("story")
-    if not isinstance(draft, StoryDraft):
-        raise Conflict("no_story", "There is no written story.")
+    draft = book.require_story("There is no written story.")
     by_id = {b.beat_id: b for b in beats}
     new = draft.model_copy(deep=True)
     unknown = set(ids) - {b.id for b in new.beats}
@@ -132,10 +123,10 @@ def layout_view(book: OpenBook) -> dict[str, Any]:
     the story and plan stand. `pictures` is the chosen picture of each illustration (or None) with
     its status, for the crop view."""
     view = story_service.plan_view(book)
-    plan = book.store.load_revision("plan")
-    draft = book.store.load_revision("story")
+    plan = book.store.current_plan()
+    draft = book.store.current_story()
     beats: dict[str, list[dict[str, Any]]] = {}
-    if isinstance(plan, PagePlan) and isinstance(draft, StoryDraft):
+    if plan is not None and draft is not None:
         known = {b.id: b for b in draft.beats}
         for page in plan.pages:
             for panel in page.panels:
@@ -145,7 +136,7 @@ def layout_view(book: OpenBook) -> dict[str, Any]:
                     if i in known
                 ]
     pictures: dict[str, dict[str, Any] | None] = {}
-    if isinstance(plan, PagePlan):
+    if plan is not None:
         for illustration in plan.illustrations:
             chosen = book.store.selected(f"illustration/{illustration.id}")
             pictures[illustration.id] = (
@@ -157,6 +148,6 @@ def layout_view(book: OpenBook) -> dict[str, Any]:
         **view,
         "beats": beats,
         "pictures": pictures,
-        "pages": sheet_list(book) if isinstance(plan, PagePlan) else [],
+        "pages": sheet_list(book) if plan is not None else [],
         "story_approval": story_service.approval(book, "story"),
     }

@@ -15,7 +15,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from bookcreator.core.models import PagePlan
 from bookcreator.core.staleness import illustration_status
 from bookcreator.core.store import BookError
 from bookcreator.jobs.queue import JobError, JobRunning, TextWork
@@ -65,7 +64,7 @@ def preview_html(book: OpenBook, page: int | None) -> str:
         try:
             chosen = [s.number for s in spread_partner(sheets(store.spec, plan_of(store)), page)]
         except BookError:
-            if store.load_revision("plan") is None:
+            if store.current_plan() is None:
                 raise
             raise NotFound(f"There is no page {page}") from None
     sizes, _issues = fitted(store)
@@ -93,8 +92,7 @@ def checks_view(book: OpenBook, draft: bool) -> dict[str, Any]:
 
 
 async def start_export(book: OpenBook, draft: bool, formats: list[str]) -> str:
-    if book.queue is None:
-        raise Conflict("no_queue", "This book cannot run jobs.")
+    queue = book.require_queue()
     store = book.store
 
     def run() -> PreparedExport:
@@ -110,7 +108,7 @@ async def start_export(book: OpenBook, draft: bool, formats: list[str]) -> str:
 
     label = "Draft export" if draft else "Export"
     try:  # the queue refuses a second live run of the same target, under its own lock
-        return await book.queue.submit_text(label, TextWork(EXPORT_TARGET, run, commit))
+        return await queue.submit_text(label, TextWork(EXPORT_TARGET, run, commit))
     except JobRunning as exc:
         raise Conflict("job_running", "An export is already running. Wait for it to finish.") from exc
     except JobError as exc:
@@ -129,9 +127,9 @@ def step_status(book: OpenBook) -> dict[str, Any]:
     there are none, "todo" before that. Export: "done" when an up-to-date final export exists,
     "attention" when exports exist and none of them is, "todo" with none. A draft is not the book."""
     store = book.store
-    plan = store.load_revision("plan")
+    plan = store.current_plan()
     layout: dict[str, Any] = {"status": "todo", "errors": 0}
-    if isinstance(plan, PagePlan):
+    if plan is not None:
         errors = sum(
             1 for i in check_book(store, False) if i["step"] == "layout" and i["severity"] == "error"
         )

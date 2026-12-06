@@ -15,8 +15,9 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from bookcreator.core.models import Accepted, BookSpec, Character, PagePlan, StylePreset
+from bookcreator.core.models import Accepted, BookSpec, Character, StylePreset
 from bookcreator.core.store import BookError, BookStore, sha256_file
+from bookcreator.core.subjects import NotFound, find_character
 
 PROMPT_VERSION = 1
 
@@ -44,17 +45,6 @@ def style_image_fields(style: StylePreset) -> dict:
 
 
 # ------------------------------------------------------------------------ lookups
-
-
-def _character(store: BookStore, character_id: str) -> Character | None:
-    return next((c for c in store.spec.characters if c.id == character_id), None)
-
-
-def _current_plan(store: BookStore) -> PagePlan | None:
-    plan = store.load_revision("plan")
-    if plan is not None and not isinstance(plan, PagePlan):
-        raise BookError("The current page plan is not a page plan")
-    return plan
 
 
 def _photo_hash(store: BookStore, rel: str) -> str:
@@ -138,9 +128,7 @@ def recorded_provider(store: BookStore, character_id: str) -> Literal["openai", 
 
 
 def _reference_inputs(store: BookStore, character_id: str, provider: str | None = None) -> dict:
-    character = _character(store, character_id)
-    if character is None:
-        raise BookError(f"No character {character_id!r} in this book")
+    character = find_character(store.spec, character_id)
     photos = photo_paths_used(store.spec, character, provider)
     return {
         "description": character.description,
@@ -172,8 +160,9 @@ def reference_input_parts(
 
 
 def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
-    character = _character(store, character_id)
-    if character is None:
+    try:
+        character = find_character(store.spec, character_id)
+    except NotFound:
         return {"character": character_id, "missing": True}
     references = store.state.references.get(character_id)
     return {
@@ -190,7 +179,7 @@ def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
 
 
 def _illustration_inputs(store: BookStore, illustration_id: str) -> dict:
-    plan = _current_plan(store)
+    plan = store.current_plan()
     illustration = None
     if plan is not None:
         illustration = next((i for i in plan.illustrations if i.id == illustration_id), None)
@@ -380,8 +369,7 @@ def accept_stale(store: BookStore, target_key: str) -> None:
     candidate_id = None
     if target_key.startswith(_REFERENCES_PREFIX):
         character_id = target_key[len(_REFERENCES_PREFIX) :]
-        if _character(store, character_id) is None:
-            raise BookError(f"No character {character_id!r} in this book")
+        find_character(store.spec, character_id)
         if references_status(store, character_id) == "missing":
             raise BookError(f"{character_id} has no approved references to accept")
         current = reference_inputs_fingerprint(
@@ -406,7 +394,7 @@ def accept_stale(store: BookStore, target_key: str) -> None:
 
 def _story_written(store: BookStore) -> bool:
     """A story with beats; an outline alone is only the first half of the Story step."""
-    draft = store.load_revision("story")
+    draft = store.current_story()
     return draft is not None and bool(draft.beats)
 
 
@@ -414,7 +402,7 @@ def book_progress(store: BookStore) -> dict:
     """Where the book stands: the next unfinished step and a one-line label for it."""
     characters = store.spec.characters
     ref_statuses = [references_status(store, c.id) for c in characters]
-    plan = _current_plan(store)
+    plan = store.current_plan()
     ill_statuses = [illustration_status(store, i.id) for i in plan.illustrations] if plan else []
 
     usable = ("fresh", "accepted")

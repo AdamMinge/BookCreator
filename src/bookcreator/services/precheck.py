@@ -16,10 +16,9 @@ from bookcreator.services import OpenBook
 
 def check_requests(book: OpenBook, checks: list[tuple[str, ImageRequest]]) -> None:
     """Raise `BookError("<name>: <what is wrong>")` for the first request the engine refuses."""
-    if book.queue is None:
-        raise BookError("This book cannot make pictures right now")
+    queue = book.require_queue()
     try:
-        capabilities = book.queue.capabilities()
+        capabilities = queue.capabilities()
     except GenerationError as exc:
         raise BookError(exc.message) from None
     for name, request in checks:

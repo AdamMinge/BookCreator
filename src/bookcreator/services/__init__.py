@@ -8,7 +8,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from bookcreator.core.models import PagePlan, StoryDraft
 from bookcreator.core.store import BookStore
+from bookcreator.core.subjects import NotFound
 from bookcreator.jobs.queue import FINISH_TIMEOUT, JobQueue
 
 if TYPE_CHECKING:
@@ -24,8 +26,7 @@ class Conflict(Exception):
         self.message = message
 
 
-class NotFound(Exception):
-    """A page or panel the request names is not in the plan (HTTP 404)."""
+__all__ = ["Conflict", "NotFound", "OpenBook", "locked"]  # NotFound: what the request names is not there (404)
 
 
 class _ContextEvents:
@@ -64,6 +65,28 @@ class OpenBook:
             )
             book.queue.reconcile_now()
         return book
+
+    def require_queue(self) -> JobQueue:
+        """The job queue, for work that starts a run. A read-only book is refused with the one
+        read-only message (`BookError`); a book without a queue is a `Conflict`."""
+        self.store.require_writable()
+        if self.queue is None:
+            raise Conflict("no_queue", "This book cannot run jobs right now.")
+        return self.queue
+
+    def require_plan(self, message: str = "Plan the pages first.") -> PagePlan:
+        """The current page plan, or `Conflict("no_plan", message)`."""
+        plan = self.store.current_plan()
+        if plan is None:
+            raise Conflict("no_plan", message)
+        return plan
+
+    def require_story(self, message: str = "Write the story first.") -> StoryDraft:
+        """The current story draft, or `Conflict("no_story", message)`."""
+        draft = self.store.current_story()
+        if draft is None:
+            raise Conflict("no_story", message)
+        return draft
 
     def has_active_jobs(self) -> bool:
         """True while a job of this book is running or waiting (paused work is not active)."""

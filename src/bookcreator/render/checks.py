@@ -263,8 +263,8 @@ def _check_bubbles(spec: BookSpec, all_sheets: list[Sheet]) -> list[dict]:
 
 def check_book(store: BookStore, draft: bool = False) -> list[dict]:
     spec = store.spec
-    plan = store.load_revision("plan")
-    if not isinstance(plan, PagePlan):
+    plan = store.current_plan()
+    if plan is None:
         return [issue("no_plan", "error", "The book has no page plan yet. Plan the pages first.", "pages")]
     picture_severity = "warning" if draft else "error"
     all_sheets = sheets(spec, plan)
