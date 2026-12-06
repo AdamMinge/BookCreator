@@ -114,3 +114,26 @@ describe('Settings preferences', () => {
     expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
   })
 })
+
+describe('Settings local quality', () => {
+  it('offers Fast / Balanced / Best and shows the advanced values only for Custom', async () => {
+    vi.mocked(api.put).mockImplementation(async (_p: string, body: unknown) => ({ ...prefs, ...(body as object) }))
+    render(Settings)
+    const quality = await screen.findByLabelText('Local quality')
+    expect(quality).toHaveValue('balanced')
+    expect(screen.getByRole('option', { name: 'Best: slower, more detail' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Local steps')).toBeNull()
+    await userEvent.selectOptions(quality, 'custom')
+    expect(screen.getByLabelText('Local steps')).toHaveValue('4')
+    expect(screen.getByLabelText('Local picture size (px)')).toHaveValue('1024')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    const sent = Object.assign({}, ...vi.mocked(api.put).mock.calls.map((c) => c[1]))
+    expect(sent).toMatchObject({ local_quality: 'custom' })
+  })
+
+  it('has a local GPU check that does not run by itself for an OpenAI default', async () => {
+    render(Settings)
+    expect(await screen.findByRole('button', { name: 'Check local GPU' })).toBeInTheDocument()
+    expect(vi.mocked(api.get).mock.calls.some((c) => c[0] === '/local/readiness')).toBe(false)
+  })
+})

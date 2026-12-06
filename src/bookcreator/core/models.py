@@ -98,6 +98,11 @@ class FormatPreset(_Model):
 
 # --------------------------------------------------------------- book settings
 
+LocalQuality = Literal["fast", "balanced", "best", "custom"]
+LocalSteps = Annotated[int, Field(ge=1, le=16)]
+LocalSize = Annotated[int, Field(ge=512, le=1536, multiple_of=64)]  # about this many px square
+LocalRefSize = Annotated[int, Field(ge=256, le=768, multiple_of=64)]  # 768: the 8 GB limit
+
 
 class GenerationSettings(_Model):
     text_provider: str
@@ -106,6 +111,12 @@ class GenerationSettings(_Model):
     openai_model: str
     openai_quality: Literal["low", "medium", "high"] = "medium"
     local_engine: str
+    # Local engine only: how long each picture takes, and how much detail it gets. "custom" uses
+    # the three values below; the named presets have their own (`images.local.QUALITY_PRESETS`).
+    local_quality: LocalQuality = "balanced"
+    local_steps: LocalSteps = 4
+    local_size: LocalSize = 1024
+    local_ref_size: LocalRefSize = 512
     design_versions: PositiveInt = 3
     illustration_versions: PositiveInt = 3
     pilot_count: PositiveInt = 3

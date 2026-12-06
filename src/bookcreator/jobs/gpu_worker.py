@@ -130,11 +130,14 @@ def main(argv: list[str] | None = None) -> int:
 # ----------------------------------------------------------------------- client
 
 
-def _worker_env() -> dict[str, str]:
+def _worker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The worker's environment: ours without any API-key variable, plus `extra`."""
     from bookcreator.settings.secrets import SECRET_ENV
 
     secret_names = set(SECRET_ENV.values())
-    return {k: v for k, v in os.environ.items() if k not in secret_names}
+    env = {k: v for k, v in os.environ.items() if k not in secret_names}
+    env.update({k: v for k, v in (extra or {}).items() if k not in secret_names})
+    return env
 
 
 class GpuWorkerClient:
@@ -153,9 +156,11 @@ class GpuWorkerClient:
         capabilities: Capabilities | None = None,
         name: str = "local",
         python: str | None = None,
+        env: dict[str, str] | None = None,
     ):
         self.engine = engine
         self.name = name
+        self.extra_env = dict(env or {})  # set in the worker's environment (never a key)
         self.capabilities = capabilities or Capabilities(16, {"human", "animal", "other"}, None, True)
         self._python = python or sys.executable
         self._request_lock = threading.Lock()  # one request at a time
@@ -187,7 +192,7 @@ class GpuWorkerClient:
                     text=True,
                     encoding="utf-8",
                     bufsize=1,
-                    env=_worker_env(),
+                    env=_worker_env(self.extra_env),
                 )
             if self._staging is None:
                 self._staging = tempfile.mkdtemp(prefix="bookcreator-gpu-")

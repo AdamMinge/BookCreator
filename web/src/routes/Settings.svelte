@@ -3,13 +3,14 @@
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
   import FolderInput from '../components/FolderInput.svelte'
   import FormField from '../components/FormField.svelte'
+  import LocalEngineSection from '../components/LocalEngineSection.svelte'
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
   import SecretsSection from '../components/SecretsSection.svelte'
   import { api, ApiError } from '../lib/api'
   import { createAutosave } from '../lib/autosave'
   import { FIELDS, changes, toDraft, validate, type Prefs } from '../lib/prefsForm'
-  import { IMAGE_PROVIDERS, QUALITIES, TEXT_PROVIDERS } from '../lib/providers'
+  import { IMAGE_PROVIDERS, LOCAL_QUALITIES, QUALITIES, TEXT_PROVIDERS } from '../lib/providers'
   import type { FormatPresetInfo, StylePresetInfo } from '../lib/types'
   import { errorFor, type Errors } from '../lib/validate'
 
@@ -180,6 +181,30 @@
               <input {id} name="local_engine" class="input" bind:value={draft.local_engine} aria-describedby={describedby} />
             {/snippet}
           </FormField>
+          <FormField label="Local quality" id="s-local-quality" error={err('local_quality')} hint="Longer takes more time for more detail. Local GPU only.">
+            {#snippet children({ id, invalid, describedby })}
+              <select {id} name="local_quality" class="select" bind:value={draft.local_quality} aria-invalid={invalid} aria-describedby={describedby}>
+                {#each LOCAL_QUALITIES as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
+              </select>
+            {/snippet}
+          </FormField>
+          {#if draft.local_quality === 'custom'}
+            <FormField label="Local steps" id="s-local-steps" error={err('local_steps')} hint="The engine is tuned for 4.">
+              {#snippet children({ id, invalid, describedby })}
+                <input {id} name="local_steps" class="input" inputmode="numeric" bind:value={draft.local_steps} aria-invalid={invalid} aria-describedby={describedby} />
+              {/snippet}
+            </FormField>
+            <FormField label="Local picture size (px)" id="s-local-size" error={err('local_size')} hint="About this many pixels square; 512 to 1536, in steps of 64.">
+              {#snippet children({ id, invalid, describedby })}
+                <input {id} name="local_size" class="input" inputmode="numeric" bind:value={draft.local_size} aria-invalid={invalid} aria-describedby={describedby} />
+              {/snippet}
+            </FormField>
+            <FormField label="Local reference size (px)" id="s-local-ref-size" error={err('local_ref_size')} hint="How large each character reference is given; 256 to 768. Above 512, at most two characters per picture.">
+              {#snippet children({ id, invalid, describedby })}
+                <input {id} name="local_ref_size" class="input" inputmode="numeric" bind:value={draft.local_ref_size} aria-invalid={invalid} aria-describedby={describedby} />
+              {/snippet}
+            </FormField>
+          {/if}
           <FormField label="Versions per illustration" id="s-ill" error={err('illustration_versions')}>
             {#snippet children({ id, invalid, describedby })}
               <input {id} name="illustration_versions" class="input" inputmode="numeric" bind:value={draft.illustration_versions} aria-invalid={invalid} aria-describedby={describedby} />
@@ -205,6 +230,7 @@
           <button type="button" class="btn" disabled={testing.images} onclick={() => test('images')}>Test connection</button>
           {#if results.images}<span class:ok={results.images.ok} class:bad={!results.images.ok} role="status">{results.images.message}</span>{/if}
         </div>
+        <LocalEngineSection auto={saved.image_provider === 'local'} />
       </section>
 
       <SecretsSection />

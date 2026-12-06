@@ -7,7 +7,7 @@
   import { createAutosave } from '../../lib/autosave'
   import { DRAFT_ERROR_KEY, buildSpec, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
   import { focusTarget } from '../../lib/focus'
-  import { FONTS, IMAGE_PROVIDERS, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
+  import { FONTS, IMAGE_PROVIDERS, LOCAL_QUALITIES, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
   import type { BookPayload, BookSpec, CleanupAnswer } from '../../lib/types'
   import { errorFor, type Errors } from '../../lib/validate'
 
@@ -301,6 +301,30 @@
           <input {id} name="localEngine" class="input" bind:value={draft.localEngine} aria-describedby={describedby} />
         {/snippet}
       </FormField>
+      <FormField label="Local quality" id="f-local-quality" hint="Longer takes more time for more detail. Changing it marks local pictures as made with another setting.">
+        {#snippet children({ id, describedby })}
+          <select {id} name="localQuality" class="select" bind:value={draft.localQuality} aria-describedby={describedby}>
+            {#each LOCAL_QUALITIES as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
+          </select>
+        {/snippet}
+      </FormField>
+      {#if draft.localQuality === 'custom'}
+        <FormField label="Local steps" id="f-local-steps" error={err('generation.local_steps')} hint="The engine is tuned for 4.">
+          {#snippet children({ id, invalid, describedby })}
+            <input {id} name="localSteps" class="input" inputmode="numeric" bind:value={draft.localSteps} aria-invalid={invalid} aria-describedby={describedby} />
+          {/snippet}
+        </FormField>
+        <FormField label="Local picture size (px)" id="f-local-size" error={err('generation.local_size')} hint="About this many pixels square; 512 to 1536, in steps of 64.">
+          {#snippet children({ id, invalid, describedby })}
+            <input {id} name="localSize" class="input" inputmode="numeric" bind:value={draft.localSize} aria-invalid={invalid} aria-describedby={describedby} />
+          {/snippet}
+        </FormField>
+        <FormField label="Local reference size (px)" id="f-local-ref-size" error={err('generation.local_ref_size')} hint="How large each character reference is given; 256 to 768. Above 512, at most two characters per picture.">
+          {#snippet children({ id, invalid, describedby })}
+            <input {id} name="localRefSize" class="input" inputmode="numeric" bind:value={draft.localRefSize} aria-invalid={invalid} aria-describedby={describedby} />
+          {/snippet}
+        </FormField>
+      {/if}
       <FormField label="Versions per character design" id="f-design" error={err('generation.design_versions')}>
         {#snippet children({ id, invalid, describedby })}
           <input {id} name="designVersions" class="input" inputmode="numeric" bind:value={draft.designVersions} aria-invalid={invalid} aria-describedby={describedby} />

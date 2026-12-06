@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from bookcreator.api.deps import ApiError, from_validation_error, get_ctx
 from bookcreator.context import AppContext, BackendNotConfigured
-from bookcreator.settings.prefs import Preferences, new_book_spec, save_prefs
+from bookcreator.settings.prefs import MODELS_DIR, Preferences, new_book_spec, save_prefs
 from bookcreator.settings.secrets import SECRET_ENV, SecretStoreUnavailable
 
 log = logging.getLogger(__name__)
@@ -22,7 +22,6 @@ router = APIRouter()
 # The only folders the app creates inside the cache dir. The cache dir is a user setting that
 # may point at a folder with other things in it, so nothing else there is ever touched.
 THUMBNAILS_DIR = "thumbnails"
-MODELS_DIR = "models"  # downloaded local models; kept unless asked for
 
 
 # --------------------------------------------------------------------- settings
@@ -206,6 +205,10 @@ def clear_cache(
     Only those named subfolders go; other files and folders there, and books, are never touched.
     """
     owned = [THUMBNAILS_DIR, *([MODELS_DIR] if body and body.models else [])]
+    if body and body.models and ctx.local_download.status()["state"] == "running":
+        raise ApiError(
+            409, "downloading", "The model is downloading. Cancel the download before deleting models."
+        )
     cache = Path(ctx.prefs.cache_dir).expanduser().resolve()
     reason = _unsafe_cache_dir(ctx, cache)
     if reason:

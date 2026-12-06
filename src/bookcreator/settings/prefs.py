@@ -15,7 +15,15 @@ import platformdirs
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
 
-from bookcreator.core.models import BookSpec, GenerationSettings, StoryInputs
+from bookcreator.core.models import (
+    BookSpec,
+    GenerationSettings,
+    LocalQuality,
+    LocalRefSize,
+    LocalSize,
+    LocalSteps,
+    StoryInputs,
+)
 from bookcreator.core.store import BookError, atomic_write
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.settings.secrets import Secrets
@@ -23,6 +31,7 @@ from bookcreator.settings.secrets import Secrets
 log = logging.getLogger(__name__)
 
 PREFS_FILE = "prefs.yaml"
+MODELS_DIR = "models"  # the cache folder's subfolder for downloaded local models
 DEFAULT_TEXT_PROVIDER = "anthropic"
 
 
@@ -44,6 +53,10 @@ class Preferences(BaseModel):
     openai_model: str = "gpt-image-2.5-flare"
     openai_quality: Literal["low", "medium", "high"] = "medium"
     local_engine: str = ""
+    local_quality: LocalQuality = "balanced"
+    local_steps: LocalSteps = 4
+    local_size: LocalSize = 1024
+    local_ref_size: LocalRefSize = 512
     design_versions: PositiveInt = 3
     illustration_versions: PositiveInt = 3
     pilot_count: PositiveInt = 3
@@ -132,6 +145,10 @@ def new_book_spec(
         "openai_model": prefs.openai_model,
         "openai_quality": prefs.openai_quality,
         "local_engine": prefs.local_engine,
+        "local_quality": prefs.local_quality,
+        "local_steps": prefs.local_steps,
+        "local_size": prefs.local_size,
+        "local_ref_size": prefs.local_ref_size,
         "design_versions": prefs.design_versions,
         "illustration_versions": prefs.illustration_versions,
         "pilot_count": prefs.pilot_count,

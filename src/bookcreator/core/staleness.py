@@ -64,6 +64,25 @@ def _photo_hash(store: BookStore, rel: str) -> str:
         return "missing"
 
 
+def _local_quality(spec: BookSpec) -> dict:
+    """The local quality setting, as an input of a local book's pictures.
+
+    Left out for OpenAI books (it does nothing there) and for the default "balanced" (what
+    every local picture was made with before the setting existed), so switching providers or
+    opening an older book stales nothing; any other quality changes a local picture."""
+    generation = spec.generation
+    if generation.image_provider != "local" or generation.local_quality == "balanced":
+        return {}
+    value: dict = {"preset": generation.local_quality}
+    if generation.local_quality == "custom":
+        value.update(
+            steps=generation.local_steps,
+            size=generation.local_size,
+            ref_size=generation.local_ref_size,
+        )
+    return {"quality": value}
+
+
 def photo_paths_used(spec: BookSpec, character: Character) -> list[str]:
     """The photos that really go into a character's pictures: all of them for a local engine
     (they stay on this computer), only those of a character who allows it for OpenAI.
@@ -91,6 +110,7 @@ def _reference_inputs(store: BookStore, character_id: str) -> dict:
         "photos_used": bool(photos),
         "photos": sorted(_photo_hash(store, rel) for rel in photos),
         "style": style_image_fields(store.spec.style),
+        **_local_quality(store.spec),
     }
 
 
@@ -134,6 +154,7 @@ def _illustration_inputs(store: BookStore, illustration_id: str) -> dict:
         "cast": [_cast_inputs(store, m.character_id, m.outfit) for m in illustration.cast],
         "style": style_image_fields(store.spec.style),
         "prompt_version": PROMPT_VERSION,
+        **_local_quality(store.spec),
     }
 
 
@@ -193,6 +214,7 @@ _INPUT_WORDS = {
     "photos": "photos",
     "photos_used": "photo use",
     "style": "art style",
+    "quality": "quality setting",
 }
 
 
@@ -202,7 +224,9 @@ def references_stale_reason(store: BookStore, character_id: str) -> str | None:
         return None
     approved = store.state.references[character_id].inputs
     current = reference_input_parts(store, character_id)
-    changed = [_INPUT_WORDS[key] for key in current if key in approved and approved[key] != current[key]]
+    # an input only one side has (the quality setting comes and goes) changed as well
+    keys = dict.fromkeys([*current, *approved]) if approved else {}
+    changed = [_INPUT_WORDS.get(key, key) for key in keys if approved.get(key) != current.get(key)]
     if "photo use" in changed and "photos" in changed:
         changed.remove("photos")  # one clear word for turning photos on or off
     if not changed:  # approved before the inputs were kept, or from candidates made earlier
@@ -244,6 +268,8 @@ def illustration_stale_reason(store: BookStore, illustration_id: str) -> str | N
             changed.append("picture shape")
         elif key == "style":
             changed.append("art style")
+        elif key == "quality":
+            changed.append("quality setting")
         elif key.startswith("cast:"):
             if key in current and key in made_from:  # the same character, changed
                 who = key.removeprefix("cast:")

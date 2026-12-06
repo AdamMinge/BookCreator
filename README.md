@@ -10,11 +10,15 @@ Needs an NVIDIA GPU (8 GB VRAM is enough), [uv](https://docs.astral.sh/uv/), and
 system libraries (on Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0`).
 
 ```bash
-uv sync --extra local --group dev     # Python 3.12 is pinned
-cp .env.example .env                  # then add OPENAI_API_KEY or ANTHROPIC_API_KEY (or skip it and use Codex CLI)
+uv sync --extra local     # Python 3.12 is pinned; drop --extra local for OpenAI images only (no torch)
+cp .env.example .env      # then add OPENAI_API_KEY or ANTHROPIC_API_KEY (or skip it and use Codex CLI)
 ```
 
-The first `illustrate` or `character add` downloads about 10 GB of models to the Hugging Face cache.
+`--extra local` installs the pinned local GPU stack (torch 2.15 with CUDA, diffusers, bitsandbytes,
+...). A plain `uv sync` removes it again, so keep passing `--extra local` (also to `uv run`).
+The local model (FLUX.2 klein 4B, about 16 GB) is never downloaded by itself: Settings > Image AI >
+Local GPU engine shows what is installed and has the Download button (it can be cancelled and
+continued later). Without the extra, the app runs with OpenAI images and says what to install.
 
 ## Usage — guided mode (recommended)
 

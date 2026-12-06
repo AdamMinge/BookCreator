@@ -24,6 +24,10 @@ export interface BookDraft {
   openaiModel: string
   openaiQuality: string
   localEngine: string
+  localQuality: string
+  localSteps: string
+  localSize: string
+  localRefSize: string
   designVersions: string
   illustrationVersions: string
   pilotCount: string
@@ -53,6 +57,10 @@ export function toDraft(spec: BookSpec): BookDraft {
     openaiModel: g.openai_model,
     openaiQuality: g.openai_quality,
     localEngine: g.local_engine,
+    localQuality: g.local_quality ?? 'balanced',
+    localSteps: String(g.local_steps ?? 4),
+    localSize: String(g.local_size ?? 1024),
+    localRefSize: String(g.local_ref_size ?? 512),
     designVersions: String(g.design_versions),
     illustrationVersions: String(g.illustration_versions),
     pilotCount: String(g.pilot_count),
@@ -97,6 +105,17 @@ export function validateDraft(d: BookDraft, spec: BookSpec): Errors {
     ['generation.max_requests_per_run', d.maxRequests],
   ]
   for (const [key, text] of counts) if (wholeNumber(text) === null) errors[key] = WHOLE_NUMBER
+  if (d.localQuality === 'custom') {
+    const steps = wholeNumber(d.localSteps)
+    if (steps === null || steps > 16) errors['generation.local_steps'] = 'Enter 1 to 16 steps.'
+    for (const [key, text, min, max] of [
+      ['generation.local_size', d.localSize, 512, 1536],
+      ['generation.local_ref_size', d.localRefSize, 256, 768],
+    ] as const) {
+      const n = wholeNumber(text)
+      if (n === null || n < min || n > max || n % 64 !== 0) errors[key] = `Enter a multiple of 64 from ${min} to ${max}.`
+    }
+  }
   return errors
 }
 
@@ -130,6 +149,10 @@ export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpe
   if (ok('generation.openai_model')) g.openai_model = d.openaiModel.trim()
   g.openai_quality = d.openaiQuality as typeof g.openai_quality
   g.local_engine = d.localEngine
+  g.local_quality = d.localQuality as typeof g.local_quality
+  if (ok('generation.local_steps')) g.local_steps = num(d.localSteps)
+  if (ok('generation.local_size')) g.local_size = num(d.localSize)
+  if (ok('generation.local_ref_size')) g.local_ref_size = num(d.localRefSize)
   if (ok('generation.design_versions')) g.design_versions = num(d.designVersions)
   if (ok('generation.illustration_versions')) g.illustration_versions = num(d.illustrationVersions)
   if (ok('generation.pilot_count')) g.pilot_count = num(d.pilotCount)
@@ -154,4 +177,7 @@ export const DRAFT_ERROR_KEY: Partial<Record<keyof BookDraft, string>> = {
   illustrationVersions: 'generation.illustration_versions',
   pilotCount: 'generation.pilot_count',
   maxRequests: 'generation.max_requests_per_run',
+  localSteps: 'generation.local_steps',
+  localSize: 'generation.local_size',
+  localRefSize: 'generation.local_ref_size',
 }

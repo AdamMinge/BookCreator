@@ -37,10 +37,40 @@ export interface GenerationSettings {
   openai_model: string
   openai_quality: 'low' | 'medium' | 'high'
   local_engine: string
+  local_quality: LocalQuality
+  local_steps: number
+  local_size: number
+  local_ref_size: number
   design_versions: number
   illustration_versions: number
   pilot_count: number
   max_requests_per_run: number
+}
+
+export type LocalQuality = 'fast' | 'balanced' | 'best' | 'custom'
+
+export type ModelStatus = 'missing' | 'partial' | 'ready'
+
+export interface LocalDownload {
+  state: 'idle' | 'running' | 'done' | 'failed' | 'cancelled'
+  done: number
+  total: number
+  message: string
+}
+
+/** GET /local/readiness: can the local GPU engine run here, and what to do if not. */
+export interface LocalReadiness {
+  deps: boolean
+  missing: string[]
+  gpu: string | null
+  vram_gb: number | null
+  models: Record<string, ModelStatus>
+  ready: boolean
+  message: string
+  download_bytes: number
+  install_command: string
+  engine: string
+  download: LocalDownload
 }
 
 export type CharacterKind = 'human' | 'animal' | 'other'

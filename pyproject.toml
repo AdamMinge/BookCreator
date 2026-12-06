@@ -19,12 +19,18 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The local GPU image engine (FLUX.2-klein-4B, NF4). Install with `uv sync --extra local`.
+# Pinned to the set the Task 1 spike ran on (RTX 4060 Laptop, CUDA 13.2 driver). The PyPI torch
+# wheel for Linux x86_64 is the CUDA build (2.15.0+cu132), so no extra index is needed.
 local = [
-  "torch",
-  "diffusers",
-  "transformers",
-  "accelerate",
-  "safetensors",
+  "torch==2.15.0",
+  "diffusers==0.43.0",
+  "transformers==5.26.0",
+  "accelerate==1.16.0",
+  "bitsandbytes==0.50.2",
+  "huggingface-hub==2.6.0",
+  "safetensors==0.8.0",
+  "peft==0.22.0",
 ]
 
 [project.scripts]

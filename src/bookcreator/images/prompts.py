@@ -20,6 +20,7 @@ from bookcreator.core.staleness import (
 )
 from bookcreator.core.store import BookError, BookStore, sha256_file
 from bookcreator.images.base import ImageRequest, Reference
+from bookcreator.images.local import LOCAL_ROLES, local_options
 
 NO_TEXT = "Render no text, letters, captions or speech bubbles."
 OPENAI_ROLES = ("face", "body", "three_quarter")
@@ -42,19 +43,33 @@ _FIGURE_RULES = (
 )
 
 
-def aspect_size(aspect: float, provider: str) -> tuple[int, int]:
-    """The (width, height) to ask `provider` for a picture of width/height `aspect`."""
+def aspect_size(aspect: float, provider: str, edge: int = 1024) -> tuple[int, int]:
+    """The (width, height) to ask `provider` for a picture of width/height `aspect`.
+
+    A local engine gets about `edge`² pixels (its quality setting decides `edge`)."""
     if provider == "openai":
         if aspect >= 1.2:
             return (1536, 1024)
         if aspect <= 1 / 1.2:
             return (1024, 1536)
         return (1024, 1024)
-    # Local engines: about one megapixel, multiples of 64, never extreme.
+    # Local engines: about edge x edge pixels, multiples of 64, never extreme.
     aspect = min(max(aspect, 0.5), 2.0)
-    width = round(math.sqrt(1024 * 1024 * aspect) / 64) * 64
+    width = round(math.sqrt(edge * edge * aspect) / 64) * 64
     height = round(width / aspect / 64) * 64
-    return (min(max(width, 512), 1536), min(max(height, 512), 1536))
+    return (min(max(width, 512), 2048), min(max(height, 512), 2048))
+
+
+def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
+    provider = _provider(spec)
+    if provider == "local":
+        return aspect_size(aspect, provider, local_options(spec)["size"])
+    return aspect_size(aspect, provider)
+
+
+def _engine_options(spec: BookSpec) -> dict:
+    """What only the local engine reads: its quality setting and the style's LoRA."""
+    return {"local": local_options(spec)} if _provider(spec) == "local" else {}
 
 
 # --------------------------------------------------------------------- helpers
@@ -125,7 +140,7 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
     photos = [
         _reference(store, rel, character, "photo") for rel in photo_paths_used(spec, character)
     ]
-    width, height = aspect_size(2 / 3, provider)
+    width, height = _size(spec, 2 / 3)
 
     lines = [
         _style_line(spec, provider),
@@ -153,6 +168,7 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
             "kinds": [character.kind],
             "character_id": character_id,
             "outfit": character.default_outfit,
+            **_engine_options(spec),
         },
     )
 
@@ -171,7 +187,7 @@ def view_request(
         raise BookError(f"No design {canonical_candidate_id} for {character.name}")
     reference = _reference(store, canonical.path, character, "canonical")
     brief = _VIEW_BRIEFS.get(role, f"the {_role_label(role)} view")
-    width, height = aspect_size(1.0 if role == "face" else 2 / 3, provider)
+    width, height = _size(spec, 1.0 if role == "face" else 2 / 3)
 
     lines = [
         _style_line(spec, provider),
@@ -196,6 +212,7 @@ def view_request(
             "character_id": character_id,
             "role": role,
             "canonical": canonical_candidate_id,
+            **_engine_options(spec),
         },
     )
 
@@ -246,12 +263,6 @@ def _approved_references(
     return references
 
 
-def _local_roles(store: BookStore, character_id: str) -> list[str]:
-    files = store.state.references[character_id].files if character_id in store.state.references else {}
-    known = [r for r in OPENAI_ROLES if r in files]
-    return known + sorted(set(files) - set(known))
-
-
 def scene_request(
     spec: BookSpec,
     store: BookStore,
@@ -261,8 +272,8 @@ def scene_request(
 ) -> ImageRequest:
     """A scene or cover with every cast member's approved references attached, labeled in order.
 
-    OpenAI always gets face, body and three_quarter. A local engine gets `roles` if given (its
-    capabilities decide), else every approved role. Raises `BookError` naming a character whose
+    OpenAI always gets face, body and three_quarter. A local engine gets `roles` if given, else
+    `LOCAL_ROLES` (the canonical design and the face). Raises `BookError` naming a character whose
     references are missing, stale or incomplete; nothing is ever left out silently.
     """
     provider = _provider(spec)
@@ -294,7 +305,7 @@ def scene_request(
         if character.id in done:
             continue
         done.add(character.id)
-        wanted = OPENAI_ROLES if provider == "openai" else (roles or _local_roles(store, character.id))
+        wanted = OPENAI_ROLES if provider == "openai" else (roles or LOCAL_ROLES)
         references += _approved_references(store, character, wanted)
 
     if illustration.kind == "cover":
@@ -318,7 +329,7 @@ def scene_request(
                 "Each character must look exactly like its own reference images: same face, "
                 "hair, body shape, colours and outfit. Never mix up or swap characters."
             )
-    width, height = aspect_size(illustration.aspect_ratio, provider)
+    width, height = _size(spec, illustration.aspect_ratio)
     return ImageRequest(
         operation="scene" if illustration.kind == "scene" else "cover",
         prompt=_finish(lines, spec, provider),
@@ -333,5 +344,6 @@ def scene_request(
             "kinds": sorted({c.kind for c, _, _ in members}),
             "illustration_id": illustration_id,
             "characters": [c.id for c, _, _ in members],
+            **_engine_options(spec),
         },
     )

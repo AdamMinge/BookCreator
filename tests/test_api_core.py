@@ -539,7 +539,9 @@ def test_test_images_without_a_key_says_so(client):
 def test_test_images_for_a_local_book_says_the_engine_is_missing(client, ctx):
     ctx.prefs = ctx.prefs.model_copy(update={"image_provider": "local"})
     body = client.post("/api/settings/test-images").json()
-    assert body["ok"] is False and "Local image engine is not installed yet" in body["message"]
+    # not installed, or no model yet (it depends on this machine): either way it says so
+    assert body["ok"] is False and "local image engine is not ready" in body["message"]
+    assert "OpenAI" in body["message"]  # offered as an alternative, never used instead
 
 
 def test_test_images_checks_model_access_and_never_generates(client, ctx):

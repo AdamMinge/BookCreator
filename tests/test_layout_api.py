@@ -436,7 +436,7 @@ def test_test_mode_is_off_by_default(tmp_path, monkeypatch):
     ctx = default_context(tmp_path / "config")
     assert ctx.fake_providers is False
     assert ctx.text_factory is context_module._text_backend
-    assert ctx.image_factory is context_module._image_provider
+    assert ctx.image_factory == ctx.default_image_provider
 
 
 @pytest.mark.parametrize("value", ["", "0", "no", "true "])
@@ -452,7 +452,7 @@ def test_test_mode_uses_fake_providers_warns_and_is_shown(tmp_path, monkeypatch,
     assert ctx.fake_providers is True
     assert any("fake providers" in r.getMessage().lower() for r in caplog.records)
     assert ctx.text_factory is not context_module._text_backend
-    assert ctx.image_factory is not context_module._image_provider
+    assert ctx.image_factory != ctx.default_image_provider
     dist = tmp_path / "dist"
     dist.mkdir()
     (dist / "index.html").write_text("<html></html>")

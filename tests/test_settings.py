@@ -443,7 +443,8 @@ def test_default_context_reads_but_does_not_write(tmp_path):
     assert "sk-test" not in repr(provider)
     local = spec.model_copy(deep=True)
     local.generation.image_provider = "local"
-    with pytest.raises(GenerationError, match="Local image engine is not installed yet") as info:
+    ctx.prefs = ctx.prefs.model_copy(update={"cache_dir": str(tmp_path / "cache")})  # no model there
+    with pytest.raises(GenerationError, match="local image engine is not ready") as info:
         ctx.image_factory(local, Keys())  # never OpenAI for a local book
     assert info.value.kind == "invalid"
     assert default_context(config).open_books is not ctx.open_books

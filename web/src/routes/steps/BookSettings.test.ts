@@ -69,3 +69,27 @@ describe('Clean up unused images', () => {
     expect(screen.getByRole('button', { name: 'Clean up unused images…' })).toBeDisabled()
   })
 })
+
+describe('Local quality', () => {
+  it('saves the chosen quality with the book, and checks custom values', async () => {
+    vi.mocked(api.put).mockImplementation(async (_p: string, spec: unknown) => makePayload({ spec } as never))
+    show()
+    const quality = screen.getByLabelText('Local quality')
+    expect(quality).toHaveValue('balanced')
+    await userEvent.selectOptions(quality, 'best')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    const spec = vi.mocked(api.put).mock.calls.at(-1)![1] as { generation: { local_quality: string } }
+    expect(spec.generation.local_quality).toBe('best')
+
+    await userEvent.selectOptions(quality, 'custom')
+    const size = screen.getByLabelText('Local picture size (px)')
+    await userEvent.clear(size)
+    await userEvent.type(size, '1000')
+    expect(await screen.findByText('Enter a multiple of 64 from 512 to 1536.')).toBeInTheDocument()
+  })
+
+  it('is off in a read-only book', () => {
+    show(true)
+    expect(screen.getByLabelText('Local quality')).toBeDisabled()
+  })
+})

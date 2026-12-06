@@ -1,7 +1,8 @@
 """The application context: everything the API needs, built once at startup.
 
 Backends are created per book by factories, so a book's own settings pick the provider and model.
-The image factory never returns OpenAI for a local book.
+The image factory never returns OpenAI for a local book: a local book gets the local engine, or an
+error saying what is missing.
 """
 
 from __future__ import annotations
@@ -16,10 +17,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.models import BookSpec
-from bookcreator.images.base import GenerationError
+from bookcreator.images.local_setup import ModelDownload
 from bookcreator.jobs.queue import FINISH_TIMEOUT
 from bookcreator.settings.library import Library
-from bookcreator.settings.prefs import Preferences, default_config_dir, load_prefs
+from bookcreator.settings.prefs import MODELS_DIR, Preferences, default_config_dir, load_prefs
 from bookcreator.settings.secrets import Secrets
 from bookcreator.text.factory import make_text_backend
 
@@ -44,7 +45,7 @@ def _text_backend(spec: BookSpec, secrets: Secrets) -> Any:
     return make_text_backend(spec.generation, secrets)
 
 
-def _image_provider(spec: BookSpec, secrets: Secrets) -> Any:
+def _image_provider(spec: BookSpec, secrets: Secrets, models_dir: Path | None = None) -> Any:
     generation = spec.generation
     if generation.image_provider == "openai":
         from bookcreator.images.openai import OpenAIImageProvider
@@ -54,8 +55,10 @@ def _image_provider(spec: BookSpec, secrets: Secrets) -> Any:
             generation.openai_model,
             generation.openai_quality,
         )
-    # Task 17 replaces this with the local GPU engine. Never fall back to OpenAI for a local book.
-    raise GenerationError("Local image engine is not installed yet.", "invalid")
+    # The local GPU engine, or GenerationError("invalid") naming what is missing. Never OpenAI.
+    from bookcreator.images.local import default_models_dir, make_provider
+
+    return make_provider(spec, models_dir or default_models_dir())
 
 
 def _no_publish(book_id: str | None, event: dict) -> None:
@@ -70,7 +73,8 @@ class AppContext:
     library: Library
     presets_dir: Path
     text_factory: BackendFactory = _text_backend
-    image_factory: BackendFactory = _image_provider
+    # None: the real providers (`default_image_provider`), with this context's model folder.
+    image_factory: BackendFactory = None  # type: ignore[assignment]
     # True when the fake providers are in use (the UI then shows a banner).
     fake_providers: bool = False
     # Open books by spec id. Hold `books_lock` while checking and changing the dict.
@@ -78,6 +82,23 @@ class AppContext:
     books_lock: threading.RLock = field(default_factory=threading.RLock)
     # Set by the API server to push an event to the UI; safe to call from any thread.
     publish: Callable[[str | None, dict], None] = _no_publish
+    # The local model download (one per app; only the Download button starts it).
+    local_download: ModelDownload = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.image_factory is None:
+            self.image_factory = self.default_image_provider
+        if self.local_download is None:
+            self.local_download = ModelDownload(publish=lambda event: self.publish(None, event))
+
+    @property
+    def models_dir(self) -> Path:
+        """Where downloaded local models live: the `models` folder of the cache folder."""
+        return Path(self.prefs.cache_dir).expanduser() / MODELS_DIR
+
+    def default_image_provider(self, spec: BookSpec, secrets: Secrets) -> Any:
+        """The real image provider for a book (its own settings choose which)."""
+        return _image_provider(spec, secrets, self.models_dir)
 
     def has_active_jobs(self) -> bool:
         with self.books_lock:
@@ -104,7 +125,9 @@ class AppContext:
             book.wait_jobs(max(0.0, deadline - time.monotonic()))
 
     def shutdown(self) -> None:
-        """Close every open book (releasing its lock). Safe to call more than once."""
+        """Close every open book (releasing its lock) and stop a model download (it resumes
+        next time). Safe to call more than once."""
+        self.local_download.cancel()
         with self.books_lock:
             books = list(self.open_books.values())
             self.open_books.clear()
