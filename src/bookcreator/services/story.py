@@ -27,6 +27,7 @@ from bookcreator.services.plan import (
     require_no_live_run,
     sync_text,
 )
+from bookcreator.services.plan_ids import carry_ids, used_plan_ids
 from bookcreator.story import planner
 from bookcreator.text.base import TextError
 
@@ -191,6 +192,28 @@ async def write_story(book: OpenBook) -> str:
     return await _submit(book, "Story", "story", run, commit)
 
 
+def _used_ids(book: OpenBook) -> set[str]:
+    """Every picture and panel id any plan revision had, and every picture that has candidates."""
+    store = book.store
+    plans = [store.load_revision("plan", r["rev"]) for r in store.list_revisions("plan")]
+    targets = {c.target.removeprefix("illustration/") for c in store.all_candidates() if c.target.startswith("illustration/")}
+    return used_plan_ids([p for p in plans if isinstance(p, PagePlan)], targets)
+
+
+def _commit_generated_plan(book: OpenBook, plan: PagePlan) -> None:
+    """A planned plan replaces the current one: pictures that tell the same part of the story
+    keep their ids (so their versions and choices stay), and the pilot keeps the scenes still there."""
+    state = book.store.state
+    old = book.store.load_revision("plan")
+    plan = carry_ids(old if isinstance(old, PagePlan) else None, plan, _used_ids(book))
+    book.store.save_revision("plan", follow_story(book, plan))
+    still = {i.id for i in plan.illustrations}
+    if any(i not in still for i in state.pilot_ids):
+        state.pilot_ids = [i for i in state.pilot_ids if i in still]
+        state.pilot_ok = None  # the pilot is not what was checked any more
+        book.store.save_state()
+
+
 async def generate_plan(book: OpenBook) -> str:
     draft = _current_draft(book)
     if draft is None or not draft.beats:
@@ -203,7 +226,7 @@ async def generate_plan(book: OpenBook) -> str:
     def commit(plan: Any) -> None:
         # The story may have been edited while this ran: the plan lands with its current text.
         with book.write_lock:  # the story may change between following it and saving
-            book.store.save_revision("plan", follow_story(book, plan))
+            _commit_generated_plan(book, plan)
 
     return await _submit(book, "Pages", "plan", run, commit)
 
