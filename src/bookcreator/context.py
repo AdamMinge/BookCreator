@@ -6,6 +6,8 @@ The image factory never returns OpenAI for a local book.
 
 from __future__ import annotations
 
+import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -23,6 +25,12 @@ from bookcreator.text.factory import make_text_backend
 
 if TYPE_CHECKING:
     from bookcreator.services import OpenBook
+
+log = logging.getLogger(__name__)
+
+# Development only: "1" swaps in fake text and image providers (no keys, no GPU, no cost) so the
+# whole app can be walked through. Read here, in `default_context`, and nowhere else.
+FAKE_PROVIDERS_ENV = "BOOKCREATOR_FAKE_PROVIDERS"
 
 # What a text backend and an image provider look like is decided where they are written.
 BackendFactory = Callable[[BookSpec, Secrets], Any]
@@ -63,6 +71,8 @@ class AppContext:
     presets_dir: Path
     text_factory: BackendFactory = _text_backend
     image_factory: BackendFactory = _image_provider
+    # True when the fake providers are in use (the UI then shows a banner).
+    fake_providers: bool = False
     # Open books by spec id. Hold `books_lock` while checking and changing the dict.
     open_books: dict[str, OpenBook] = field(default_factory=dict)
     books_lock: threading.RLock = field(default_factory=threading.RLock)
@@ -105,10 +115,22 @@ class AppContext:
 def default_context(config_dir: Path | None = None) -> AppContext:
     """The context for the real app. Reads preferences but writes nothing."""
     config_dir = Path(config_dir) if config_dir is not None else default_config_dir()
-    return AppContext(
+    ctx = AppContext(
         config_dir=config_dir,
         prefs=load_prefs(config_dir),
         secrets=Secrets(),
         library=Library(config_dir),
         presets_dir=config_dir / "presets",
     )
+    if os.environ.get(FAKE_PROVIDERS_ENV) == "1":
+        from bookcreator.testing.fake_providers import fake_image_provider, fake_text_backend
+
+        log.warning(
+            "%s=1: using FAKE providers for text and images. Development only: nothing real is "
+            "generated.",
+            FAKE_PROVIDERS_ENV,
+        )
+        ctx.text_factory = fake_text_backend
+        ctx.image_factory = fake_image_provider
+        ctx.fake_providers = True
+    return ctx

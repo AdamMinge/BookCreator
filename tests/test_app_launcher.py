@@ -37,7 +37,7 @@ def test_start_server_serves_the_api_and_stops_cleanly(tmp_path):
         assert server.url.startswith("http://127.0.0.1:") and server.window_url.endswith("?token=launch-token")
         assert httpx.get(f"{server.url}/api/library").status_code == 403
         ok = httpx.get(f"{server.url}/api/library", headers={"X-BookCreator-Token": "launch-token"})
-        assert ok.status_code == 200 and ok.json() == {"books": []}
+        assert ok.status_code == 200 and ok.json() == {"books": [], "test_mode": False}
         # the real thing, with a WebSocket: an event published by a worker thread arrives
         import websockets.sync.client as ws_client
 

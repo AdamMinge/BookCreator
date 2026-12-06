@@ -1,0 +1,620 @@
+<script lang="ts">
+  import { onDestroy } from 'svelte'
+  import { get } from 'svelte/store'
+  import ConfirmDialog from '../../components/ConfirmDialog.svelte'
+  import CropHandles from '../../components/CropHandles.svelte'
+  import PagePreview from '../../components/PagePreview.svelte'
+  import SaveState from '../../components/SaveState.svelte'
+  import TextEditor from '../../components/TextEditor.svelte'
+  import { api, ApiError } from '../../lib/api'
+  import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
+  import { fileUrl } from '../../lib/files'
+  import { isLive, runKey, runsFor } from '../../lib/stepRuns'
+  import { TEMPLATE_NAMES } from '../../lib/templates'
+  import { UndoStack } from '../../lib/undo'
+  import type { BeatText, BookPayload, Crop, JobRun, LayoutView, PagePlan, PlanPanel, Sheet } from '../../lib/types'
+
+  let {
+    bookId,
+    book,
+    runs,
+    onbook,
+    focus = null,
+  }: {
+    bookId: string
+    book: BookPayload
+    runs: JobRun[]
+    onbook: (payload: BookPayload) => void
+    /** What to select, from an issue link: `page/<id>` or `illustration/<id>`. */
+    focus?: string | null
+  } = $props()
+
+  type Entry =
+    | { kind: 'crop'; panelId: string; before: Crop; after: Crop }
+    | { kind: 'text'; panelId: string; before: BeatText[]; after: BeatText[] }
+    | { kind: 'template'; pageId: string; before: string; after: string }
+
+  const base = $derived(`/books/${encodeURIComponent(bookId)}`)
+  const readOnly = $derived(book.read_only)
+  const writing = $derived(isLive([...runsFor(runs, 'story'), ...runsFor(runs, 'plan')]))
+  const locked = $derived(readOnly || writing)
+
+  let view = $state<LayoutView | null>(null)
+  // What is on screen and being edited: the plan (for crops and templates) and the text of each
+  // panel's beats. `saved*` is what the server has, so that an edit knows what it changed.
+  let plan = $state<PagePlan | null>(null)
+  let texts = $state<Record<string, BeatText[]>>({})
+  let savedCrops: Record<string, Crop> = {}
+  let savedTexts: Record<string, string> = {}
+  const dirtyCrops = new Set<string>()
+  const dirtyTexts = new Set<string>()
+
+  let selectedId = $state<string | null>(null)
+  let previewVersion = $state(0)
+  let loadError = $state<string | null>(null)
+  let actionError = $state<string | null>(null)
+  let storyNote = $state(false)
+  let working = $state(false)
+  let asking = $state<{ names: string[]; resolve: (go: boolean) => void } | null>(null)
+  let canUndo = $state(false)
+  let canRedo = $state(false)
+
+  const history = new UndoStack<Entry>()
+  const sync = () => {
+    canUndo = history.canUndo
+    canRedo = history.canRedo
+  }
+
+  const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
+  const sameCrop = (a: Crop, b: Crop) => a.focus_x === b.focus_x && a.focus_y === b.focus_y && a.zoom === b.zoom
+  const DEFAULT_CROP: Crop = { focus_x: 0.5, focus_y: 0.5, zoom: 1 }
+
+  // Bumped each time the screen takes a whole view from the server; an answer to a request that
+  // started before that is out of date and is ignored.
+  let epoch = 0
+
+  function adopt(next: LayoutView): void {
+    epoch += 1
+    view = next
+    plan = next.plan ? clone(next.plan) : null
+    texts = clone(next.beats)
+    savedTexts = Object.fromEntries(Object.entries(next.beats).map(([id, beats]) => [id, JSON.stringify(beats)]))
+    savedCrops = {}
+    for (const page of next.plan?.pages ?? []) {
+      for (const panel of page.panels) savedCrops[panel.id] = { ...DEFAULT_CROP, ...(panel.crop ?? {}) }
+    }
+    dirtyCrops.clear()
+    dirtyTexts.clear()
+    if (plan) for (const page of plan.pages) for (const panel of page.panels) panel.crop = { ...savedCrops[panel.id] }
+    if (!selectedId || !next.pages.some((p) => p.page_id === selectedId)) selectedId = firstPageId(next)
+  }
+
+  const firstPageId = (v: LayoutView) => (v.pages.find((p) => p.kind === 'content') ?? v.pages[0])?.page_id ?? null
+
+  const unsaved = () => get(cropSave.state) !== 'saved' || get(textSave.state) !== 'saved'
+
+  async function load(): Promise<void> {
+    const started = epoch
+    try {
+      const next = await api.get<LayoutView>(`${base}/layout`)
+      if (started !== epoch) return
+      if (unsaved()) view = next // an edit is waiting: what is on screen stays
+      else adopt(next)
+      loadError = null
+    } catch (e) {
+      loadError = e instanceof Error ? e.message : 'Could not load the layout.'
+    }
+  }
+
+  const keyOf = (b: BookPayload, rs: JobRun[]) =>
+    `${runKey([...runsFor(rs, 'story'), ...runsFor(rs, 'plan')])}|${b.state.current.story ?? ''}|${b.state.current.plan ?? ''}|` +
+    Object.entries(b.statuses.illustrations).map(([id, s]) => `${id}:${s}`).join(',')
+  let seen = ''
+  $effect(() => {
+    const key = keyOf(book, runs)
+    if (key === seen) return // our own save made this
+    seen = key
+    void load()
+  })
+
+  /** A save answered: take the labels and numbers, keep what is being edited, refresh the preview. */
+  function saved(next: LayoutView, started: number): boolean {
+    if (started !== epoch) return false
+    view = { ...next, plan: view?.plan ?? next.plan }
+    seen = keyOf(next.book, runs)
+    onbook(next.book)
+    previewVersion += 1
+    return true
+  }
+
+  const findPanel = (panelId: string): PlanPanel | undefined =>
+    plan?.pages.flatMap((p) => p.panels).find((p) => p.id === panelId)
+
+  async function saveCrop(panelId: string): Promise<void> {
+    const panel = findPanel(panelId)
+    const before = savedCrops[panelId]
+    if (!panel || !panel.crop || !before) {
+      dirtyCrops.delete(panelId)
+      return
+    }
+    const sent = { ...panel.crop }
+    if (sameCrop(sent, before)) {
+      dirtyCrops.delete(panelId)
+      return
+    }
+    const started = epoch
+    const next = await api.put<LayoutView>(`${base}/layout/panels/${encodeURIComponent(panelId)}`, { crop: sent })
+    if (!saved(next, started)) return
+    savedCrops[panelId] = sent
+    if (panel.crop && sameCrop(panel.crop, sent)) dirtyCrops.delete(panelId)
+    else cropSave.schedule() // moved on while saving
+    if (!applying) history.push({ kind: 'crop', panelId, before, after: sent })
+    sync()
+  }
+
+  async function saveText(panelId: string): Promise<void> {
+    const beats = texts[panelId]
+    if (!beats) {
+      dirtyTexts.delete(panelId)
+      return
+    }
+    const sent = JSON.stringify(beats)
+    const before = savedTexts[panelId]
+    if (sent === before) {
+      dirtyTexts.delete(panelId)
+      return
+    }
+    const started = epoch
+    const body = { beats: beats.map((b) => ({ id: b.id, narration: b.narration, lines: b.lines })) }
+    const next = await api.put<LayoutView>(`${base}/layout/panels/${encodeURIComponent(panelId)}/text`, body)
+    if (!saved(next, started)) return
+    savedTexts[panelId] = sent
+    if (JSON.stringify(texts[panelId]) === sent) dirtyTexts.delete(panelId)
+    else textSave.schedule()
+    storyNote = next.story_approval.status === 'changes_not_approved'
+    if (!applying) history.push({ kind: 'text', panelId, before: JSON.parse(before ?? '[]'), after: JSON.parse(sent) })
+    sync()
+  }
+
+  const cropSave = createAutosave(async () => {
+    for (const id of [...dirtyCrops]) await saveCrop(id)
+  }, 500)
+  const textSave = createAutosave(async () => {
+    for (const id of [...dirtyTexts]) await saveText(id)
+  }, 700)
+
+  onDestroy(() => {
+    void cropSave.flush()
+    void textSave.flush()
+    cropSave.destroy()
+    textSave.destroy()
+  })
+
+  const cropState = cropSave.state
+  const textState = textSave.state
+  const cropError = cropSave.error
+  const textError = textSave.error
+  const rank: SaveStateName[] = ['error', 'saving', 'unsaved', 'saved']
+  const overall = $derived(rank.find((s) => s === $cropState || s === $textState) ?? 'saved')
+
+  async function flushAll(): Promise<boolean> {
+    for (const save of [cropSave, textSave]) {
+      await save.flush()
+      if (get(save.state) === 'error') {
+        actionError = `Your last edit could not be saved: ${get(save.error) ?? 'unknown problem'}`
+        return false
+      }
+    }
+    return true
+  }
+
+  // ------------------------------------------------------------------ editing
+
+  function cropped(panelId: string, next: Crop): void {
+    const panel = findPanel(panelId)
+    if (!panel) return
+    panel.crop = next
+    dirtyCrops.add(panelId)
+  }
+
+  function committed(panelId: string, now: boolean): void {
+    dirtyCrops.add(panelId)
+    cropSave.schedule()
+    if (now) void cropSave.flush()
+  }
+
+  function typed(panelId: string): void {
+    dirtyTexts.add(panelId)
+    textSave.schedule()
+  }
+
+  const detail = (e: unknown): string => {
+    if (e instanceof ApiError && e.detail?.length) return e.detail.map((d) => d.msg).join(' ')
+    return e instanceof Error ? e.message : 'That did not work.'
+  }
+
+  const nameOfIllustration = (id: string): string => {
+    const index = plan?.pages.findIndex((p) => p.panels.some((x) => x.illustration_id === id)) ?? -1
+    if (index >= 0) return `Page ${index + 1}`
+    const found = plan?.illustrations.find((i) => i.id === id)
+    return found?.kind === 'back_cover' ? 'The back cover' : found?.kind === 'cover' ? 'The cover' : id
+  }
+
+  function ask(names: string[]): Promise<boolean> {
+    return new Promise((resolve) => {
+      asking = { names, resolve }
+    })
+  }
+
+  function answered(id: string): void {
+    const question = asking
+    asking = null
+    question?.resolve(id === 'go')
+  }
+
+  /** Change a page's template. Asks first when that makes pictures out of date. False if nothing changed. */
+  async function setTemplate(pageId: string, template: string, record: boolean): Promise<boolean> {
+    actionError = null
+    if (!(await flushAll())) return false
+    const page = plan?.pages.find((p) => p.id === pageId)
+    if (!page) return false
+    const before = page.template
+    if (before === template) return true
+    working = true
+    try {
+      const path = `${base}/layout/pages/${encodeURIComponent(pageId)}/template`
+      const asked = await api.put<LayoutView>(path, { template, dry_run: true })
+      if (asked.stales?.length && !(await ask(asked.stales.map(nameOfIllustration)))) return false
+      const next = await api.put<LayoutView>(path, { template, dry_run: false })
+      adopt(next)
+      seen = keyOf(next.book, runs)
+      onbook(next.book)
+      previewVersion += 1
+      if (record) history.push({ kind: 'template', pageId, before, after: template })
+      sync()
+      return true
+    } catch (e) {
+      actionError = detail(e)
+      return false
+    } finally {
+      working = false
+    }
+  }
+
+  async function chooseTemplate(event: Event, pageId: string): Promise<void> {
+    const select = event.currentTarget as HTMLSelectElement
+    const ok = await setTemplate(pageId, select.value, true)
+    if (!ok) select.value = plan?.pages.find((p) => p.id === pageId)?.template ?? select.value
+  }
+
+  // ------------------------------------------------------------------ undo
+
+  let applying = false
+
+  async function apply(entry: Entry, which: 'before' | 'after'): Promise<boolean> {
+    applying = true
+    try {
+      if (entry.kind === 'template') return await setTemplate(entry.pageId, entry[which], false)
+      if (entry.kind === 'crop') {
+        const panel = findPanel(entry.panelId)
+        if (!panel) return false
+        panel.crop = { ...entry[which] }
+        dirtyCrops.add(entry.panelId)
+        await saveCrop(entry.panelId)
+      } else {
+        texts[entry.panelId] = clone(entry[which])
+        dirtyTexts.add(entry.panelId)
+        await saveText(entry.panelId)
+      }
+      return true
+    } catch (e) {
+      actionError = detail(e)
+      return false
+    } finally {
+      applying = false
+    }
+  }
+
+  async function step(direction: 'undo' | 'redo'): Promise<void> {
+    if (locked || working || asking) return
+    actionError = null
+    if (!(await flushAll())) return
+    const entry = direction === 'undo' ? history.undo() : history.redo()
+    sync()
+    if (!entry) return
+    selectedId = entry.kind === 'template' ? entry.pageId : (plan?.pages.find((p) => p.panels.some((x) => x.id === entry.panelId))?.id ?? selectedId)
+    const ok = await apply(entry, direction === 'undo' ? 'before' : 'after')
+    if (!ok) {
+      if (direction === 'undo') history.redo()
+      else history.undo()
+      sync()
+    }
+  }
+
+  /** Text fields keep their own undo; so does anything else that takes typing. */
+  function typing(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false
+    if (target.isContentEditable || target instanceof HTMLTextAreaElement) return true
+    if (target instanceof HTMLInputElement) return !['range', 'checkbox', 'radio', 'button'].includes(target.type)
+    return false
+  }
+
+  function keydown(event: KeyboardEvent): void {
+    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z' || event.altKey) return
+    if (typing(event.target)) return
+    event.preventDefault()
+    void step(event.shiftKey ? 'redo' : 'undo')
+  }
+
+  // ------------------------------------------------------------------ pages
+
+  interface PageEntry {
+    sheet: Sheet
+    label: string
+    pageIndex: number
+  }
+
+  const KIND_LABELS: Record<string, string> = {
+    cover: 'Cover',
+    title: 'Title page',
+    dedication: 'Dedication',
+    end: 'End page',
+    back_cover: 'Back cover',
+  }
+
+  const entries = $derived<PageEntry[]>(
+    (view?.pages ?? [])
+      .filter((s) => s.half !== 'right') // a spread is one entry
+      .map((sheet) => {
+        const pageIndex = sheet.kind === 'content' ? (plan?.pages.findIndex((p) => p.id === sheet.page_id) ?? -1) : -1
+        const spread = sheet.half === 'left'
+        return {
+          sheet,
+          pageIndex,
+          label: sheet.kind === 'content' ? `Page ${pageIndex + 1}${spread ? ' (two-page spread)' : ''}` : (KIND_LABELS[sheet.kind] ?? sheet.kind),
+        }
+      }),
+  )
+
+  const selected = $derived(entries.find((e) => e.sheet.page_id === selectedId) ?? null)
+  const selectedPage = $derived(selected && plan ? (plan.pages.find((p) => p.id === selected.sheet.page_id) ?? null) : null)
+
+  async function select(pageId: string): Promise<void> {
+    if (pageId === selectedId) return
+    await flushAll()
+    selectedId = pageId
+  }
+
+  // An issue's link names what to look at: a page, or the picture on one.
+  let focused: string | null = null
+  $effect(() => {
+    if (!focus || !view || !plan || focus === focused) return
+    focused = focus
+    const [kind, id] = [focus.slice(0, focus.indexOf('/')), focus.slice(focus.indexOf('/') + 1)]
+    const page = kind === 'page' ? plan.pages.find((p) => p.id === id) : plan.pages.find((p) => p.panels.some((x) => x.illustration_id === id))
+    if (page) selectedId = page.id
+  })
+
+  const templates = $derived(book.spec.format.templates ?? Object.keys(TEMPLATE_NAMES))
+  const illustrationOf = (panel: PlanPanel) => plan?.illustrations.find((i) => i.id === panel.illustration_id)
+  const pictureOf = (panel: PlanPanel) => view?.pictures[panel.illustration_id] ?? null
+</script>
+
+<svelte:window onkeydown={keydown} />
+
+<section class="layout">
+  <header>
+    <div>
+      <h1>Layout</h1>
+      <p class="muted">
+        Look at every page as it will be printed, move the focus of a picture, and fix the text. Pictures made for the shape of a page only change when you change that shape.
+      </p>
+    </div>
+    <div class="head-tools">
+      <button type="button" class="btn small" disabled={locked || working || !canUndo} onclick={() => step('undo')}>Undo</button>
+      <button type="button" class="btn small" disabled={locked || working || !canRedo} onclick={() => step('redo')}>Redo</button>
+      <SaveState state={readOnly ? 'saved' : overall} message={$cropError ?? $textError} />
+    </div>
+  </header>
+
+  {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
+  {#if actionError}<div class="banner error" role="alert">{actionError}</div>{/if}
+  {#if writing}
+    <p class="banner" role="status" aria-label="Text is being written">The story or the pages are being written. Editing waits until that is done.</p>
+  {/if}
+  {#if storyNote}
+    <p class="banner" role="note" aria-label="Story text changed">
+      Page text belongs to the story, so the Story step now reads “Changes not approved”. Nothing else changed: the pictures stay as they are.
+    </p>
+  {/if}
+
+  {#if view && !plan}
+    <p class="muted empty">There are no pages to lay out. <a href="#/book/{encodeURIComponent(bookId)}/pages">Plan the pages first.</a></p>
+  {:else if view && plan}
+    <div class="grid">
+      <nav aria-label="Pages in the book" class="pages">
+        <ol aria-label="Pages">
+          {#each entries as entry (entry.sheet.page_id)}
+            {@const flag = entry.pageIndex >= 0 ? plan.pages[entry.pageIndex]?.panels.map(pictureOf)[0] : undefined}
+            <li>
+              <button
+                type="button"
+                class="page-button"
+                aria-current={entry.sheet.page_id === selectedId ? 'true' : undefined}
+                onclick={() => select(entry.sheet.page_id)}
+              >
+                {entry.label}
+                {#if flag?.status === 'stale'}<span class="badge stale">Out of date</span>{/if}
+              </button>
+            </li>
+          {/each}
+        </ol>
+      </nav>
+
+      <div class="stage">
+        <PagePreview {bookId} page={selected?.sheet.number ?? null} version={previewVersion} label={selected ? selected.label.toLowerCase() : 'the page'} />
+        <p class="muted small">The preview shows placeholders where a picture is missing. Nothing is cut off: text that does not fit is reported in Export.</p>
+      </div>
+
+      <aside class="side" aria-label="Edit {selected?.label ?? 'the page'}">
+        {#if selectedPage && selected}
+          {@const n = selected.pageIndex + 1}
+          <label class="field">
+            <span>Template</span>
+            <select
+              class="select"
+              aria-label="Template, page {n}"
+              value={selectedPage.template}
+              disabled={locked || working}
+              onchange={(e) => chooseTemplate(e, selectedPage.id)}
+            >
+              {#each templates as t (t)}<option value={t}>{TEMPLATE_NAMES[t] ?? t}</option>{/each}
+            </select>
+          </label>
+          {#each selectedPage.panels as panel, p (panel.id)}
+            {@const picture = pictureOf(panel)}
+            {@const where = selectedPage.panels.length > 1 ? `page ${n}, panel ${p + 1}` : `page ${n}`}
+            <section class="panel" aria-label="Panel {p + 1} of page {n}">
+              {#if picture && panel.crop}
+                <CropHandles
+                  src={fileUrl(bookId, picture.path, 1024)}
+                  aspect={illustrationOf(panel)?.aspect_ratio ?? 1}
+                  crop={panel.crop}
+                  label={where}
+                  disabled={locked || working}
+                  onchange={(next) => cropped(panel.id, next)}
+                  oncommit={(now) => committed(panel.id, now)}
+                />
+                {#if picture.status === 'stale'}
+                  <p class="muted small"><span class="badge stale">Out of date</span> The picture was made for something that has changed. <a href="#/book/{encodeURIComponent(bookId)}/illustrations?focus=illustration%2F{encodeURIComponent(panel.illustration_id)}">Make a new one</a></p>
+                {/if}
+              {:else}
+                <p class="muted nopicture"><strong>No picture yet</strong> <a href="#/book/{encodeURIComponent(bookId)}/illustrations?focus=illustration%2F{encodeURIComponent(panel.illustration_id)}">Make the pictures</a></p>
+              {/if}
+              {#if texts[panel.id]}
+                <TextEditor
+                  bind:beats={texts[panel.id]}
+                  characters={book.spec.characters}
+                  language={book.spec.language}
+                  disabled={locked || working}
+                  onedit={() => typed(panel.id)}
+                  onleave={() => void textSave.flush()}
+                />
+              {:else}
+                <p class="muted">This panel has no story text to edit.</p>
+              {/if}
+            </section>
+          {/each}
+        {:else if selected}
+          <p class="muted">{selected.label} comes from the book settings (title, dedication and closing line), not from the pages.</p>
+        {/if}
+      </aside>
+    </div>
+  {:else if !loadError}
+    <p class="muted" aria-live="polite">Loading the layout…</p>
+  {/if}
+</section>
+
+{#if asking}
+  {@const names = asking.names}
+  {@const one = names.length === 1}
+  <ConfirmDialog
+    title="This changes the shape of a picture"
+    message="{names.join(', ')} {one ? 'was' : 'were'} made for the old shape, so {one ? 'its picture goes' : 'their pictures go'} out of date. Nothing is deleted: you can make a new version or accept the old one as it is."
+    dismissId="keep"
+    onchoose={answered}
+    choices={[
+      { id: 'keep', label: 'Keep the template' },
+      { id: 'go', label: `Change the template and mark ${one ? 'the picture' : 'the pictures'} out of date`, kind: 'primary' },
+    ]}
+  />
+{/if}
+
+<style>
+  .layout {
+    display: grid;
+    gap: 1rem;
+    max-width: 80rem;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+  }
+  h1 {
+    margin: 0 0 0.25rem;
+  }
+  .head-tools {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: 11rem minmax(0, 1fr) 22rem;
+    gap: 1rem;
+    align-items: start;
+  }
+  .pages ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.25rem;
+  }
+  .page-button {
+    width: 100%;
+    text-align: left;
+    padding: 0.45rem 0.65rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    gap: 0.4rem;
+    align-items: center;
+  }
+  .page-button[aria-current='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .stage {
+    display: grid;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+  .side {
+    display: grid;
+    gap: 1rem;
+    min-width: 0;
+  }
+  .panel {
+    display: grid;
+    gap: 0.8rem;
+  }
+  .field {
+    display: grid;
+    gap: 0.25rem;
+    font-size: 0.9rem;
+  }
+  .empty {
+    text-align: center;
+  }
+  .small {
+    font-size: 0.85rem;
+    margin: 0;
+  }
+  @media (max-width: 1200px) {
+    .grid {
+      grid-template-columns: 9rem minmax(0, 1fr);
+    }
+    .side {
+      grid-column: 1 / -1;
+    }
+  }
+</style>

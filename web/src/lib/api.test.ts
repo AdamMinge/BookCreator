@@ -18,6 +18,20 @@ async function failure(call: Promise<unknown>): Promise<ApiError> {
   )) as ApiError
 }
 
+describe('api.text', () => {
+  it('returns the body as text', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('<p>hi</p>', { status: 200 }))
+    await expect(api.text('/books/a/preview?page=3')).resolves.toBe('<p>hi</p>')
+    expect(spy.mock.calls[0][0]).toBe('/api/books/a/preview?page=3')
+  })
+
+  it('turns a failure into an ApiError with the server message', async () => {
+    respond(404, { code: 'not_found', message: 'There is no page 9' })
+    const error = await failure(api.text('/books/a/preview?page=9'))
+    expect(error).toMatchObject({ status: 404, message: 'There is no page 9', code: 'not_found' })
+  })
+})
+
 describe('api', () => {
   it('sends JSON to /api and returns the parsed answer', async () => {
     const fetchSpy = respond(200, { ok: true })

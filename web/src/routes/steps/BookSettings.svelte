@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import FormField from '../../components/FormField.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
   import { DRAFT_ERROR_KEY, buildSpec, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
+  import { focusTarget } from '../../lib/focus'
   import { FONTS, IMAGE_PROVIDERS, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
   import type { BookPayload, BookSpec, CleanupAnswer } from '../../lib/types'
   import { errorFor, type Errors } from '../../lib/validate'
@@ -14,7 +15,13 @@
     bookId,
     book,
     onsaved,
-  }: { bookId: string; book: BookPayload; onsaved: (payload: BookPayload) => void } = $props()
+    focus = null,
+  }: { bookId: string; book: BookPayload; onsaved: (payload: BookPayload) => void; focus?: string | null } = $props()
+
+  // An issue in Export can lead to a field here ("dedication", "end_text").
+  onMount(() => {
+    focusTarget(focus)
+  })
 
   // The form owns what is being edited. `saved` is what the server last confirmed.
   // svelte-ignore state_referenced_locally
@@ -203,12 +210,12 @@
       </FormField>
       <FormField label="Dedication" id="f-dedication">
         {#snippet children({ id })}
-          <input {id} name="dedication" class="input" bind:value={draft.dedication} />
+          <input {id} name="dedication" data-focus="dedication" class="input" bind:value={draft.dedication} />
         {/snippet}
       </FormField>
       <FormField label="Closing line" id="f-end" hint="Shown on the last page, for example “The end”.">
         {#snippet children({ id, describedby })}
-          <input {id} name="endText" class="input" bind:value={draft.endText} aria-describedby={describedby} />
+          <input {id} name="endText" data-focus="end_text" class="input" bind:value={draft.endText} aria-describedby={describedby} />
         {/snippet}
       </FormField>
     </div>

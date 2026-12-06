@@ -1,0 +1,148 @@
+<script lang="ts">
+  import { api } from '../lib/api'
+
+  let {
+    bookId,
+    page,
+    version = 0,
+    label,
+  }: {
+    bookId: string
+    /** The 1-based page of the PDF; a spread shows both of its halves. */
+    page: number | null
+    /** Change it to load the preview again (something about the page was saved). */
+    version?: number
+    /** What the page is called, for the frame's title ("page 3"). */
+    label: string
+  } = $props()
+
+  // The same limits the server sends with the preview. A srcdoc frame has no response headers.
+  const CSP = "default-src 'none'; img-src 'self'; font-src 'self'; style-src 'unsafe-inline'"
+  const MARGIN = 30 // the preview's own padding around the pages, in CSS pixels
+
+  let html = $state<string | null>(null)
+  let loading = $state(false)
+  let error = $state<string | null>(null)
+  let available = $state(0)
+  // How big the page(s) are at 100%; measured when the frame has loaded.
+  let natural = $state<{ w: number; h: number } | null>(null)
+  let frame = $state<HTMLIFrameElement | undefined>()
+
+  // Bumped for every request. An answer to an older request is out of date and is ignored.
+  let epoch = 0
+
+  $effect(() => {
+    const n = page
+    const id = bookId
+    version
+    const mine = ++epoch
+    if (n === null) {
+      html = null
+      loading = false
+      error = null
+      return
+    }
+    loading = true
+    error = null
+    api.text(`/books/${encodeURIComponent(id)}/preview?page=${n}`).then(
+      (text) => {
+        if (mine !== epoch) return
+        html = text
+        loading = false
+      },
+      (e: unknown) => {
+        if (mine !== epoch) return
+        error = e instanceof Error ? e.message : 'Could not make the preview.'
+        loading = false // the last good preview stays
+      },
+    )
+  })
+
+  const WIDE = 4000 // wide enough that two pages sit side by side while they are measured
+  function measure(): void {
+    const doc = frame?.contentDocument
+    const pages = doc ? [...doc.querySelectorAll<HTMLElement>('.page')] : []
+    if (pages.length === 0) return
+    let w = 0
+    let h = 0
+    for (const el of pages) {
+      const r = el.getBoundingClientRect()
+      w = Math.max(w, r.right)
+      h = Math.max(h, r.bottom)
+    }
+    if (w > 0 && h > 0) natural = { w: Math.ceil(w + MARGIN) + 2, h: Math.ceil(h + MARGIN) }
+  }
+
+  const size = $derived(natural ?? { w: 820, h: 820 })
+  const scale = $derived(
+    available > 0 ? Math.min(available / size.w, (window.innerHeight * 0.7) / size.h, 1.5) : 0.5,
+  )
+</script>
+
+<div class="preview">
+  {#if error}<div class="banner error" role="alert">{error}</div>{/if}
+  {#if page === null}
+    <p class="muted">Choose a page to preview.</p>
+  {:else}
+    <div class="stage" class:dim={loading} bind:clientWidth={available} aria-busy={loading}>
+      {#if html !== null}
+        <div class="box" style:width="{size.w * scale}px" style:height="{size.h * scale}px">
+          <iframe
+            bind:this={frame}
+            title="Preview of {label}"
+            sandbox="allow-same-origin"
+            srcdoc={html}
+            onload={measure}
+            style:width="{natural ? size.w : WIDE}px"
+            style:height="{size.h}px"
+            style:transform="scale({scale})"
+            {...{ csp: CSP }}
+          ></iframe>
+        </div>
+      {/if}
+      {#if loading}
+        <p class="updating" role="status">Updating preview…</p>
+      {/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .preview {
+    display: grid;
+    gap: 0.5rem;
+  }
+  .stage {
+    position: relative;
+    min-height: 8rem;
+    display: grid;
+    justify-items: center;
+    transition: opacity 0.15s;
+  }
+  .stage.dim {
+    opacity: 0.45;
+  }
+  .box {
+    overflow: hidden;
+    border-radius: var(--radius-sm);
+    background: #cfcbc5;
+  }
+  iframe {
+    border: 0;
+    display: block;
+    transform-origin: 0 0;
+    background: #cfcbc5;
+  }
+  .updating {
+    position: absolute;
+    top: 0.5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 0.25rem 0.75rem;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-size: 0.875rem;
+  }
+</style>

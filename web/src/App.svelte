@@ -1,6 +1,7 @@
 <script lang="ts">
   import ConfirmDialog from './components/ConfirmDialog.svelte'
   import QuitNotice from './components/QuitNotice.svelte'
+  import TestModeBanner from './components/TestModeBanner.svelte'
   import { closeRequest, quitting } from './lib/closePrompt'
   import { route } from './lib/stores'
   import Book from './routes/Book.svelte'
@@ -19,6 +20,7 @@
       <a href="#/settings" aria-current={$route.name === 'settings' ? 'page' : undefined}>Settings</a>
     </nav>
   </header>
+  <div><TestModeBanner /></div>
   <div class="content">
     {#if $route.name === 'library'}
       <div class="scroll"><Library /></div>
@@ -28,7 +30,7 @@
       <div class="scroll"><Settings /></div>
     {:else}
       {#key $route.id}
-        <Book id={$route.id} step={$route.step} />
+        <Book id={$route.id} step={$route.step} focus={$route.focus ?? null} />
       {/key}
     {/if}
   </div>
@@ -56,7 +58,7 @@
 <style>
   .shell {
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
     height: 100%;
   }
   .top {

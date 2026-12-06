@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { TEMPLATE_NAMES } from '../lib/templates'
   import type { Character, PagePlan, PlanIllustration, PlanProblem } from '../lib/types'
 
   let {
@@ -27,16 +28,7 @@
     onmerge: (pageId: string, withPageId: string) => void
   } = $props()
 
-  const NAMES: Record<string, string> = {
-    image_above_text: 'Image above text',
-    image_beside_text: 'Image beside text',
-    full_page_caption: 'Full page with caption',
-    spread: 'Two-page spread',
-    comic_1: '1 panel',
-    comic_2: '2 panels',
-    comic_3: '3 panels',
-    comic_4: '4 panels',
-  }
+  const NAMES = TEMPLATE_NAMES
 
   const picture = (id: string) => plan.illustrations.find((i) => i.id === id)
   const covers = (kind: 'cover' | 'back_cover') => plan.illustrations.filter((i) => i.kind === kind)
@@ -91,7 +83,7 @@
 {/snippet}
 
 {#snippet cover(ill: PlanIllustration, name: string)}
-  <section class="card cover" aria-label={name}>
+  <section class="card cover" aria-label={name} data-focus="illustration/{ill.id}" tabindex="-1">
     <h3>{name}</h3>
     <textarea
       class="textarea"
@@ -114,6 +106,8 @@
       {@const issues = at(page.id)}
       <li
         class="card page"
+        data-focus="page/{page.id}"
+        tabindex="-1"
         class:problem={issues.length > 0}
         aria-label="Page {n}"
         ondragover={(e) => dragging && e.preventDefault()}

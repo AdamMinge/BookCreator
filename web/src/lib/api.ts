@@ -81,7 +81,29 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   })
 }
 
+/** A page of text (the preview is an HTML document). A failed request is an `ApiError`. */
+async function text(path: string): Promise<string> {
+  let response: Response
+  try {
+    response = await fetch(`/api${path}`, { credentials: 'same-origin' })
+  } catch {
+    throw new ApiError(0, CANNOT_REACH)
+  }
+  if (response.ok) return response.text()
+  let message = `The request failed (${response.status}).`
+  let code: string | undefined
+  try {
+    const payload = (await response.json()) as { code?: string; message?: string }
+    message = payload.message || message
+    code = payload.code
+  } catch {
+    // not JSON: keep the generic message
+  }
+  throw new ApiError(response.status, message, { code })
+}
+
 export const api = {
+  text,
   get: <T>(path: string) => request<T>('GET', path),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),

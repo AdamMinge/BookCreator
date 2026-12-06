@@ -50,7 +50,8 @@ def list_library(ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
                 "book_id": open_ids.get(entry.path),
             }
         )
-    return {"books": books}
+    # `test_mode`: the fake providers are in use (development only), and the UI says so
+    return {"books": books, "test_mode": ctx.fake_providers}
 
 
 @router.post("/library/open")

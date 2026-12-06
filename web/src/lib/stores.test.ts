@@ -17,6 +17,24 @@ describe('routes', () => {
     expect(parseRoute('#/book/')).toEqual({ name: 'library' })
   })
 
+  it('reads and builds a focus target for a step', () => {
+    expect(parseRoute('#/book/x/illustrations?focus=illustration%2Fill-2')).toEqual({
+      name: 'book',
+      id: 'x',
+      step: 'illustrations',
+      focus: 'illustration/ill-2',
+    })
+    expect(hrefFor({ name: 'book', id: 'x', step: 'pages', focus: 'page/page-3' })).toBe('#/book/x/pages?focus=page%2Fpage-3')
+    expect(parseRoute('#/book/x/layout?other=1')).toEqual({ name: 'book', id: 'x', step: 'layout' })
+    expect(parseRoute('#/book/x?focus=a')).toEqual({ name: 'book', id: 'x', step: null })
+    expect(parseRoute(hrefFor({ name: 'book', id: 'a b', step: 'layout', focus: 'page/p?1&2' }))).toEqual({
+      name: 'book',
+      id: 'a b',
+      step: 'layout',
+      focus: 'page/p?1&2',
+    })
+  })
+
   it('builds hrefs', () => {
     expect(hrefFor({ name: 'book', id: 'a', step: 'story' })).toBe('#/book/a/story')
     expect(hrefFor({ name: 'library' })).toBe('#/')

@@ -261,12 +261,21 @@ export interface StoryView {
   book: BookPayload
 }
 
+export interface Crop {
+  /** Where the focus is on the picture, 0 to 1 from the left and the top. */
+  focus_x: number
+  focus_y: number
+  /** 1 (the whole picture) to 4. */
+  zoom: number
+}
+
 export interface PlanPanel {
   id: string
   beat_ids: string[]
   illustration_id: string
   narration: string
   lines: StoryLine[]
+  crop?: Crop
   [key: string]: unknown
 }
 
@@ -387,4 +396,70 @@ export interface CleanupAnswer {
   deleted: boolean
   /** The pictures the dry run found; deleting sends this list back and deletes only those. */
   paths: string[]
+}
+
+// ------------------------------------------------------------------------ layout and export
+
+/** One page of the PDF, as `GET /preview/pages` lists it (`number` is what `preview?page=` takes). */
+export interface Sheet {
+  number: number
+  kind: 'cover' | 'title' | 'dedication' | 'content' | 'end' | 'back_cover'
+  page_id: string
+  side: 'left' | 'right'
+  half: 'left' | 'right' | null
+}
+
+/** What the story says in one beat, as the Layout text editor edits it. */
+export interface BeatText {
+  id: string
+  narration: string
+  lines: StoryLine[]
+}
+
+/** `GET /api/books/{id}/layout`; every layout change answers with the same shape. */
+export interface LayoutView extends PlanView {
+  /** The beats behind each panel, by panel id. Page text is edited here, not on the panel. */
+  beats: Record<string, BeatText[]>
+  pages: Sheet[]
+  /** The chosen picture of each illustration (null: none yet) and whether it is out of date. */
+  pictures: Record<string, { path: string; status: ItemStatus } | null>
+  story_approval: Approval
+  /** After a template change: the pictures that go out of date because their shape changes. */
+  stales?: string[]
+  dry_run?: boolean
+}
+
+export type Severity = 'error' | 'warning' | 'info'
+
+/** One thing the checks found. `step` is where it is fixed and `target` what to focus there. */
+export interface CheckIssue {
+  code: string
+  severity: Severity
+  message: string
+  step: Step
+  target: string | null
+  page_id: string | null
+  [key: string]: unknown
+}
+
+/** `GET /api/books/{id}/checks`. */
+export interface ChecksView {
+  issues: CheckIssue[]
+  draft: boolean
+  errors: number
+  warnings: number
+  export_fingerprint: string | null
+}
+
+/** One export in `GET /api/books/{id}/exports` (newest first). Files are book-relative. */
+export interface ExportInfo {
+  name: string
+  dir: string
+  created_at: string | null
+  draft: boolean
+  files: Record<string, string>
+  export_fingerprint: string | null
+  /** The book is unchanged since this export was made. */
+  up_to_date: boolean
+  issues: CheckIssue[]
 }

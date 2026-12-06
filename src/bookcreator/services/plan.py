@@ -103,10 +103,14 @@ def _refresh_aspects(book: OpenBook, plan: PagePlan) -> None:
                 illustration.aspect_ratio = panel_aspect(book.store.spec, page.template, index)
 
 
-def save_plan(book: OpenBook, plan: PagePlan, current: PagePlan | None = None) -> None:
+def save_plan(
+    book: OpenBook, plan: PagePlan, current: PagePlan | None = None, *, dry_run: bool = False
+) -> PagePlan:
     """Validate `plan` and make it the new working revision (nothing happens if it is unchanged).
 
-    Raises `PlanInvalid` and saves nothing when the plan is worse than the current one."""
+    Raises `PlanInvalid` and saves nothing when the plan is worse than the current one. Returns
+    the plan as it is (or, with `dry_run`, as it would be: checked the same way, never saved),
+    with the pictures' shapes made again."""
     draft = _story(book)
     plan = plan.model_copy(deep=True)
     _refresh_aspects(book, plan)
@@ -117,8 +121,9 @@ def save_plan(book: OpenBook, plan: PagePlan, current: PagePlan | None = None) -
         new = [e for e in errors if not _COUNT.match(e) and e not in known]
         if new or _off_by(errors) > _off_by(before):
             raise PlanInvalid(problem_items(plan, errors))
-    if plan != current:
+    if plan != current and not dry_run:
         book.store.save_revision("plan", plan)
+    return plan
 
 
 def replace_plan(book: OpenBook, plan: PagePlan) -> None:
@@ -167,12 +172,12 @@ def _fresh(prefix: str, taken: set[str]) -> str:
     return f"{prefix}-{n}"
 
 
-def _commit(book: OpenBook, plan: PagePlan) -> None:
+def _commit(book: OpenBook, plan: PagePlan, dry_run: bool = False) -> PagePlan:
     try:
         plan = PagePlan.model_validate(plan.model_dump())
     except ValidationError as exc:  # e.g. a template that does not exist
         raise _refuse(None, "; ".join(e["msg"] for e in exc.errors())) from exc
-    save_plan(book, plan, _current(book))
+    return save_plan(book, plan, _current(book), dry_run=dry_run)
 
 
 def move_page(book: OpenBook, page_id: str, to_index: int) -> None:
@@ -184,10 +189,12 @@ def move_page(book: OpenBook, page_id: str, to_index: int) -> None:
     _commit(book, plan)
 
 
-def set_template(book: OpenBook, page_id: str, template: TemplateId) -> None:
+def set_template(book: OpenBook, page_id: str, template: TemplateId, *, dry_run: bool = False) -> PagePlan:
+    """Change a page's template. With `dry_run` it is only checked, and the plan that would result
+    is returned (the Layout step asks before it changes a picture's shape)."""
     plan = _working_copy(book)
     plan.pages[_page_index(plan, page_id)].template = template
-    _commit(book, plan)
+    return _commit(book, plan, dry_run)
 
 
 def _panel_text(draft: StoryDraft, beat_ids: list[str]) -> dict[str, Any]:

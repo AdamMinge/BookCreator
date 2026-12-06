@@ -22,7 +22,7 @@
   )
 </script>
 
-<article class="card" class:open aria-label={info.name}>
+<article class="card" class:open aria-label={info.name} data-focus="illustration/{info.id}" tabindex="-1">
   <div class="frame" style:aspect-ratio={Math.min(Math.max(info.aspect_ratio, 0.6), 1.8)}>
     {#if info.selected}
       <img src={fileUrl(bookId, info.selected.path, 256)} alt="{info.name}, the chosen version" loading="lazy" />

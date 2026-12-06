@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import BatchConfirm from '../../components/BatchConfirm.svelte'
   import ContinuityView from '../../components/ContinuityView.svelte'
   import IllustrationCard from '../../components/IllustrationCard.svelte'
   import IllustrationDetail from '../../components/IllustrationDetail.svelte'
   import { api, ApiError } from '../../lib/api'
+  import { focusTarget } from '../../lib/focus'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
   import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
 
@@ -12,7 +14,8 @@
     book,
     runs,
     onbook,
-  }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void } = $props()
+    focus = null,
+  }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void; focus?: string | null } = $props()
 
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
   const readOnly = $derived(book.read_only)
@@ -58,6 +61,18 @@
   $effect(() => {
     key
     void load()
+  })
+
+  // An issue link names a picture ("illustration/ill-2"): open it and put the focus on its card.
+  let focused: string | null = null
+  $effect(() => {
+    if (!focus || !view || focus === focused) return
+    const id = focus.startsWith('illustration/') ? focus.slice('illustration/'.length) : null
+    focused = focus
+    if (id && view.illustrations.some((i) => i.id === id)) {
+      openId = id
+      void tick().then(() => focusTarget(focus))
+    }
   })
 
   async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {

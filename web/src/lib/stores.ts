@@ -15,17 +15,24 @@ export type Route =
   | { name: 'library' }
   | { name: 'settings' }
   | { name: 'new' }
-  | { name: 'book'; id: string; step: Step | null }
+  | { name: 'book'; id: string; step: Step | null; focus?: string }
 
 const STEP_IDS = new Set<string>(STEPS.map((s) => s.id))
 
+/**
+ * `#/book/<id>/<step>?focus=<target>`: a step may be asked to focus something ("illustration/ill-2",
+ * "page/page-3"), which is how an issue in Export leads to what it is about.
+ */
 export function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean)
+  const [path, query = ''] = hash.replace(/^#\/?/, '').split('?', 2)
+  const parts = path.split('/').filter(Boolean)
   if (parts[0] === 'settings' && parts.length === 1) return { name: 'settings' }
   if (parts[0] === 'new' && parts.length === 1) return { name: 'new' }
   if (parts[0] === 'book' && parts[1]) {
     const id = decodeURIComponent(parts[1])
-    return { name: 'book', id, step: STEP_IDS.has(parts[2]) ? (parts[2] as Step) : null }
+    const step = STEP_IDS.has(parts[2]) ? (parts[2] as Step) : null
+    const focus = step ? new URLSearchParams(query).get('focus') : null
+    return focus ? { name: 'book', id, step, focus } : { name: 'book', id, step }
   }
   return { name: 'library' }
 }
@@ -39,7 +46,10 @@ export function hrefFor(route: Route): string {
     case 'new':
       return '#/new'
     case 'book':
-      return `#/book/${encodeURIComponent(route.id)}${route.step ? `/${route.step}` : ''}`
+      return (
+        `#/book/${encodeURIComponent(route.id)}${route.step ? `/${route.step}` : ''}` +
+        (route.step && route.focus ? `?focus=${encodeURIComponent(route.focus)}` : '')
+      )
   }
 }
 

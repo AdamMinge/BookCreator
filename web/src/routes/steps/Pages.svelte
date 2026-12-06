@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import { get } from 'svelte/store'
   import FormField from '../../components/FormField.svelte'
   import PageList from '../../components/PageList.svelte'
@@ -7,6 +7,7 @@
   import SaveState from '../../components/SaveState.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
+  import { focusTarget } from '../../lib/focus'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
   import type { BookPayload, JobRun, PagePlan, PlanProblem, PlanView } from '../../lib/types'
 
@@ -15,7 +16,16 @@
     book,
     runs,
     onbook,
-  }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void } = $props()
+    focus = null,
+  }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void; focus?: string | null } = $props()
+
+  // An issue link can name a page or cover to look at ("page/page-2", "illustration/cover").
+  let focused: string | null = null
+  $effect(() => {
+    if (!focus || !plan || focus === focused) return
+    focused = focus
+    void tick().then(() => focusTarget(focus))
+  })
 
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
   const readOnly = $derived(book.read_only)

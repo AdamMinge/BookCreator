@@ -58,6 +58,15 @@ uv run bookcreator status                           # what exists, what to do ne
 
 Every command also accepts `--book <folder>` instead of running inside the book folder.
 
+## Development: test mode with fake providers
+
+`BOOKCREATOR_FAKE_PROVIDERS=1 uv run bookcreator` starts the desktop app with fake text and image
+providers: no keys, no GPU and no cost, so a whole book (characters, story, pages, pictures,
+layout, PDF) can be walked through. The text is a deterministic stand-in and every picture is a
+flat colour that changes with each version. The window shows a "Test mode: fake providers" banner
+and a warning is logged. **Development only**: it is read in one place (`context.default_context`),
+exactly `1` switches it on, and it is off by default.
+
 ## Notes
 
 - All text is typeset by the layout step, never drawn by the image model, so you can edit any

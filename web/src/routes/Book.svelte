@@ -4,16 +4,17 @@
   import Sidebar from '../components/Sidebar.svelte'
   import { api, ApiError } from '../lib/api'
   import { jobRequest, watchJobs } from '../lib/jobs'
-  import { STEPS, navigate } from '../lib/stores'
+  import { navigate } from '../lib/stores'
   import type { BookPayload, JobAction, JobRun, Step } from '../lib/types'
   import BookSettings from './steps/BookSettings.svelte'
   import Characters from './steps/Characters.svelte'
-  import ComingSoon from './steps/ComingSoon.svelte'
+  import Export from './steps/Export.svelte'
   import Illustrations from './steps/Illustrations.svelte'
+  import Layout from './steps/Layout.svelte'
   import Pages from './steps/Pages.svelte'
   import Story from './steps/Story.svelte'
 
-  let { id, step }: { id: string; step: Step | null } = $props()
+  let { id, step, focus = null }: { id: string; step: Step | null; focus?: string | null } = $props()
 
   let book = $state<BookPayload | null>(null)
   let loadError = $state<string | null>(null)
@@ -22,12 +23,6 @@
   let activityOpen = $state(false)
 
   const current = $derived<Step>(step ?? book?.progress.step ?? 'settings')
-  const label = $derived(STEPS.find((s) => s.id === current)?.label ?? '')
-
-  const INTRO: Record<string, string> = {
-    layout: 'Arrange text and pictures on the pages.',
-    export: 'Make the finished book as a PDF.',
-  }
 
   async function load(): Promise<void> {
     try {
@@ -114,6 +109,7 @@
         <BookSettings
           bookId={id}
           {book}
+          {focus}
           onsaved={(payload) => {
             book = payload
           }}
@@ -141,6 +137,7 @@
           bookId={id}
           {book}
           {runs}
+          {focus}
           onbook={(payload) => {
             book = payload
           }}
@@ -150,12 +147,30 @@
           bookId={id}
           {book}
           {runs}
+          {focus}
+          onbook={(payload) => {
+            book = payload
+          }}
+        />
+      {:else if current === 'layout'}
+        <Layout
+          bookId={id}
+          {book}
+          {runs}
+          {focus}
           onbook={(payload) => {
             book = payload
           }}
         />
       {:else}
-        <ComingSoon title={label} text={INTRO[current] ?? ''} />
+        <Export
+          bookId={id}
+          {book}
+          {runs}
+          onbook={(payload) => {
+            book = payload
+          }}
+        />
       {/if}
     </main>
     <section class="bottom" class:open={activityOpen || busy}>
