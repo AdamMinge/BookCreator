@@ -15,6 +15,7 @@ dependencies = [
   "keyring>=25",
   "platformdirs>=4",
   "weasyprint>=62",
+  "python-multipart>=0.0.34",
 ]
 
 [project.optional-dependencies]

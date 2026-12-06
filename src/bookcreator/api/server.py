@@ -23,7 +23,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from bookcreator.api.deps import ApiError, FieldErrors
 from bookcreator.api.events import EventHub
-from bookcreator.api.routes import books, jobs, library, presets, settings
+from bookcreator.api.routes import books, characters, files, jobs, library, presets, settings
 from bookcreator.context import AppContext
 from bookcreator.core.store import BookChangedOnDisk, BookError
 
@@ -127,7 +127,7 @@ def create_app(
         errors = [{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()]
         return JSONResponse({"detail": errors}, status_code=422)
 
-    for module in (settings, library, books, presets, jobs):
+    for module in (settings, library, books, presets, jobs, characters, files):
         app.include_router(module.router, prefix="/api")
 
     @app.websocket("/api/events")

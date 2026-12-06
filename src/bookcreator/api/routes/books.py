@@ -18,7 +18,12 @@ from bookcreator.api.deps import (
 )
 from bookcreator.context import AppContext
 from bookcreator.core.models import BookSpec
-from bookcreator.core.staleness import book_progress, illustration_status, references_status
+from bookcreator.core.staleness import (
+    book_progress,
+    illustration_status,
+    references_stale_reason,
+    references_status,
+)
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.services import OpenBook
@@ -41,7 +46,7 @@ class NewBookBody(BaseModel):
     content_pages: PositiveInt | None = None
 
 
-def _payload(book: OpenBook) -> dict[str, Any]:
+def book_payload(book: OpenBook) -> dict[str, Any]:
     store = book.store
     plan = store.load_revision("plan")
     return {
@@ -51,6 +56,12 @@ def _payload(book: OpenBook) -> dict[str, Any]:
         "progress": book_progress(store),
         "statuses": {
             "references": {c.id: references_status(store, c.id) for c in store.spec.characters},
+            # why a character's references are stale, in words for the author
+            "reference_reasons": {
+                c.id: reason
+                for c in store.spec.characters
+                if (reason := references_stale_reason(store, c.id)) is not None
+            },
             "illustrations": (
                 {i.id: illustration_status(store, i.id) for i in plan.illustrations}
                 if plan is not None
@@ -114,7 +125,7 @@ def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[s
 
 @router.get("/books/{book_id}")
 def read_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    return _payload(get_book(ctx, book_id))
+    return book_payload(get_book(ctx, book_id))
 
 
 @router.put("/books/{book_id}/spec")
@@ -129,7 +140,7 @@ def save_spec(
     if spec.id != book.store.spec.id:
         raise field_error("id", msg="The book id cannot be changed")
     book.store.save_spec(spec)  # "changed on disk" and other store errors map to 409 / 400
-    return _payload(book)
+    return book_payload(book)
 
 
 @router.post("/books/{book_id}/reload")
@@ -143,7 +154,7 @@ def reload_book(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, A
             "Pictures are being made from this book right now. Pause or cancel them, then reload.",
         )
     book.store.reload()
-    return _payload(book)
+    return book_payload(book)
 
 
 @router.post("/books/{book_id}/close")

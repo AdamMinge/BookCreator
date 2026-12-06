@@ -1,0 +1,324 @@
+import { render, screen, waitFor, within } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/api')>()),
+  api: { get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), upload: vi.fn() },
+}))
+
+import { api } from '../../lib/api'
+import type { BookPayload, CandidateList, JobRun } from '../../lib/types'
+import { makePayload, makeSpec } from '../../test-fixtures'
+import Characters from './Characters.svelte'
+
+const max = {
+  id: 'max',
+  name: 'Max',
+  kind: 'human' as const,
+  role: '',
+  description: 'A tall boy with red hair',
+  personality: '',
+  outfits: { everyday: 'a green jumper', pyjamas: 'blue pyjamas' },
+  default_outfit: 'everyday',
+  photos: [] as string[],
+  use_photos_with_openai: false,
+}
+
+function bookWith(overrides: Partial<BookPayload> = {}, character = max): BookPayload {
+  return makePayload({
+    spec: makeSpec({ characters: [character] }),
+    statuses: { references: { max: 'missing' }, illustrations: {} },
+    ...overrides,
+  })
+}
+
+function list(target: string, ids: string[], selected: string | null, extra: object = {}): CandidateList {
+  return {
+    target,
+    selected,
+    candidates: ids.map((id) => ({
+      id,
+      path: `characters/max/${target.replace(/\//g, '-')}/${id}.png`,
+      created_at: '2026-12-06T10:00:00',
+      provider: 'fake',
+      model: 'fake',
+      stale: false,
+      ...extra,
+    })),
+  }
+}
+
+/** What the candidates route answers, by target. */
+function serve(lists: Record<string, CandidateList>): void {
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    const target = decodeURIComponent(path.split('target=')[1] ?? '')
+    return lists[target] ?? list(target, [], null)
+  })
+}
+
+const everyRole = (extra: object = {}) => ({
+  'design/max': list('design/max', ['d1', 'd2'], 'd2'),
+  'view/max/face': list('view/max/face', ['f1'], 'f1', { from_design: 'd2' }),
+  'view/max/body': list('view/max/body', ['b1'], 'b1', { from_design: 'd2' }),
+  'view/max/three_quarter': list('view/max/three_quarter', ['t1'], 't1', { from_design: 'd2' }),
+  ...extra,
+})
+
+function show(book: BookPayload, runs: JobRun[] = []) {
+  const onbook = vi.fn()
+  render(Characters, { bookId: 'moon-rabbit', book, runs, onbook })
+  return onbook
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  serve({})
+})
+
+describe('Characters', () => {
+  it('chooses a candidate with POST select and offers Undo', async () => {
+    serve({ 'design/max': list('design/max', ['d1', 'd2'], null) })
+    const updated = bookWith()
+    vi.mocked(api.post).mockResolvedValue(updated)
+    const onbook = show(bookWith())
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Choose design 2' }))
+
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/select', { target: 'design/max', candidate_id: 'd2' })
+    expect(await screen.findByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Choose design 2' })).toHaveAttribute('aria-pressed', 'true')
+    expect(onbook).toHaveBeenCalledWith(updated)
+
+    vi.mocked(api.post).mockResolvedValue(bookWith())
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/undo-selection')
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument())
+  })
+
+  it('keeps Approve disabled until the design and all three views are chosen', async () => {
+    serve(everyRole({ 'view/max/three_quarter': list('view/max/three_quarter', ['t1'], null, { from_design: 'd2' }) }))
+    const first = show(bookWith())
+    const approve = await screen.findByRole('button', { name: 'Approve references' })
+    await screen.findByRole('button', { name: 'Choose face view 1' })
+    expect(approve).toBeDisabled()
+    expect(screen.getByText(/Choose a design and a picture for each of the three views/)).toBeInTheDocument()
+    expect(first).not.toHaveBeenCalled()
+  })
+
+  it('enables Approve once everything is chosen, and approving posts', async () => {
+    serve(everyRole())
+    const approved = bookWith({ statuses: { references: { max: 'fresh' }, illustrations: {} } })
+    vi.mocked(api.post).mockResolvedValue(approved)
+    const onbook = show(bookWith())
+    const approve = await screen.findByRole('button', { name: 'Approve references' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await userEvent.click(approve)
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/approve')
+    await waitFor(() => expect(onbook).toHaveBeenCalledWith(approved))
+  })
+
+  it('does not allow approving views that were made from another design', async () => {
+    serve(everyRole({ 'view/max/body': list('view/max/body', ['b1'], 'b1', { from_design: 'd1' }) }))
+    show(bookWith())
+    const approve = await screen.findByRole('button', { name: 'Approve references' })
+    expect(await screen.findByText('Made from a different design')).toBeInTheDocument()
+    expect(approve).toBeDisabled()
+  })
+
+  it('shows the reason a character is out of date', async () => {
+    const book = bookWith({
+      statuses: {
+        references: { max: 'stale' },
+        reference_reasons: { max: 'The description and outfits changed after these references were approved.' },
+        illustrations: {},
+      },
+    })
+    show(book)
+    expect(screen.getByText('Out of date', { selector: '.badge' })).toBeInTheDocument()
+    expect(screen.getByText(/The description and outfits changed after these references were approved\./)).toBeInTheDocument()
+  })
+
+  it('generates designs and views from the chosen design', async () => {
+    serve(everyRole())
+    vi.mocked(api.post).mockResolvedValue({ run_id: 'r1', ...bookWith() })
+    show(bookWith())
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate designs' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/designs', {})
+
+    const views = screen.getByRole('button', { name: 'Generate views from the chosen design' })
+    await waitFor(() => expect(views).toBeEnabled())
+    await userEvent.click(views)
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/views', { canonical_candidate_id: 'd2' })
+    await userEvent.click(screen.getByRole('button', { name: 'Make another face view' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/views', {
+      canonical_candidate_id: 'd2',
+      roles: ['face'],
+    })
+  })
+
+  it('cannot make views before a design is chosen', async () => {
+    serve({ 'design/max': list('design/max', ['d1'], null) })
+    show(bookWith())
+    await screen.findByRole('button', { name: 'Choose design 1' })
+    expect(screen.getByRole('button', { name: 'Generate views from the chosen design' })).toBeDisabled()
+  })
+
+  it('refreshes the pictures when a run finishes', async () => {
+    serve({ 'design/max': list('design/max', [], null) })
+    const book = bookWith()
+    const { rerender } = render(Characters, { bookId: 'moon-rabbit', book, runs: [], onbook: vi.fn() })
+    await screen.findByText('No designs yet.')
+    serve({ 'design/max': list('design/max', ['d1'], null) })
+    const run: JobRun = { run_id: 'r1', label: 'Designs for Max', state: 'complete', done: 1, total: 1, current: null, error: null }
+    await rerender({ bookId: 'moon-rabbit', book, runs: [run], onbook: vi.fn() })
+    expect(await screen.findByRole('button', { name: 'Choose design 1' })).toBeInTheDocument()
+  })
+
+  it('compares two to four candidates side by side', async () => {
+    serve({ 'design/max': list('design/max', ['d1', 'd2', 'd3'], null) })
+    show(bookWith())
+    await screen.findByRole('button', { name: 'Choose design 1' })
+    const marks = screen.getAllByRole('checkbox', { name: 'Compare' })
+    await userEvent.click(marks[0])
+    expect(screen.queryByRole('button', { name: /side by side/ })).not.toBeInTheDocument()
+    await userEvent.click(marks[2])
+    await userEvent.click(screen.getByRole('button', { name: 'Compare 2 side by side' }))
+    const dialog = screen.getByRole('dialog', { name: 'Compare pictures' })
+    expect(within(dialog).getAllByRole('img')).toHaveLength(2)
+    expect(within(dialog).getByRole('slider', { name: 'Zoom' })).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog', { name: 'Compare pictures' })).not.toBeInTheDocument()
+  })
+
+  it('edits a card and saves the changed field', async () => {
+    vi.mocked(api.put).mockResolvedValue(bookWith())
+    const onbook = show(bookWith())
+    const box = screen.getByLabelText('What they look like')
+    await userEvent.clear(box)
+    await userEvent.type(box, 'Short hair')
+    await userEvent.tab()
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { description: 'Short hair' })
+    await waitFor(() => expect(onbook).toHaveBeenCalled())
+  })
+
+  it('edits outfits: adds one, and cannot remove the default', async () => {
+    vi.mocked(api.put).mockResolvedValue(bookWith())
+    show(bookWith())
+    expect(screen.getByRole('button', { name: 'Remove outfit everyday' })).toBeDisabled()
+    await userEvent.type(screen.getByLabelText('Name of a new outfit'), 'raincoat')
+    await userEvent.click(screen.getByRole('button', { name: 'Add outfit' }))
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', {
+      outfits: { everyday: 'a green jumper', pyjamas: 'blue pyjamas', raincoat: '' },
+      default_outfit: 'everyday',
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Remove outfit pyjamas' }))
+    expect(api.put).toHaveBeenLastCalledWith('/books/moon-rabbit/characters/max', {
+      outfits: { everyday: 'a green jumper', raincoat: '' },
+      default_outfit: 'everyday',
+    })
+  })
+
+  it('has the OpenAI photo switch per character, and saves it', async () => {
+    vi.mocked(api.put).mockResolvedValue(bookWith())
+    show(bookWith())
+    const toggle = screen.getByRole('checkbox', { name: 'Use photos with OpenAI' })
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByText(/The photos stay on this computer/)).toBeInTheDocument()
+    await userEvent.click(toggle)
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { use_photos_with_openai: true })
+  })
+
+  it('does not offer the OpenAI switch for a local book', () => {
+    const local = bookWith()
+    local.spec.generation.image_provider = 'local'
+    show(local)
+    expect(screen.queryByRole('checkbox', { name: 'Use photos with OpenAI' })).not.toBeInTheDocument()
+  })
+
+  it('uploads photos', async () => {
+    vi.mocked(api.upload).mockResolvedValue(bookWith())
+    show(bookWith())
+    const file = new File(['x'], 'me.png', { type: 'image/png' })
+    await userEvent.upload(screen.getByLabelText('Add photos…'), file)
+    expect(api.upload).toHaveBeenCalledTimes(1)
+    const [path, form] = vi.mocked(api.upload).mock.calls[0]
+    expect(path).toBe('/books/moon-rabbit/characters/max/photos')
+    expect((form as FormData).get('file')).toBe(file)
+  })
+
+  it('imports a package', async () => {
+    const imported = bookWith()
+    vi.mocked(api.upload).mockResolvedValue({ ...imported, character_id: 'max' })
+    const onbook = show(bookWith({ spec: makeSpec({ characters: [] }) }))
+    const file = new File(['zip'], 'max.zip', { type: 'application/zip' })
+    await userEvent.upload(screen.getByLabelText('Import…'), file)
+    expect(vi.mocked(api.upload).mock.calls[0][0]).toBe('/books/moon-rabbit/characters/import')
+    expect(await screen.findByText('Imported Max.')).toBeInTheDocument()
+    expect(onbook).toHaveBeenCalled()
+  })
+
+  it('shows a refusal from the server', async () => {
+    vi.mocked(api.upload).mockRejectedValue(new Error('That file is not a BookCreator character package.'))
+    show(bookWith())
+    await userEvent.upload(screen.getByLabelText('Import…'), new File(['x'], 'bad.zip'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('not a BookCreator character package')
+  })
+
+  it('adds a character by name', async () => {
+    vi.mocked(api.post).mockResolvedValue({ ...bookWith(), character_id: 'zed' })
+    const onbook = show(bookWith())
+    await userEvent.type(screen.getByLabelText('New character'), 'Zed')
+    await userEvent.click(screen.getByRole('button', { name: 'Add character' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters', { name: 'Zed' })
+    await waitFor(() => expect(onbook).toHaveBeenCalled())
+  })
+
+  it('removes a character only after confirming', async () => {
+    vi.mocked(api.del).mockResolvedValue(bookWith())
+    show(bookWith())
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    expect(api.del).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    expect(api.del).toHaveBeenCalledWith('/books/moon-rabbit/characters/max')
+  })
+
+  it('exports with the desktop folder picker when there is one', async () => {
+    ;(window as any).pywebview = { api: { choose_folder: vi.fn().mockResolvedValue('/picked') } }
+    vi.mocked(api.post).mockResolvedValue({ path: '/picked/max.bookcreator-character.zip' })
+    try {
+      show(bookWith({ statuses: { references: { max: 'fresh' }, illustrations: {} } }))
+      await userEvent.click(screen.getByRole('button', { name: 'Export…' }))
+      expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/export', { folder: '/picked' })
+      expect(await screen.findByText(/Saved to \/picked\/max/)).toBeInTheDocument()
+    } finally {
+      delete (window as any).pywebview
+    }
+  })
+
+  it('only offers Export once there is an approved set', () => {
+    show(bookWith())
+    expect(screen.getByRole('button', { name: 'Export…' })).toBeDisabled()
+  })
+
+  it('is read-only when another window has the book', async () => {
+    serve(everyRole())
+    show(bookWith({ read_only: true }))
+    await screen.findByRole('button', { name: 'Choose design 1' })
+    const controls = [
+      screen.getByRole('button', { name: 'Generate designs' }),
+      screen.getByRole('button', { name: 'Choose design 1' }),
+      screen.getByRole('button', { name: 'Approve references' }),
+      screen.getByRole('button', { name: 'Add character' }),
+      screen.getByRole('button', { name: 'Remove…' }),
+      screen.getByLabelText('Name'),
+      screen.getByLabelText('What they look like'),
+      screen.getByLabelText('New character'),
+      screen.getByLabelText('Add photos…'),
+      screen.getByLabelText('Import…'),
+      screen.getByRole('checkbox', { name: 'Use photos with OpenAI' }),
+      screen.getByRole('button', { name: 'Remove outfit pyjamas' }),
+    ]
+    for (const control of controls) expect(control).toBeDisabled()
+  })
+})

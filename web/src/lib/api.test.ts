@@ -27,6 +27,17 @@ describe('api', () => {
     expect(init).toMatchObject({ method: 'PUT', credentials: 'same-origin', body: '{"a":1}' })
   })
 
+  it('uploads files as multipart without forcing a content type', async () => {
+    const fetchSpy = respond(200, { ok: true })
+    const form = new FormData()
+    form.append('file', new File(['x'], 'me.png'))
+    await api.upload('/books/b/characters/c/photos', form)
+    const [url, init] = fetchSpy.mock.calls[0]
+    expect(url).toBe('/api/books/b/characters/c/photos')
+    expect(init?.body).toBe(form)
+    expect(init?.headers).not.toHaveProperty('Content-Type')
+  })
+
   it('maps a 422 to field messages', async () => {
     respond(422, {
       detail: [

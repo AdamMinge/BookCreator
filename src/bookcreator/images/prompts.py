@@ -273,11 +273,21 @@ def scene_request(
 
     references: list[Reference] = []
     described: list[str] = []
+    changes: set[str] = set()  # characters wearing something other than their default outfit
     done: set[str] = set()
     for character, outfit_text, outfit in members:
+        # The references show the default outfit, so any other outfit is a change of clothes.
+        changed = outfit != character.default_outfit
+        if changed:
+            changes.add(character.id)
+        wearing = (
+            f"Wearing ({outfit}), a change of clothes from the reference images"
+            if changed
+            else f"Wearing ({outfit})"
+        )
         described.append(
             f"- {character.id} ({character.name}, {character.kind}): {character.description}. "
-            f"Wearing ({outfit}): {outfit_text}"
+            f"{wearing}: {outfit_text}"
         )
         if character.id in done:
             continue
@@ -294,10 +304,18 @@ def scene_request(
     lines = [_style_line(spec, provider), f"{framing}: {illustration.description}"]
     if described:
         lines += ["Characters in this picture:", *described, _reference_line(references)]
-        lines.append(
-            "Each character must look exactly like its own reference images: same face, hair, "
-            "body shape, colours and outfit. Never mix up or swap characters."
-        )
+        if changes:
+            lines.append(
+                "Each character must have the same face, body and identity as in its own "
+                "reference images. A character marked as a change of clothes wears exactly the "
+                "clothes described, not the clothes in the references; every other character "
+                "keeps the outfit shown in its references. Never mix up or swap characters."
+            )
+        else:
+            lines.append(
+                "Each character must look exactly like its own reference images: same face, "
+                "hair, body shape, colours and outfit. Never mix up or swap characters."
+            )
     width, height = aspect_size(illustration.aspect_ratio, provider)
     return ImageRequest(
         operation="scene" if illustration.kind == "scene" else "cover",

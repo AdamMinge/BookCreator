@@ -1,0 +1,144 @@
+<script lang="ts">
+  import { fileUrl } from '../lib/files'
+  import type { CandidateInfo } from '../lib/types'
+  import CompareView from './CompareView.svelte'
+
+  let {
+    bookId,
+    candidates,
+    selectedId,
+    label,
+    onselect,
+    disabled = false,
+    size = 192,
+    notices = {},
+  }: {
+    bookId: string
+    candidates: CandidateInfo[]
+    selectedId: string | null
+    /** What one picture is called ("design", "face view"), for the buttons' names. */
+    label: string
+    onselect: (id: string) => void
+    disabled?: boolean
+    size?: number
+    /** A short warning to show on a picture, by candidate id. */
+    notices?: Record<string, string>
+  } = $props()
+
+  const MAX_COMPARE = 4
+  let marked = $state<string[]>([])
+  let comparing = $state(false)
+
+  function toggle(id: string): void {
+    marked = marked.includes(id) ? marked.filter((m) => m !== id) : marked.length < MAX_COMPARE ? [...marked, id] : marked
+  }
+
+  const compared = $derived(
+    candidates
+      .map((c, i) => ({ id: c.id, label: `${label} ${i + 1}`, src: fileUrl(bookId, c.path) }))
+      .filter((c) => marked.includes(c.id)),
+  )
+</script>
+
+{#if candidates.length === 0}
+  <p class="muted empty">No {label}s yet.</p>
+{:else}
+  <ul class="grid" style:--size="{size}px">
+    {#each candidates as candidate, i (candidate.id)}
+      {@const chosen = candidate.id === selectedId}
+      <li class="cell" class:chosen>
+        <button
+          type="button"
+          class="pick"
+          aria-pressed={chosen}
+          aria-label="Choose {label} {i + 1}"
+          {disabled}
+          onclick={() => onselect(candidate.id)}
+        >
+          <img src={fileUrl(bookId, candidate.path, 256)} alt="{label} {i + 1}" loading="lazy" />
+        </button>
+        <div class="meta">
+          <label class="mark">
+            <input
+              type="checkbox"
+              checked={marked.includes(candidate.id)}
+              disabled={!marked.includes(candidate.id) && marked.length >= MAX_COMPARE}
+              onchange={() => toggle(candidate.id)}
+            />
+            Compare
+          </label>
+          {#if chosen}<span class="badge done">Chosen</span>{/if}
+          {#if candidate.stale}<span class="badge stale" title="Made before the character changed">Out of date</span>{/if}
+        </div>
+        {#if notices[candidate.id]}<p class="notice">{notices[candidate.id]}</p>{/if}
+      </li>
+    {/each}
+  </ul>
+  {#if marked.length >= 2}
+    <button type="button" class="btn small" onclick={() => (comparing = true)}>Compare {marked.length} side by side</button>
+  {/if}
+{/if}
+
+{#if comparing && compared.length >= 2}
+  <CompareView items={compared} onclose={() => (comparing = false)} />
+{/if}
+
+<style>
+  .grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--size), 1fr));
+    gap: 0.75rem;
+  }
+  .cell {
+    display: grid;
+    gap: 0.35rem;
+    align-content: start;
+  }
+  .pick {
+    padding: 0;
+    border: 3px solid transparent;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    cursor: pointer;
+    line-height: 0;
+    overflow: hidden;
+  }
+  .pick:hover:not(:disabled) {
+    border-color: var(--line-strong);
+  }
+  .chosen .pick {
+    border-color: var(--accent);
+  }
+  .pick:disabled {
+    cursor: not-allowed;
+  }
+  img {
+    width: 100%;
+    aspect-ratio: 1;
+    object-fit: contain;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+    font-size: 0.85rem;
+  }
+  .mark {
+    display: inline-flex;
+    gap: 0.3rem;
+    align-items: center;
+    color: var(--ink-2);
+  }
+  .notice {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--attention);
+  }
+  .empty {
+    margin: 0;
+  }
+</style>

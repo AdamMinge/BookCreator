@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 import time
 from pathlib import Path
 from typing import Any
 
 from bookcreator.images.base import GenerationError
+from bookcreator.images.fake import FakeImageProvider
 
 
 class ScriptExhausted(RuntimeError):
@@ -61,3 +63,16 @@ class SlowFakeEngine:
 
     def release(self) -> None:
         self.released = True
+
+
+class VaryingImageProvider(FakeImageProvider):
+    """A fake image provider whose every call draws a different picture (it numbers the seed),
+    so that candidates made from the same prompt can be told apart."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._numbers = itertools.count(1)
+
+    def generate(self, request: Any) -> Any:
+        request.seed = next(self._numbers)
+        return super().generate(request)

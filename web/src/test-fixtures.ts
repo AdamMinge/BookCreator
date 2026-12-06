@@ -36,7 +36,6 @@ export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
       illustration_versions: 3,
       pilot_count: 3,
       max_requests_per_run: 100,
-      share_photos_with_openai: false,
     },
     ...overrides,
   }

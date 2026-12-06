@@ -24,6 +24,8 @@ import logging
 import os
 import re
 import secrets
+import shutil
+import tempfile
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -36,10 +38,12 @@ from pydantic import ValidationError
 
 from bookcreator.core.models import (
     ID_PATTERN,
+    ROLE_PATTERN,
     BookSpec,
     BookState,
     Candidate,
     PagePlan,
+    ReferenceSet,
     StoryDraft,
     Target,
 )
@@ -527,6 +531,55 @@ class BookStore:
             return next((c for c in self._candidates.get(key, []) if c.id == cid), None)
 
     # ---------------------------------------------------------- character files
+
+    def add_reference_set(
+        self,
+        character_id: str,
+        images: dict[str, bytes],
+        fingerprint: str,
+        inputs: dict[str, str],
+    ) -> ReferenceSet:
+        """Approve a character's references: write `images` (role -> PNG bytes) as a new
+        immutable revision and make it the character's approved set. Older revisions are kept.
+
+        The folder appears all at once (it is written aside and renamed), so a crash never leaves
+        a half-written revision that looks approved."""
+        with self._mutex:
+            self._require_writable()
+            if not re.fullmatch(ID_PATTERN, character_id):
+                raise BookError(f"Invalid character id {character_id!r}")
+            if not images or not all(re.fullmatch(ROLE_PATTERN, role) for role in images):
+                raise BookError("Invalid reference roles")
+            parent = self.path(f"characters/{character_id}/references")
+            parent.mkdir(parents=True, exist_ok=True)
+            while True:
+                stamp = datetime.now(UTC).strftime(_REV_TIME_FORMAT)
+                rev = f"r{stamp}-{secrets.token_hex(3)}"
+                if not (parent / rev).exists():
+                    break
+            aside = Path(tempfile.mkdtemp(prefix=".incoming-", dir=parent))
+            try:
+                aside.chmod(0o755)
+                for role, data in images.items():
+                    atomic_write(aside / f"{role}.png", data)
+                os.rename(aside, parent / rev)
+            except BaseException:
+                shutil.rmtree(aside, ignore_errors=True)
+                raise
+            folder = f"characters/{character_id}/references/{rev}"
+            approved = ReferenceSet(
+                revision=rev,
+                files={role: f"{folder}/{role}.png" for role in images},
+                hashes={role: _sha256_bytes(data) for role, data in images.items()},
+                fingerprint=fingerprint,
+                inputs=inputs,
+            )
+            self.state.references[character_id] = approved
+            self.state.approvals[character_id] = rev
+            self.state.accepted_stale.pop(f"references/{character_id}", None)
+            self.save_state()
+            return approved
+
 
     def import_photo(self, character_id: str, source: Path) -> str:
         """Copy a reference photo into the book. Returns its book-relative path."""

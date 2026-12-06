@@ -309,3 +309,17 @@ def test_numeric_bounds():
         FormatPreset.model_validate({**fmt, "page_sizes": {"sq": (0, 210)}})
     with pytest.raises(ValidationError):
         FormatPreset.model_validate({**fmt, "page_sizes": {"sq": (210, -5)}})
+
+
+def test_a_book_saved_with_the_retired_book_wide_photo_switch_still_loads():
+    settings = {
+        "text_provider": "anthropic",
+        "image_provider": "openai",
+        "openai_model": "gpt-image-1",
+        "local_engine": "sdxl",
+        "share_photos_with_openai": True,
+    }
+    loaded = GenerationSettings.model_validate(settings)
+    assert "share_photos_with_openai" not in loaded.model_dump()  # photos are decided per character
+    with pytest.raises(ValidationError):
+        GenerationSettings.model_validate({**settings, "something_else": 1})

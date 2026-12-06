@@ -279,7 +279,7 @@ def test_get_book(client):
     assert data["spec"]["title"] == "My Book" and data["spec"]["id"] == book_id
     assert data["read_only"] is False
     assert data["progress"]["step"] == "characters"
-    assert data["statuses"] == {"references": {}, "illustrations": {}}
+    assert data["statuses"] == {"references": {}, "reference_reasons": {}, "illustrations": {}}
     assert "current" in data["state"]
     assert client.get("/api/books/missing").status_code == 404
 

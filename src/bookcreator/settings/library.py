@@ -49,13 +49,22 @@ def _unreadable_label(exc: Exception) -> str:
     return label if len(label) <= _MAX_LABEL else label[: _MAX_LABEL - 1].rstrip() + "…"
 
 
-def _cover(store: BookStore) -> str | None:
+def cover_of(store: BookStore) -> str | None:
+    """The picture that stands for a book: its chosen cover, else the look of its first
+    character (an approved canonical image, else a chosen design). Book-relative, or None."""
     plan = store.load_revision("plan")
     for illustration in getattr(plan, "illustrations", []):
         if illustration.kind == "cover":
             chosen = store.selected(f"illustration/{illustration.id}")
             if chosen is not None:
                 return chosen.path
+    for character in store.spec.characters:
+        approved = store.state.references.get(character.id)
+        if approved is not None and "canonical" in approved.files:
+            return approved.files["canonical"]
+        chosen = store.selected(f"design/{character.id}")
+        if chosen is not None:
+            return chosen.path
     return None
 
 
@@ -68,7 +77,7 @@ def _entry(path: Path) -> LibraryEntry:
             path=path,
             title=store.spec.title,
             format_name=store.spec.format.name,
-            cover=_cover(store),
+            cover=cover_of(store),
             progress_label=book_progress(store)["label"],
             missing=False,
             content_pages=store.spec.content_pages,

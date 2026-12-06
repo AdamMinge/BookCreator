@@ -67,20 +67,28 @@ def _photo_hash(store: BookStore, rel: str) -> str:
 # ------------------------------------------------------------------ fingerprints
 
 
-def reference_inputs_fingerprint(store: BookStore, character_id: str) -> str:
-    """Inputs of a character's reference images; stored in `ReferenceSet` when approved."""
+def _reference_inputs(store: BookStore, character_id: str) -> dict:
     character = _character(store, character_id)
     if character is None:
         raise BookError(f"No character {character_id!r} in this book")
-    return fingerprint(
-        {
-            "description": character.description,
-            "kind": character.kind,
-            "outfits": character.outfits,
-            "photos": sorted(_photo_hash(store, rel) for rel in character.photos),
-            "style": style_image_fields(store.spec.style),
-        }
-    )
+    return {
+        "description": character.description,
+        "kind": character.kind,
+        "outfits": character.outfits,
+        "default_outfit": character.default_outfit,  # the references show this outfit
+        "photos": sorted(_photo_hash(store, rel) for rel in character.photos),
+        "style": style_image_fields(store.spec.style),
+    }
+
+
+def reference_inputs_fingerprint(store: BookStore, character_id: str) -> str:
+    """Inputs of a character's reference images; stored in `ReferenceSet` when approved."""
+    return fingerprint(_reference_inputs(store, character_id))
+
+
+def reference_input_parts(store: BookStore, character_id: str) -> dict[str, str]:
+    """One hash per input of the references (kept in `ReferenceSet.inputs` to explain staleness)."""
+    return {key: fingerprint(value) for key, value in _reference_inputs(store, character_id).items()}
 
 
 def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
@@ -140,6 +148,32 @@ def references_status(store: BookStore, character_id: str) -> Status:
         references.fingerprint,
         reference_inputs_fingerprint(store, character_id),
     )
+
+
+_INPUT_WORDS = {
+    "description": "description",
+    "kind": "kind",
+    "outfits": "outfits",
+    "default_outfit": "default outfit",
+    "photos": "photos",
+    "style": "art style",
+}
+
+
+def references_stale_reason(store: BookStore, character_id: str) -> str | None:
+    """Why the approved references are stale, in words for the author; None unless they are."""
+    if references_status(store, character_id) != "stale":
+        return None
+    approved = store.state.references[character_id].inputs
+    current = reference_input_parts(store, character_id)
+    changed = [_INPUT_WORDS[key] for key in current if key in approved and approved[key] != current[key]]
+    if not changed:  # approved before the inputs were kept, or from candidates made earlier
+        return (
+            "The chosen pictures were made before the description, outfits, photos or art style "
+            "changed."
+        )
+    names = changed[0] if len(changed) == 1 else ", ".join(changed[:-1]) + f" and {changed[-1]}"
+    return f"The {names} changed after these references were approved."
 
 
 def illustration_status(store: BookStore, illustration_id: str) -> Status:

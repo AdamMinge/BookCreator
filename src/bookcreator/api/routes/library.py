@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from bookcreator.api.deps import ApiError, get_ctx, open_book
+from bookcreator.api.routes.files import cover_url
 from bookcreator.context import AppContext
 from bookcreator.core.store import BOOK_FILE, BookError, BookStore
 from bookcreator.settings.library import normalize_path
@@ -42,6 +43,7 @@ def list_library(ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
                 "title": entry.title,
                 "format_name": entry.format_name,
                 "cover": entry.cover,
+                "cover_url": cover_url(entry.path) if entry.cover else None,
                 "content_pages": entry.content_pages,
                 "progress_label": entry.progress_label,
                 "missing": entry.missing,

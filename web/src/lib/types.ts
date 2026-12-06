@@ -40,7 +40,21 @@ export interface GenerationSettings {
   illustration_versions: number
   pilot_count: number
   max_requests_per_run: number
-  share_photos_with_openai: boolean
+}
+
+export type CharacterKind = 'human' | 'animal' | 'other'
+
+export interface Character {
+  id: string
+  name: string
+  kind: CharacterKind
+  role: string
+  description: string
+  personality: string
+  outfits: Record<string, string>
+  default_outfit: string
+  photos: string[]
+  use_photos_with_openai: boolean
 }
 
 export interface BookSpec {
@@ -55,7 +69,7 @@ export interface BookSpec {
   dedication: string
   end_text: string
   story: Record<string, unknown>
-  characters: { id: string; name: string; [key: string]: unknown }[]
+  characters: Character[]
   style: StyleSnapshot
   format: FormatSnapshot
   generation: GenerationSettings
@@ -76,6 +90,8 @@ export interface BookPayload {
   progress: Progress
   statuses: {
     references: Record<string, ItemStatus>
+    /** Why a character's references are stale, in words for the author. */
+    reference_reasons?: Record<string, string>
     illustrations: Record<string, ItemStatus>
   }
 }
@@ -86,6 +102,8 @@ export interface LibraryBook {
   format_name: string
   content_pages: number | null
   cover: string | null
+  /** A thumbnail of the book's picture, or null while it has none. */
+  cover_url?: string | null
   progress_label: string
   missing: boolean
   book_id: string | null
@@ -147,4 +165,25 @@ export interface JobSnapshot {
   counts: Record<string, number>
   current: { run_id: string; label: string }[]
   errors: { run_id: string; label: string; error: string }[]
+}
+
+export type ViewRole = 'face' | 'body' | 'three_quarter'
+
+/** One picture a job made, as listed by `GET /api/books/{id}/candidates`. */
+export interface CandidateInfo {
+  id: string
+  path: string
+  created_at: string
+  provider: string | null
+  model: string | null
+  /** What it was made from has changed since. */
+  stale: boolean
+  /** For a view: the design it was made from. */
+  from_design?: string | null
+}
+
+export interface CandidateList {
+  target: string
+  selected: string | null
+  candidates: CandidateInfo[]
 }

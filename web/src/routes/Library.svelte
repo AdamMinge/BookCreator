@@ -109,7 +109,13 @@
     {#each books as book (book.path)}
       <li>
         <article class="card book" class:missing={book.missing}>
-          <div class="cover" aria-hidden="true"><span>{initials(book.title)}</span></div>
+          <div class="cover" aria-hidden="true">
+            {#if book.cover_url}
+              <img src={book.cover_url} alt="" loading="lazy" />
+            {:else}
+              <span>{initials(book.title)}</span>
+            {/if}
+          </div>
           <div class="info">
             <h2 title={book.title}>{book.title}</h2>
             <p class="muted">{book.format_name}</p>
@@ -276,6 +282,12 @@
     color: var(--accent);
     font-size: 3.5rem;
     font-weight: 700;
+    overflow: hidden;
+  }
+  .cover img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .missing .cover {
     background: var(--surface-2);

@@ -571,3 +571,16 @@ def test_aspect_size():
         w, h = aspect_size(aspect, "local")
         assert w % 64 == 0 and h % 64 == 0 and 512 <= w <= 1536 and 512 <= h <= 1536
     assert aspect_size(1.0, "local") == (1024, 1024)
+
+
+def test_scene_prompt_calls_a_non_default_outfit_a_change_of_clothes(store):
+    prompt = scene_request(store.spec, store, "ill-both").prompt  # Max in pyjamas, Leo as usual
+    assert "Wearing (pj), a change of clothes from the reference images: blue pyjamas" in prompt
+    assert "Wearing (everyday): " in prompt  # Leo keeps the outfit of his references
+    assert "same face, body and identity" in prompt
+    # no longer demands the references' outfit from a character who is wearing something else
+    assert "colours and outfit" not in prompt
+    assert "keeps the outfit shown in its references" in prompt
+
+    plain = scene_request(store.spec, store, "ill-zoe").prompt  # everyone in the default outfit
+    assert "change of clothes" not in plain and "same face, hair, body shape, colours and outfit" in plain

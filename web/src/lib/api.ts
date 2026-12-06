@@ -40,7 +40,9 @@ function fieldsFrom(detail: unknown): Record<string, string> {
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, credentials: 'same-origin', headers: {} }
-  if (body !== undefined) {
+  if (body instanceof FormData) {
+    init.body = body // the browser adds the multipart boundary
+  } else if (body !== undefined) {
     ;(init.headers as Record<string, string>)['Content-Type'] = 'application/json'
     init.body = JSON.stringify(body)
   }
@@ -71,6 +73,8 @@ export const api = {
   get: <T>(path: string) => request<T>('GET', path),
   put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body),
   post: <T>(path: string, body?: unknown) => request<T>('POST', path, body),
+  /** Send files (multipart). */
+  upload: <T>(path: string, form: FormData) => request<T>('POST', path, form),
   del: <T = unknown>(path: string, body?: unknown) => request<T>('DELETE', path, body),
 }
 

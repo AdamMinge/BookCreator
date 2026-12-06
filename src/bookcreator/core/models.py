@@ -110,7 +110,15 @@ class GenerationSettings(_Model):
     illustration_versions: PositiveInt = 3
     pilot_count: PositiveInt = 3
     max_requests_per_run: PositiveInt = 100
-    share_photos_with_openai: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_settings(cls, data: Any) -> Any:
+        # Photo sharing is decided per character (`Character.use_photos_with_openai`). Books
+        # saved while a book-wide switch existed still open; the switch is simply ignored.
+        if isinstance(data, dict) and "share_photos_with_openai" in data:
+            data = {k: v for k, v in data.items() if k != "share_photos_with_openai"}
+        return data
 
 
 class Character(_Model):
@@ -306,10 +314,14 @@ class Candidate(_Model):
 
 
 class ReferenceSet(_Model):
+    """An approved set of reference images. `fingerprint` is the hash of the character inputs they
+    were made from; `inputs` keeps one hash per input, so the UI can say what changed since."""
+
     revision: str
     files: dict[str, str]
     hashes: dict[str, str]
     fingerprint: str
+    inputs: dict[str, str] = Field(default_factory=dict)
 
 
 class BookState(_Model):

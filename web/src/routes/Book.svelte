@@ -7,6 +7,7 @@
   import { STEPS, navigate } from '../lib/stores'
   import type { BookPayload, JobAction, JobRun, Step } from '../lib/types'
   import BookSettings from './steps/BookSettings.svelte'
+  import Characters from './steps/Characters.svelte'
   import ComingSoon from './steps/ComingSoon.svelte'
 
   let { id, step }: { id: string; step: Step | null } = $props()
@@ -21,7 +22,6 @@
   const label = $derived(STEPS.find((s) => s.id === current)?.label ?? '')
 
   const INTRO: Record<string, string> = {
-    characters: 'Describe the characters and design how they look.',
     story: 'Write the premise and shape the story.',
     pages: 'Plan what happens on each page.',
     illustrations: 'Make and choose the pictures.',
@@ -115,6 +115,15 @@
           bookId={id}
           {book}
           onsaved={(payload) => {
+            book = payload
+          }}
+        />
+      {:else if current === 'characters'}
+        <Characters
+          bookId={id}
+          {book}
+          {runs}
+          onbook={(payload) => {
             book = payload
           }}
         />

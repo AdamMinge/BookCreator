@@ -29,6 +29,18 @@ describe('Library', () => {
     expect(api.get).toHaveBeenCalledWith('/library')
   })
 
+  it('shows the cover thumbnail of a book that has one, and an initial for one that has not', async () => {
+    vi.mocked(api.get).mockResolvedValue({
+      books: [{ ...books[0], cover: 'a.png', cover_url: '/api/library/cover?path=%2Fb%2Fmoon&w=256' }, books[1]],
+    })
+    const { container } = render(Library)
+    await screen.findByText('Moon Rabbit')
+    const images = container.querySelectorAll('.cover img')
+    expect(images).toHaveLength(1)
+    expect(images[0]).toHaveAttribute('src', '/api/library/cover?path=%2Fb%2Fmoon&w=256')
+    expect(container.querySelectorAll('.cover span')).toHaveLength(1) // the book without a cover
+  })
+
   it('shows the page count on a card, and none when the book cannot be read', async () => {
     render(Library)
     expect(await screen.findByText('12 pages')).toBeInTheDocument()
