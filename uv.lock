@@ -123,7 +123,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'local'" },
     { name = "transformers", marker = "extra == 'local'" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
-    { name = "weasyprint", specifier = ">=62" },
+    { name = "weasyprint", specifier = ">=70" },
 ]
 provides-extras = ["local"]
 

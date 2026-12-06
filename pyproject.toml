@@ -14,7 +14,7 @@ dependencies = [
   "pywebview[qt]>=5",
   "keyring>=25",
   "platformdirs>=4",
-  "weasyprint>=62",
+  "weasyprint>=70",
   "python-multipart>=0.0.34",
 ]
 
