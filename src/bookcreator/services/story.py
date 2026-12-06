@@ -21,6 +21,7 @@ from bookcreator.jobs.queue import JobError, JobRunning, TextWork
 from bookcreator.services import Conflict, OpenBook
 from bookcreator.services.plan import (
     RUNNING_MESSAGE,
+    follow_story,
     out_of_date_pages,
     problem_items,
     require_no_live_run,
@@ -199,7 +200,8 @@ async def generate_plan(book: OpenBook) -> str:
         return _asking(lambda: planner.plan_pages(spec, story, _llm(book)))
 
     def commit(plan: Any) -> None:
-        book.store.save_revision("plan", plan)
+        # The story may have been edited while this ran: the plan lands with its current text.
+        book.store.save_revision("plan", follow_story(book, plan))
 
     return await _submit(book, "Pages", "plan", run, commit)
 

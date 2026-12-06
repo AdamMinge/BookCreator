@@ -758,6 +758,24 @@ def test_a_written_story_reaches_the_page_text(client, ctx, llm, book_id):
     assert len(store.list_revisions("plan")) == 2
 
 
+def test_a_plan_that_lands_after_a_story_edit_has_the_edited_text(client, ctx, book_id):
+    store = seed(ctx, book_id, plan=False)
+    gated = GatedLLM([plan_reply()])
+    ctx.text_factory = lambda spec, secrets: gated
+    client.post(url(book_id, "plan/generate"))
+    assert gated.started.wait(WAIT)
+    body = draft(narration="Edited while planning").model_dump(mode="json")
+    assert client.put(url(book_id, "story"), json=body).status_code == 200  # a plan run does not lock the story
+    gated.proceed.set()
+    wait(ctx, book_id)
+    assert [text[0] for text in panel_texts(client, book_id)] == [
+        "Edited while planning b1",
+        "Edited while planning b2",
+        "Edited while planning b3",
+    ]
+    assert len(store.list_revisions("plan")) == 1  # the text was right when it landed: one revision
+
+
 def test_comic_bubbles_are_made_again_only_when_the_line_count_changes(client, ctx):
     book_id = make_book(client, **{**COMIC_BOOK, "content_pages": 1})
     store = seed(ctx, book_id, story=draft(1), plan=comic_plan())

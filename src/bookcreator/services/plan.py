@@ -275,17 +275,16 @@ def out_of_date_pages(plan: PagePlan, draft: StoryDraft | None) -> list[str]:
     return [p.id for p in plan.pages if any(i not in known for panel in p.panels for i in panel.beat_ids)]
 
 
-def sync_text(book: OpenBook) -> bool:
-    """Make the current plan say what the current story says. True if a new plan revision was made.
+def follow_story(book: OpenBook, plan: PagePlan) -> PagePlan:
+    """`plan` with each panel's narration and lines taken again from its beats in the current story.
 
-    A story text edit only affects layout, so each panel's narration and lines are taken again from
-    its beats. Comic bubbles are made again for a panel whose number of lines changed (the author's
-    placed ones stay otherwise). A panel with a beat the story no longer has is left alone, and
-    nothing is checked or refused here: the problems show on Pages. Nothing changes if nothing
-    differs, so no revision is made for nothing. Illustrations are not touched, so they stay fresh."""
-    plan, draft = _current(book), book.store.load_revision("story")
-    if plan is None or not isinstance(draft, StoryDraft):
-        return False
+    A story text edit only affects layout, so only text moves. Comic bubbles are made again for a
+    panel whose number of lines changed (the author's placed ones stay otherwise). A panel with a
+    beat the story no longer has, or with no beat, is left alone. Nothing is checked or refused:
+    problems show on Pages."""
+    draft = book.store.load_revision("story")
+    if not isinstance(draft, StoryDraft):
+        return plan
     beats = {b.id: b for b in draft.beats}
     comic = book.store.spec.format.kind == "comic"
     new = plan.model_copy(deep=True)
@@ -297,6 +296,17 @@ def sync_text(book: OpenBook) -> bool:
             if comic and len(lines) != len(panel.lines):
                 panel.bubbles = default_bubbles(panel.id, lines)
             panel.narration, panel.lines = narration, lines
+    return new
+
+
+def sync_text(book: OpenBook) -> bool:
+    """Make the current plan say what the current story says. True if a new plan revision was made.
+
+    No revision is made for nothing, and illustrations are not touched, so they stay fresh."""
+    plan = _current(book)
+    if plan is None:
+        return False
+    new = follow_story(book, plan)
     if new == plan:
         return False
     book.store.save_revision("plan", new)
