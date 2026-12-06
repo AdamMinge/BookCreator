@@ -14,11 +14,11 @@ from bookcreator.api.server import create_app
 from bookcreator.context import AppContext
 from bookcreator.core.models import Illustration, Page, PagePlan, Panel, Target
 from bookcreator.core.staleness import illustration_fingerprint, illustration_status
-from bookcreator.core.store import BookStore
-from bookcreator.images.base import GenerationError, ImageRequest
+from bookcreator.core.store import BookError, BookStore, sha256_file
+from bookcreator.images.base import GenerationError, ImageRequest, Reference
 from bookcreator.images.fake import FakeImageProvider
 from bookcreator.jobs.gpu_worker import GpuWorkerClient
-from bookcreator.jobs.queue import RETRY_BACKOFF, ImageWork, JobQueue, TextWork
+from bookcreator.jobs.queue import RETRY_BACKOFF, ImageWork, JobError, JobQueue, TextWork
 from bookcreator.services import OpenBook
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, new_book_spec
@@ -704,3 +704,239 @@ def test_job_routes(api):
     assert missing.status_code == 404
     assert client.post("/api/books/nope/jobs/pause").status_code == 404
     assert client.post("/api/gpu/release").status_code == 200
+
+
+# ------------------------------------------------------------ review fix round 1
+
+
+def test_retry_unknown_is_refused_when_the_run_has_no_requests_left(store):
+    provider = FakeImageProvider(fail={1: GenerationError("timed out", "unknown")})
+    queue = queue_for(store, provider, limit=2)
+    run_id = submit(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    try:
+        with pytest.raises(JobError, match="limit"):
+            queue.retry_unknown(run_id)
+        assert items_of(queue, run_id) == ["unknown", "complete"]
+        run = run_of(queue, run_id)
+        assert (run["state"], run["unknown"]) == ("unknown", 1)
+        assert provider.calls == 2
+    finally:
+        queue.close()
+
+
+def test_a_retried_unknown_item_stays_unknown_when_the_limit_stops_it(store):
+    busy = GenerationError("busy", "transient")
+    provider = FakeImageProvider(fail={1: GenerationError("timed out", "unknown"), 3: busy})
+    queue = queue_for(store, provider, limit=3)
+    run_id = submit(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    queue.retry_unknown(run_id)  # one request left for one unknown item: allowed
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert provider.calls == 3  # the retry failed transiently and the limit stopped the next try
+    assert items_of(queue, run_id) == ["unknown", "complete"]
+    run = run_of(queue, run_id)
+    assert run["unknown"] == 1 and "limit of 3 requests" in run["error"]
+    assert "not made" not in run["error"]
+
+    store = reopen(store)  # the mark survives a restart too
+    queue = queue_for(store, FakeImageProvider())
+    asyncio.run(queue.reconcile())
+    queue.close()
+    assert items_of(queue, run_id) == ["unknown", "complete"]
+    store.close()
+
+
+class CheckingProvider(GatedProvider):
+    """Checks the references like a real provider does (the plain fake skips that)."""
+
+    def generate(self, request):
+        self.capabilities.check(request, [])
+        return super().generate(request)
+
+
+def test_resume_after_the_book_folder_moved(store, tmp_path):
+    face = store.root / "characters" / "max" / "references" / "r1" / "face.png"
+    face.parent.mkdir(parents=True)
+    face.write_bytes(FakeImageProvider().generate(ImageRequest("scene", "max", "", [], 8, 8)).png)
+    items = []
+    for iid in IDS[:2]:
+        ref = Reference(str(face), sha256_file(face), "max", "face")
+        request = ImageRequest("scene", f"draw {iid}", "", [ref], 32, 32)
+        items.append(ImageWork(Target(kind="illustration", id=iid), request, "fp"))
+    provider = CheckingProvider(gate={1})
+    queue = queue_for(store, provider)
+    run_id = asyncio.run(queue.submit_images("Pictures", items))
+    assert provider.started.wait(WAIT)
+    queue.pause()
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    old_root = store.root
+    store.close()
+    assert str(old_root) not in (old_root / "jobs" / f"{run_id}.jsonl").read_text()
+
+    moved = tmp_path / "moved"
+    shutil.move(old_root, moved)
+    store = BookStore.open(moved)
+    again = CheckingProvider()
+    queue = queue_for(store, again)
+    asyncio.run(queue.reconcile())
+    queue.resume()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    try:
+        assert items_of(queue, run_id) == ["complete", "complete"]
+        [request] = again.requests
+        assert Path(request.references[0].path) == moved / face.relative_to(old_root)
+    finally:
+        store.close()
+
+
+def two_books(tmp_path, store):
+    ctx = make_ctx(tmp_path)
+    ctx.prefs.openai_concurrency = 1
+    prefs = Preferences(text_provider="anthropic")
+    spec = new_book_spec(prefs, "Other", "square-picture-book", "anime-film", tmp_path / "presets")
+    other = BookStore.create(tmp_path / "other", spec)
+    other.save_revision("plan", make_plan())
+    providers = {store.spec.id: GatedProvider(gate={1}), other.spec.id: GatedProvider(gate={1})}
+    ctx.image_factory = lambda spec, secrets: providers[spec.id]
+    books = [OpenBook.open(s, ctx) for s in (store, other)]
+    for book in books:
+        ctx.open_books[book.store.spec.id] = book
+        asyncio.run(book.queue.submit_images("Pictures", [work(book.store, i) for i in IDS[:3]]))
+    for provider in providers.values():
+        assert provider.started.wait(WAIT)
+    return ctx, books, [providers[b.store.spec.id] for b in books]
+
+
+def test_finish_at_quit_stops_every_book_before_waiting(store, tmp_path):
+    ctx, (first, second), (p1, p2) = two_books(tmp_path, store)
+    stopper = threading.Thread(target=ctx.stop_jobs, args=("finish",))
+    stopper.start()
+    try:
+        deadline = time.monotonic() + WAIT
+        while second.queue.has_active() and second.queue.snapshot()["runs"][0]["state"] != "paused":
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        p2.proceed.set()  # the second book's current item finishes while we wait on the first
+        deadline = time.monotonic() + WAIT
+        while not candidates(second.store, "ill-1"):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        time.sleep(0.1)
+        assert p2.calls == 1  # it started nothing new
+        assert stopper.is_alive()
+    finally:
+        p1.proceed.set()
+        p2.proceed.set()
+        stopper.join(WAIT)
+    assert not stopper.is_alive()
+    assert p1.calls == 1
+    assert [b.queue.snapshot()["runs"][0]["state"] for b in (first, second)] == ["paused", "paused"]
+    ctx.shutdown()
+
+
+def test_finish_at_quit_has_one_deadline_for_all_books(store, tmp_path):
+    ctx, books, providers = two_books(tmp_path, store)
+    try:
+        started = time.monotonic()
+        ctx.stop_jobs("finish", timeout=0.3)
+        assert time.monotonic() - started < 0.55  # not 0.3 s per book
+    finally:
+        for provider in providers:
+            provider.proceed.set()
+        for book in books:
+            assert book.queue.wait_idle(WAIT)
+        ctx.shutdown()
+
+
+def test_controls_can_act_on_one_run(store):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    first = submit(queue, IDS[:2], store, label="First")
+    second = submit(queue, IDS[2:], store, label="Second")
+    assert provider.started.wait(WAIT)
+    try:
+        queue.pause(second)
+        assert [run_of(queue, r)["state"] for r in (first, second)] == ["running", "paused"]
+        queue.cancel(second)
+        assert run_of(queue, second)["state"] == "cancelled"
+        assert run_of(queue, first)["state"] == "running"
+        with pytest.raises(JobError):
+            queue.pause("20260101-000000-abcdef")
+        provider.proceed.set()
+        assert queue.wait_idle(WAIT)
+        assert run_of(queue, first)["state"] == "complete"
+        assert provider.calls == 2
+    finally:
+        provider.proceed.set()
+        queue.close()
+
+
+def test_job_routes_can_target_one_run(api):
+    client, ctx, book_id, book = api
+    provider = GatedProvider(gate={1})
+    ctx.image_factory = lambda spec, secrets: provider
+    first = asyncio.run(book.queue.submit_images("A", [work(book.store, "ill-1")]))
+    second = asyncio.run(book.queue.submit_images("B", [work(book.store, "ill-2")]))
+    assert provider.started.wait(WAIT)
+    base = f"/api/books/{book_id}/jobs"
+    try:
+        states = {r["run_id"]: r["state"] for r in client.post(f"{base}/pause", json={"run_id": second}).json()["runs"]}
+        assert states == {first: "running", second: "paused"}
+        assert client.post(f"{base}/cancel", json={"run_id": "20260101-000000-abcdef"}).status_code == 404
+        assert client.post(f"{base}/resume", json={"run_id": second}).status_code == 200
+    finally:
+        provider.proceed.set()
+    assert book.queue.wait_idle(WAIT)
+
+
+def test_a_result_in_flight_when_the_book_closes_is_kept(store):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, ["ill-1"], store)
+    assert provider.started.wait(WAIT)
+    queue.close()  # the author closes the book while the picture is being made
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    assert candidates(store, "ill-1") == []
+    staged = store.root / "jobs" / "staging" / run_id
+    assert (staged / "0.png").is_file() and (staged / "0.json").is_file()
+
+    queue = queue_for(store, FakeImageProvider())
+    asyncio.run(queue.reconcile())  # the next open stores it
+    queue.close()
+    assert items_of(queue, run_id) == ["complete"]
+    assert len(candidates(store, "ill-1")) == 1
+
+
+def test_a_failed_save_keeps_the_staged_picture(store, monkeypatch):
+    real = store.add_candidate
+    calls = []
+
+    def flaky(target, staged, metadata):
+        calls.append(target)
+        if len(calls) == 1:
+            raise BookError("disk full")
+        return real(target, staged, metadata)
+
+    monkeypatch.setattr(store, "add_candidate", flaky)
+    provider = FakeImageProvider()
+    queue = queue_for(store, provider)
+    run_id = submit(queue, ["ill-1"], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert items_of(queue, run_id) == ["failed"]
+    staged = store.root / "jobs" / "staging" / run_id
+    assert (staged / "0.png").is_file()  # the paid picture is not thrown away
+
+    queue = queue_for(store, FakeImageProvider())
+    asyncio.run(queue.reconcile())
+    queue.close()
+    assert items_of(queue, run_id) == ["complete"]
+    assert len(candidates(store, "ill-1")) == 1
+    assert not staged.exists()
+    assert provider.calls == 1

@@ -3,7 +3,7 @@
   import ActivityPanel from '../components/ActivityPanel.svelte'
   import Sidebar from '../components/Sidebar.svelte'
   import { api, ApiError } from '../lib/api'
-  import { watchJobs } from '../lib/jobs'
+  import { jobRequest, watchJobs } from '../lib/jobs'
   import { STEPS, navigate } from '../lib/stores'
   import type { BookPayload, JobAction, JobRun, Step } from '../lib/types'
   import BookSettings from './steps/BookSettings.svelte'
@@ -71,14 +71,10 @@
   )
 
   async function jobAction(action: JobAction, runId: string): Promise<void> {
-    const book = encodeURIComponent(id)
-    const path =
-      action === 'retry-unknown'
-        ? `/books/${book}/jobs/${encodeURIComponent(runId)}/retry-unknown`
-        : `/books/${book}/jobs/${action}`
+    const { path, body } = jobRequest(id, action, runId)
     try {
       jobError = null
-      await api.post(path)
+      await api.post(path, body)
     } catch (e) {
       jobError = e instanceof Error ? e.message : 'Could not do that.'
     }

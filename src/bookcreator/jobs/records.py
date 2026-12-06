@@ -6,10 +6,12 @@ item's request snapshot, then records what happened, in order:
     {"event": "created", "run_id", "label", "kind", "limit", "created_at", "items": [...]}
     {"event": "request", "item": i, "attempt": n}      before every provider call (the count)
     {"event": "retry", "item": i, "error": "..."}      a transient failure; the item waits again
-    {"event": "item", "item": i, "state": "...", "error": ..., "candidate": ...}
+    {"event": "item", "item": i, "state": "...", "error": ..., "candidate": ...,
+     "retrying_unknown": true}                         (only on an unknown item queued again)
     {"event": "run", "state": "...", "error": ...}
 
-Replaying the log rebuilds the run. An item left `running` (a request without an outcome) is
+Reference paths inside the book are stored relative to it (`"in_book": true`), so a moved book
+still resumes. Replaying the log rebuilds the run. An item left `running` (a request without an outcome) is
 one the app was interrupted during; the queue's reconcile decides what it became.
 """
 
@@ -61,6 +63,9 @@ class Item:
     state: ItemState = "pending"
     error: str | None = None
     candidate: str | None = None
+    # Waiting to be tried again after an unknown outcome: if it is dropped before it gets a new
+    # outcome, it goes back to "unknown" (it may still have been made), never to "cancelled".
+    retrying_unknown: bool = False
 
     def record(self) -> dict[str, Any]:
         return {
@@ -215,6 +220,7 @@ class RunLog:
                 item.state = event["state"]
                 item.error = event.get("error")
                 item.candidate = event.get("candidate") or item.candidate
+                item.retrying_unknown = bool(event.get("retrying_unknown"))
             elif kind == "run":
                 run.state = event["state"]
                 run.error = event.get("error")

@@ -195,7 +195,7 @@ def test_stop_jobs_reaches_every_open_book(tmp_path):
     store = BookStore.create(tmp_path / "t", spec)
     book = OpenBook(store, ctx)
     seen = []
-    book.stop_jobs = seen.append
+    book.stop_jobs = lambda mode, timeout=None: seen.append(mode)
     ctx.open_books["t"] = book
     ctx.stop_jobs("cancel")
     assert seen == ["cancel"]

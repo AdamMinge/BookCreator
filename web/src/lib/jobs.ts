@@ -2,7 +2,7 @@
 
 import { api } from './api'
 import { onReconnect, subscribe } from './events'
-import type { JobRun, JobSnapshot } from './types'
+import type { JobAction, JobRun, JobSnapshot } from './types'
 
 /** Put `run` into `runs`, unless what we have is newer (a higher `seq`). */
 export function mergeRun(runs: JobRun[], run: JobRun): JobRun[] {
@@ -54,4 +54,17 @@ export function watchJobs(
     off()
     offReconnect()
   }
+}
+
+/** The API call for a run's button: it acts on that run only, never on the book's other runs. */
+export function jobRequest(
+  bookId: string,
+  action: JobAction,
+  runId: string,
+): { path: string; body: { run_id: string } | undefined } {
+  const book = `/books/${encodeURIComponent(bookId)}/jobs`
+  if (action === 'retry-unknown') {
+    return { path: `${book}/${encodeURIComponent(runId)}/retry-unknown`, body: undefined }
+  }
+  return { path: `${book}/${action}`, body: { run_id: runId } }
 }

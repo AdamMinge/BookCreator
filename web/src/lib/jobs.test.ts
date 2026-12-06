@@ -7,7 +7,7 @@ vi.mock('./api', async (importOriginal) => ({
 }))
 
 import { api } from './api'
-import { mergeRun, watchJobs } from './jobs'
+import { jobRequest, mergeRun, watchJobs } from './jobs'
 
 class FakeSocket {
   static all: FakeSocket[] = []
@@ -88,5 +88,14 @@ describe('watchJobs', () => {
     FakeSocket.all.at(-1)!.send({ type: 'other', book_id: 'b' })
     expect(events.map((e) => e.state)).toEqual(['failed'])
     stop()
+  })
+})
+
+describe('jobRequest', () => {
+  it('aims every control at the one run whose button was pressed', () => {
+    expect(jobRequest('my book', 'pause', 'r1')).toEqual({ path: '/books/my%20book/jobs/pause', body: { run_id: 'r1' } })
+    expect(jobRequest('b', 'resume', 'r2')).toEqual({ path: '/books/b/jobs/resume', body: { run_id: 'r2' } })
+    expect(jobRequest('b', 'cancel', 'r3')).toEqual({ path: '/books/b/jobs/cancel', body: { run_id: 'r3' } })
+    expect(jobRequest('b', 'retry-unknown', 'r 4')).toEqual({ path: '/books/b/jobs/r%204/retry-unknown', body: undefined })
   })
 })

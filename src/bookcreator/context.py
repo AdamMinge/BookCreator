@@ -7,6 +7,7 @@ The image factory never returns OpenAI for a local book.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.models import BookSpec
 from bookcreator.images.base import GenerationError
+from bookcreator.jobs.queue import FINISH_TIMEOUT
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, default_config_dir, load_prefs
 from bookcreator.settings.secrets import Secrets
@@ -71,16 +73,25 @@ class AppContext:
         with self.books_lock:
             return any(book.has_active_jobs() for book in self.open_books.values())
 
-    def stop_jobs(self, mode: Literal["finish", "cancel"]) -> None:
+    def stop_jobs(
+        self, mode: Literal["finish", "cancel"], timeout: float = FINISH_TIMEOUT
+    ) -> None:
         """Stop the running work of every open book before the app quits.
 
-        "finish" lets each book's current item complete and returns when it has; "cancel" stops
-        at once and keeps what is done. Can take a while: never call it from the GUI thread.
+        "finish" lets each book's current item complete and returns when they have (or after
+        `timeout`, one deadline for all books); "cancel" stops at once and keeps what is done.
+        Every book is stopped before any is waited for, so none starts new (paid) work while
+        another finishes. Can take a while: never call it from the GUI thread.
         """
         with self.books_lock:
             books = list(self.open_books.values())
         for book in books:
-            book.stop_jobs(mode)
+            book.stop_jobs(mode, timeout=0)
+        if mode != "finish":
+            return
+        deadline = time.monotonic() + timeout
+        for book in books:
+            book.wait_jobs(max(0.0, deadline - time.monotonic()))
 
     def shutdown(self) -> None:
         """Close every open book (releasing its lock). Safe to call more than once."""

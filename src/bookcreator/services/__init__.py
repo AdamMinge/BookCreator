@@ -50,9 +50,14 @@ class OpenBook:
 
     def stop_jobs(self, mode: Literal["finish", "cancel"], timeout: float = FINISH_TIMEOUT) -> None:
         """Stop this book's jobs for quitting: "finish" blocks until the current item is done
-        (the rest stays resumable); "cancel" drops pending work and returns at once."""
+        (the rest stays resumable; `timeout=0` only stops, see `wait_jobs`); "cancel" drops
+        pending work and returns at once."""
         if self.queue is not None:
             self.queue.stop(mode, timeout)
+
+    def wait_jobs(self, timeout: float) -> bool:
+        """After `stop_jobs("finish", timeout=0)`: wait for the item in flight. False on timeout."""
+        return self.queue is None or self.queue.wait_stopped(timeout)
 
     def close(self) -> None:
         """Release the book: stop the queue, free its provider (and GPU worker), unlock."""

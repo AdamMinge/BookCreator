@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Body, Depends
+from pydantic import BaseModel
 
 from bookcreator.api.deps import ApiError, get_book, get_ctx, writable_book
 from bookcreator.context import AppContext
 from bookcreator.jobs.queue import JobError, JobNotFound, JobQueue
 
 router = APIRouter()
+
+
+class RunChoice(BaseModel):
+    """Which run a control acts on; without one it acts on every run of the book."""
+
+    run_id: str | None = None
 
 
 def _empty() -> dict[str, Any]:
@@ -41,21 +48,33 @@ def list_jobs(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any
 
 
 @router.post("/books/{book_id}/jobs/pause")
-def pause(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+def pause(
+    book_id: str,
+    choice: RunChoice | None = Body(default=None),
+    ctx: AppContext = Depends(get_ctx),
+) -> dict[str, Any]:
     queue = _queue(ctx, book_id)
-    return _act(queue, queue.pause)
+    return _act(queue, queue.pause, choice.run_id if choice else None)
 
 
 @router.post("/books/{book_id}/jobs/resume")
-def resume(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+def resume(
+    book_id: str,
+    choice: RunChoice | None = Body(default=None),
+    ctx: AppContext = Depends(get_ctx),
+) -> dict[str, Any]:
     queue = _queue(ctx, book_id)
-    return _act(queue, queue.resume)
+    return _act(queue, queue.resume, choice.run_id if choice else None)
 
 
 @router.post("/books/{book_id}/jobs/cancel")
-def cancel(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+def cancel(
+    book_id: str,
+    choice: RunChoice | None = Body(default=None),
+    ctx: AppContext = Depends(get_ctx),
+) -> dict[str, Any]:
     queue = _queue(ctx, book_id)
-    return _act(queue, queue.cancel)
+    return _act(queue, queue.cancel, choice.run_id if choice else None)
 
 
 @router.post("/books/{book_id}/jobs/{run_id}/retry-unknown")
