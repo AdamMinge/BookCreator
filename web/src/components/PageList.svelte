@@ -13,6 +13,7 @@
     ontemplate,
     onsplit,
     onmerge,
+    backCover = false,
   }: {
     plan: PagePlan
     /** What is wrong, with the page it is about; messages are shown whole, never shortened. */
@@ -26,6 +27,8 @@
     ontemplate: (pageId: string, template: string) => void
     onsplit: (pageId: string) => void
     onmerge: (pageId: string, withPageId: string) => void
+    /** The format has a back cover, so a plan without one has something missing there too. */
+    backCover?: boolean
   } = $props()
 
   const NAMES = TEMPLATE_NAMES
@@ -82,6 +85,15 @@
   {/if}
 {/snippet}
 
+{#snippet missingCover(id: string, name: string)}
+  <section class="card cover missing" aria-label="{name}, no picture planned" data-focus="illustration/{id}" tabindex="-1">
+    <h3>{name}</h3>
+    <p class="muted">
+      No picture planned for the {name.toLowerCase()}, so the book would have none. Plan the pages again to add one.
+    </p>
+  </section>
+{/snippet}
+
 {#snippet cover(ill: PlanIllustration, name: string)}
   <section class="card cover" aria-label={name} data-focus="illustration/{ill.id}" tabindex="-1">
     <h3>{name}</h3>
@@ -98,7 +110,7 @@
 {/snippet}
 
 <div class="pages">
-  {#each covers('cover') as ill (ill.id)}{@render cover(ill, 'Front cover')}{/each}
+  {#each covers('cover') as ill (ill.id)}{@render cover(ill, 'Front cover')}{:else}{@render missingCover('cover', 'Front cover')}{/each}
 
   <ol class="list" aria-label="Pages">
     {#each plan.pages as page, index (page.id)}
@@ -191,7 +203,7 @@
     {/each}
   </ol>
 
-  {#each covers('back_cover') as ill (ill.id)}{@render cover(ill, 'Back cover')}{/each}
+  {#each covers('back_cover') as ill (ill.id)}{@render cover(ill, 'Back cover')}{:else}{#if backCover}{@render missingCover('back-cover', 'Back cover')}{/if}{/each}
 </div>
 
 <style>
@@ -224,6 +236,9 @@
   }
   .spacer {
     flex: 1;
+  }
+  .cover.missing {
+    border-style: dashed;
   }
   .grip {
     cursor: grab;

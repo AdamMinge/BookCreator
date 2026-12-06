@@ -5,7 +5,7 @@
   import { api, ApiError } from '../lib/api'
   import { jobRequest, watchJobs } from '../lib/jobs'
   import { navigate } from '../lib/stores'
-  import type { BookPayload, JobAction, JobRun, Step } from '../lib/types'
+  import type { BookPayload, JobAction, JobRun, Step, StepStatus } from '../lib/types'
   import BookSettings from './steps/BookSettings.svelte'
   import Characters from './steps/Characters.svelte'
   import Export from './steps/Export.svelte'
@@ -23,6 +23,30 @@
   let activityOpen = $state(false)
 
   const current = $derived<Step>(step ?? book?.progress.step ?? 'settings')
+
+  // Layout and Export need the checks and the exports, which cost more than the book itself, so
+  // the sidebar gets them in a second request, a moment after the book last changed.
+  let stepStatus = $state<StepStatus | null>(null)
+  let statusTimer: ReturnType<typeof setTimeout> | undefined
+  let statusAsked = 0
+
+  async function loadStatus(): Promise<void> {
+    const mine = ++statusAsked
+    try {
+      const next = await api.get<StepStatus>(`/books/${encodeURIComponent(id)}/step-status`)
+      if (mine === statusAsked && next) stepStatus = next
+    } catch {
+      // the sidebar is still usable without them: Layout and Export read "not started"
+    }
+  }
+
+  $effect(() => {
+    if (!book) return
+    // a new book payload (every save and every finished job brings one): ask again shortly
+    clearTimeout(statusTimer)
+    statusTimer = setTimeout(() => void loadStatus(), 250)
+    return () => clearTimeout(statusTimer)
+  })
 
   async function load(): Promise<void> {
     try {
@@ -43,6 +67,7 @@
     id
     book = null
     runs = []
+    stepStatus = null
     void load()
   })
 
@@ -91,8 +116,11 @@
       <div class="book-title">
         <span class="muted">Book</span>
         <strong title={book.spec.title}>{book.spec.title}</strong>
+        {#if book.state.test_mode}
+          <span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span>
+        {/if}
       </div>
-      <Sidebar bookId={id} step={current} {book} />
+      <Sidebar bookId={id} step={current} {book} {stepStatus} />
     </aside>
     <main class="main">
       {#if book.read_only}
@@ -212,6 +240,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 1.05rem;
+  }
+  .badge.test {
+    justify-self: start;
+    margin-top: 0.3rem;
+    background: #fff3c4;
+    color: #5c4400;
   }
   .main {
     overflow-y: auto;

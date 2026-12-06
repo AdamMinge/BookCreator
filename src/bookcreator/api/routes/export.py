@@ -72,6 +72,12 @@ def checks(book_id: str, draft: bool = False, ctx: AppContext = Depends(get_ctx)
     return service.checks_view(get_book(ctx, book_id), draft)
 
 
+@router.get("/books/{book_id}/step-status")
+def step_status(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """The sidebar's status for Layout and Export (they need the checks and the exports)."""
+    return service.step_status(get_book(ctx, book_id))
+
+
 @router.post("/books/{book_id}/export")
 async def export(book_id: str, body: ExportBody | None = None, ctx: AppContext = Depends(get_ctx)) -> dict[str, str]:
     body = body or ExportBody()

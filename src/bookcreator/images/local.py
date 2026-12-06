@@ -25,7 +25,6 @@ import importlib.util
 import logging
 import os
 import random
-import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from bookcreator.images.base import Capabilities, GenerationError, ImageRequest
 from bookcreator.jobs.gpu_worker import GpuWorkerClient
+from bookcreator.presets.validate import lora_problems
 
 if TYPE_CHECKING:
     from bookcreator.core.models import BookSpec, GenerationSettings
@@ -156,45 +156,24 @@ def quality_settings(generation: GenerationSettings) -> dict[str, Any]:
     }
 
 
-_LORA_REPO = re.compile(r"[\w.-]+/[\w.-]+")
-_LORA_REVISION = re.compile(r"[0-9a-f]{40}")
-
-
 def _style_lora(style_local: dict) -> dict[str, Any]:
     """The LoRA a style's `local` dict names (`repo`, `file`, `weight`, `trigger`, `revision`).
 
-    Only a Hugging Face repo ("owner/name"), a .safetensors file (never a pickle) and a full
-    commit id (so the weights cannot change under a book) are accepted; anything else is
+    The rules are the preset editor's (`presets.validate.lora_problems`): only a Hugging Face
+    repo ("owner/name"), a .safetensors file (never a pickle) and a full commit id (so the
+    weights cannot change under a book) are accepted; anything else is
     `GenerationError("invalid")`."""
     if not isinstance(style_local, dict) or not style_local.get("repo"):
         return {}
-    repo = str(style_local["repo"])
-    file = str(style_local.get("file") or "")
-    revision = str(style_local.get("revision") or "")
-    if not _LORA_REPO.fullmatch(repo) or any(part in (".", "..") for part in repo.split("/")):
-        raise GenerationError(
-            f"The art style's LoRA repo {repo!r} is not a Hugging Face repo like "
-            "\"owner/name\". Fix the style's LoRA.",
-            "invalid",
-        )
-    if not file.endswith(".safetensors") or file.startswith("/") or ".." in file.split("/"):
-        raise GenerationError(
-            f"The art style's LoRA file {file!r} must be a .safetensors file in its repo "
-            "(other formats can run code when loaded). Fix the style's LoRA.",
-            "invalid",
-        )
-    if not _LORA_REVISION.fullmatch(revision):
-        raise GenerationError(
-            f"The art style's LoRA revision {revision!r} must be a full 40-character commit id, "
-            "so the weights cannot change under a book. Fix the style's LoRA.",
-            "invalid",
-        )
+    problems = lora_problems(style_local)
+    if problems:
+        raise GenerationError(f"{next(iter(problems.values()))} Fix the art style's LoRA.", "invalid")
     return {
-        "repo": repo,
-        "file": file,
+        "repo": str(style_local["repo"]),
+        "file": str(style_local.get("file") or ""),
         "weight": float(style_local.get("weight", 1.0)),
         "trigger": str(style_local.get("trigger") or ""),
-        "revision": revision,
+        "revision": str(style_local.get("revision") or ""),
     }
 
 

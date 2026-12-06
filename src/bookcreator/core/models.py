@@ -362,6 +362,9 @@ class BookState(_Model):
     # each was made from, so that changing a pilot scene or its characters undoes the OK.
     pilot_ids: list[str] = Field(default_factory=list)
     pilot_ok: str | None = None
+    # Made while the fake providers were in use (development only): nothing in the book is real,
+    # and the library and the book's header say so. Books from before the mark read as real.
+    test_mode: bool = False
 
     @model_validator(mode="before")
     @classmethod

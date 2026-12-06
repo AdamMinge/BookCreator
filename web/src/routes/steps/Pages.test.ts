@@ -345,3 +345,32 @@ describe('Pages', () => {
     expect(screen.queryByRole('status', { name: 'Out of date text' })).not.toBeInTheDocument()
   })
 })
+
+describe('Pages: a cover that is missing from the plan', () => {
+  const withoutCover = () => view({ plan: { ...plan(), illustrations: plan().illustrations.filter((i) => i.kind !== 'cover') } })
+
+  it('has an entry an issue can lead to, which says the picture is missing', async () => {
+    show({ view: withoutCover() })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    const entry = document.querySelector<HTMLElement>('[data-focus="illustration/cover"]')
+    expect(entry).not.toBeNull()
+    expect(entry).toHaveTextContent(/no picture planned/i)
+    expect(entry).toHaveTextContent(/Plan the pages again/)
+  })
+
+  it('a missing-cover link focuses that entry', async () => {
+    vi.mocked(api.get).mockResolvedValue(withoutCover())
+    render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn(), focus: 'illustration/cover' })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    await waitFor(() => expect(document.querySelector('[data-focus="illustration/cover"]')).toHaveFocus())
+  })
+
+  it('shows a back-cover entry only when the format has a back cover', async () => {
+    const payload = book()
+    payload.spec.format.front_matter = { cover: true, title_page: true, dedication: false, end_page: false, back_cover: true }
+    vi.mocked(api.get).mockResolvedValue(withoutCover())
+    render(Pages, { bookId: 'moon-rabbit', book: payload, runs: [], onbook: vi.fn() })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    expect(document.querySelector('[data-focus="illustration/back-cover"]')).not.toBeNull()
+  })
+})

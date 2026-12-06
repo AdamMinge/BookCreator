@@ -35,13 +35,16 @@ _ROLE_LABELS = {
     "photo": "photo of the real person",
 }
 _VIEW_BRIEFS = {
-    "face": "a close-up portrait of the head and shoulders, facing the viewer",
+    "face": (
+        "a close-up head-and-shoulders portrait, face fills most of the frame, facing the viewer"
+    ),
     "body": "the whole body standing, seen from the front, head to toe",
     "three_quarter": "the whole body standing, turned three quarters to the side, head to toe",
 }
 _FIGURE_RULES = (
-    "Draw ONE single figure only, with the full outfit visible, on a plain light background. "
-    "No character sheet, no multiple poses, no turnaround, no extra views, no props or scenery."
+    "Draw ONE single figure only, with the full outfit visible, on a plain light grey "
+    "background, no scenery. No character sheet, no multiple poses, no turnaround, no extra "
+    "views, no props."
 )
 
 
@@ -205,8 +208,8 @@ def view_request(
         f"Draw {character.name} ({character.kind}): {brief}. It must be exactly the character in "
         "Reference image 1: same face, hair, body, colours and outfit.",
         f"Outfit ({character.default_outfit}): {_outfit_text(character, character.default_outfit)}",
-        "Draw ONE single figure only, on a plain light background; no character sheet, no "
-        "multiple poses, no props or scenery.",
+        "Draw ONE single figure only, on a plain light grey background, no scenery; no "
+        "character sheet, no multiple poses, no props.",
     ]
     return ImageRequest(
         operation="view",

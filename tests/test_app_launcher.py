@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import threading
 import time
@@ -295,7 +296,7 @@ def test_main_opens_a_window_and_cleans_up(tmp_path, monkeypatch):
         create_window=create_window, start=start, FileDialog=types.SimpleNamespace(FOLDER="FOLDER")
     )
     monkeypatch.setitem(sys.modules, "webview", fake)
-    launcher.main()
+    launcher.main([])
     title, url, kwargs = calls["window"]
     api = kwargs.pop("js_api")
     assert isinstance(api, launcher.DesktopApi)
@@ -344,5 +345,69 @@ def test_main_configures_qt_before_importing_webview(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "webview", fake)
     monkeypatch.setattr(builtins, "__import__", recording_import)
     monkeypatch.setattr(launcher, "default_context", lambda: make_ctx(tmp_path))
-    launcher.main()
+    launcher.main([])
     assert order == ["configure", "import webview"]
+
+
+# ------------------------------------------------------------------ closing events are logged
+
+
+def closing_records(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "bookcreator.app" and "closing" in r.getMessage()]
+
+
+def test_every_closing_event_is_logged_with_the_decision_a_time_and_a_stack(tmp_path, caplog):
+    import logging
+
+    window = FakeWindow(reply="stay")
+    guard, _, _ = make_guard(tmp_path, window, active=True)
+    with caplog.at_level(logging.DEBUG, logger="bookcreator.app"):
+        assert guard.on_closing() is False  # work is running: the close is cancelled and asked about
+        guard.ctx.has_active_jobs = lambda: False
+        assert guard.on_closing() is True  # nothing running: it goes through
+    first, second = closing_records(caplog)
+    assert "cancelled" in first and "work is running" in first
+    assert "allowed" in second and "nothing is running" in second
+    for line in (first, second):
+        assert re.search(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", line)  # a timestamp
+        assert "test_every_closing_event" in line  # the stack shows who called
+
+
+def test_a_confirmed_close_is_logged_as_ours(tmp_path, caplog):
+    import logging
+
+    window = FakeWindow(reply="cancel")
+    guard, _, done = make_guard(tmp_path, window)
+    guard.on_closing()
+    assert done.wait(5)
+    with caplog.at_level(logging.DEBUG, logger="bookcreator.app"):
+        assert guard.on_closing() is True
+    assert "confirmed by the app" in closing_records(caplog)[-1]
+
+
+def test_debug_flag(monkeypatch):
+    assert launcher.parse_args([]).debug is False
+    assert launcher.parse_args(["--debug"]).debug is True
+
+
+def test_debug_flag_turns_on_debug_logging_for_the_app(tmp_path, monkeypatch):
+    import logging
+
+    ctx = make_ctx(tmp_path)
+    monkeypatch.setattr(launcher, "default_context", lambda: ctx)
+    seen = {}
+
+    class Closing:
+        def __iadd__(self, handler):
+            return self
+
+    window = types.SimpleNamespace(events=types.SimpleNamespace(closing=Closing()))
+    fake = types.SimpleNamespace(
+        create_window=lambda *a, **k: window,
+        start=lambda **k: seen.update(level=logging.getLogger("bookcreator").getEffectiveLevel()),
+        FileDialog=types.SimpleNamespace(FOLDER="FOLDER"),
+    )
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(logging, "basicConfig", lambda **kw: seen.update(config=kw))
+    launcher.main(["--debug"])
+    assert seen["config"]["level"] == logging.DEBUG and seen["level"] <= logging.DEBUG

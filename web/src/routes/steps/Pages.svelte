@@ -264,6 +264,7 @@
       ontemplate={retemplate}
       onsplit={split}
       onmerge={merge}
+      backCover={book.spec.format.front_matter?.back_cover === true}
     />
   {:else if view}
     <p class="muted empty">No pages yet. Plan them from the story above.</p>

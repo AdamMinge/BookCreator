@@ -503,7 +503,7 @@ def test_design_request_asks_for_one_figure_and_no_text(store):
     request = design_request(store.spec, store, "max")
     assert request.operation == "design" and request.references == []
     assert "ONE single figure" in request.prompt and "No character sheet" in request.prompt
-    assert "plain light background" in request.prompt and "a green jumper" in request.prompt
+    assert "plain light grey background, no scenery" in request.prompt and "a green jumper" in request.prompt
     assert request.prompt.endswith(NO_TEXT)
     assert request.options["fingerprint"] == reference_inputs_fingerprint(store, "max")
     assert request.options["kinds"] == ["human"] and (request.width, request.height) == (1024, 1536)
@@ -547,7 +547,13 @@ def test_view_request_only_canonical_reference(store, tmp_path):
     assert request.prompt.endswith(NO_TEXT) and request.operation == "view"
     assert request.options["role"] == "body"
     face = view_request(store.spec, store, "max", candidate.id, "face")
-    assert "close-up portrait" in face.prompt and (face.width, face.height) == (1024, 1024)
+    assert "close-up head-and-shoulders portrait, face fills most of the frame" in face.prompt
+    assert (face.width, face.height) == (1024, 1024)
+    # every view asks for the plain background in the same words, and the body views are not
+    # asked for a close-up
+    for request in (face, request):
+        assert "plain light grey background, no scenery" in request.prompt
+    assert "close-up" not in view_request(store.spec, store, "max", candidate.id, "three_quarter").prompt
     with pytest.raises(BookError, match="cnope"):
         view_request(store.spec, store, "max", "cnope", "face")
 
@@ -584,3 +590,17 @@ def test_scene_prompt_calls_a_non_default_outfit_a_change_of_clothes(store):
 
     plain = scene_request(store.spec, store, "ill-zoe").prompt  # everyone in the default outfit
     assert "change of clothes" not in plain and "same face, hair, body shape, colours and outfit" in plain
+
+
+def test_the_wording_is_provider_neutral_and_the_fingerprints_do_not_move(store, tmp_path):
+    """The stronger wording applies to OpenAI and the local engine alike, and changing wording
+    alone is not a reason to call every picture out of date (PROMPT_VERSION is not bumped)."""
+    from bookcreator.core.staleness import PROMPT_VERSION
+
+    assert PROMPT_VERSION == 1
+    openai = design_request(store.spec, store, "max")
+    local_spec = store.spec.model_copy(update={"generation": store.spec.generation.model_copy(update={"image_provider": "local"})})
+    local = design_request(local_spec, store, "max")
+    for request in (openai, local):
+        assert "plain light grey background, no scenery" in request.prompt
+        assert "light background" not in request.prompt.replace("light grey background", "")

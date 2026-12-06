@@ -119,6 +119,9 @@
           <div class="info">
             <h2 title={book.title}>{book.title}</h2>
             <p class="muted">{book.format_name}</p>
+            {#if book.test_mode}
+              <p><span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span></p>
+            {/if}
             {#if book.missing}
               <p><span class="badge missing">Missing</span></p>
             {:else}
@@ -209,6 +212,10 @@
 {/snippet}
 
 <style>
+  .badge.test {
+    background: #fff3c4;
+    color: #5c4400;
+  }
   .library {
     max-width: 72rem;
     margin: 0 auto;

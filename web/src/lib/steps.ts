@@ -1,4 +1,4 @@
-import type { BookPayload, ItemStatus, Step } from './types'
+import type { BookPayload, ItemStatus, Step, StepStatus as ServerStepStatus } from './types'
 
 export type StepStatus = 'done' | 'attention' | 'todo'
 
@@ -17,8 +17,12 @@ function summarize(statuses: Record<string, ItemStatus>): StepInfo {
   return { status: ready ? 'done' : 'todo', stale: 0 }
 }
 
-/** What the sidebar shows for each step, from the book the API returned. */
-export function stepInfo(book: BookPayload, step: Step): StepInfo {
+/**
+ * What the sidebar shows for each step, from the book the API returned. Layout and Export need the
+ * checks and the exports, which the server works out apart from the book (`stepStatus`); until it
+ * has answered they read "not started".
+ */
+export function stepInfo(book: BookPayload, step: Step, stepStatus: ServerStepStatus | null = null): StepInfo {
   const current = book.state.current ?? {}
   switch (step) {
     case 'settings':
@@ -31,8 +35,12 @@ export function stepInfo(book: BookPayload, step: Step): StepInfo {
       return { status: current.plan ? 'done' : 'todo', stale: 0 }
     case 'illustrations':
       return summarize(book.statuses.illustrations)
+    case 'layout':
+      return { status: stepStatus?.layout.status ?? 'todo', stale: 0 }
+    case 'export':
+      return { status: stepStatus?.export.status ?? 'todo', stale: stepStatus?.export.out_of_date ?? 0 }
     default:
-      return { status: 'todo', stale: 0 } // layout and export are not tracked yet
+      return { status: 'todo', stale: 0 }
   }
 }
 

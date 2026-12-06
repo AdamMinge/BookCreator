@@ -15,6 +15,7 @@ export type Route =
   | { name: 'library' }
   | { name: 'settings' }
   | { name: 'new' }
+  | { name: 'presets' }
   | { name: 'book'; id: string; step: Step | null; focus?: string }
 
 const STEP_IDS = new Set<string>(STEPS.map((s) => s.id))
@@ -28,6 +29,7 @@ export function parseRoute(hash: string): Route {
   const parts = path.split('/').filter(Boolean)
   if (parts[0] === 'settings' && parts.length === 1) return { name: 'settings' }
   if (parts[0] === 'new' && parts.length === 1) return { name: 'new' }
+  if (parts[0] === 'presets' && parts.length === 1) return { name: 'presets' }
   if (parts[0] === 'book' && parts[1]) {
     const id = decodeURIComponent(parts[1])
     const step = STEP_IDS.has(parts[2]) ? (parts[2] as Step) : null
@@ -45,6 +47,8 @@ export function hrefFor(route: Route): string {
       return '#/settings'
     case 'new':
       return '#/new'
+    case 'presets':
+      return '#/presets'
     case 'book':
       return (
         `#/book/${encodeURIComponent(route.id)}${route.step ? `/${route.step}` : ''}` +

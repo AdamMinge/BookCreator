@@ -1,81 +1,95 @@
 # BookCreator
 
-Make custom printed children's picture books: story idea + photos of the children in,
-print-ready PDF out. Images are drawn **locally** (free, photos never leave your machine) in a
-soft, simple picture-book style.
+A desktop app for making picture books and comics with AI. You describe the characters, the app
+writes the story and the pages, makes the pictures, lays out the text and exports a PDF.
 
-## Setup
+It runs on your computer in its own window. Pictures are made either with OpenAI (paid, needs a
+key) or by a local GPU engine (free, nothing leaves your computer). The story is written by
+Anthropic, OpenAI, a logged-in Codex CLI or a local Ollama model.
 
-Needs an NVIDIA GPU (8 GB VRAM is enough), [uv](https://docs.astral.sh/uv/), and the WeasyPrint
-system libraries (on Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0`).
+## Install
 
-```bash
-uv sync --extra local     # Python 3.12 is pinned; drop --extra local for OpenAI images only (no torch)
-cp .env.example .env      # then add OPENAI_API_KEY or ANTHROPIC_API_KEY (or skip it and use Codex CLI)
-```
+You need:
 
-`--extra local` installs the pinned local GPU stack (torch 2.15 with CUDA, diffusers, bitsandbytes,
-...). A plain `uv sync` removes it again, so keep passing `--extra local` (also to `uv run`).
-The local model (FLUX.2 klein 4B, about 16 GB) is never downloaded by itself: Settings > Image AI >
-Local GPU engine shows what is installed and has the Download button (it can be cancelled and
-continued later). Without the extra, the app runs with OpenAI images and says what to install.
-
-## Usage — guided mode (recommended)
+- [uv](https://docs.astral.sh/uv/) (it installs the pinned Python 3.12 by itself)
+- [Node.js](https://nodejs.org/) 20 or newer, to build the interface once
+- the WeasyPrint system libraries (Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0`)
+- for the local image engine only: an NVIDIA GPU with 8 GB or more of memory
 
 ```bash
-uv run bookcreator
+uv sync                        # add --extra local for the local GPU engine (see below)
+npm --prefix web ci            # the interface's dependencies
+npm --prefix web run build     # builds the interface into src/bookcreator/web_dist
 ```
 
-One command walks you through everything and can be stopped and resumed any time (run it again and pick the book):
-
-1. **The children** — a photo, a short description (hair, eyes, skin) and a fixed outfit for each child. It checks that a face is found, draws three storybook previews, and you pick the best.
-2. **The story** — tell it the idea; it writes the pages. You can accept, ask for another version, or edit the text.
-3. **The pictures** — it draws every page locally (about 30 s each).
-4. **Check the pictures** — it opens the folder; redraw any pages you don't like.
-5. **The book** — it builds `books/<name>/build/book.pdf` and opens it.
-
-Run it from the folder where you want a `books/` folder to live.
-
-### Choosing the story writer and API keys
-
-Put keys in a `.env` file in the folder you run `bookcreator` from (copy `.env.example`; it is git-ignored). A per-user
-`~/.config/bookcreator/.env` also works, and real environment variables always win over both. Keys are never printed.
-
-The first time, the wizard uses whatever it finds, in this order: Anthropic API key, OpenAI API key, or your
-**Codex CLI login** (no API key needed). If several are available it asks and remembers the choice in
-`~/.config/bookcreator/settings.yaml`. Set `BOOKCREATOR_TEXT_PROVIDER=openai` (or `anthropic`, `codex`, `ollama`) to override.
-
-## Usage — single commands (for scripting)
+## Run
 
 ```bash
-uv run bookcreator init max-and-leo --title "Max and Leo" --language en     # -> books/max-and-leo
-cd books/max-and-leo
-uv run bookcreator character add Max ~/photos/max.jpg --description "blond bowl-cut hair, brown eyes" --outfit "blue striped shirt"
-uv run bookcreator character add Leo ~/photos/leo.jpg --description "dark curly hair, dark eyes" --outfit "light blue shirt"
-uv run bookcreator character approve Max 2
-uv run bookcreator story "Max and Leo find a lost kitten in the forest" --pages 12 --provider codex
-uv run bookcreator illustrate                       # all pages; re-run skips unchanged ones
-uv run bookcreator illustrate --scene 7             # redraw just page 7 (new random seed)
-uv run bookcreator build                            # -> build/book.pdf
-uv run bookcreator status                           # what exists, what to do next
+uv run bookcreator             # add --debug to log what the app does, including window closing
 ```
 
-Every command also accepts `--book <folder>` instead of running inside the book folder.
+To start it from the application menu, run `packaging/install-desktop-entry.sh` once (after
+`uv sync`). It writes `~/.local/share/applications/bookcreator.desktop`, pointing at this
+checkout's `.venv/bin/bookcreator`, and installs an icon. Nothing is installed system-wide.
 
-## Development: test mode with fake providers
+## Settings and keys
+
+Open Settings in the app. There you choose the folder for your books, the language and defaults,
+which text and image providers to use, and the keys.
+
+- **Keys** are kept in the operating system's keyring and are never shown again or written to a
+  file. Environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) win over the keyring. On a
+  computer without a working keyring the app says so and offers to keep the key for this session
+  only: it is forgotten when the app closes.
+- **Codex CLI** needs no key if `codex` is installed and logged in.
+- **Your data**: books are folders in the books folder (default `~/Documents/BookCreator`), made
+  of plain files. Preferences and your own style and format presets are in
+  `~/.config/bookcreator`. Photos stay on this computer unless you tick "Use photos with OpenAI"
+  for a character.
+
+Style and format presets can be duplicated, edited and deleted under Presets. The built-in ones
+are read-only. A book keeps its own copy of its presets, so editing a preset changes nothing in
+an existing book until you choose "Update from preset" in the book's settings, which says which
+pictures that makes out of date.
+
+## Local GPU engine (optional)
+
+```bash
+uv sync --extra local          # torch with CUDA, diffusers, bitsandbytes ... (large)
+uv run --extra local bookcreator
+```
+
+A plain `uv sync` removes the extra again, so keep passing `--extra local`.
+
+Settings > Image AI > Local GPU engine shows what is ready and what is missing: the GPU, the
+installed packages and the model. The model (FLUX.2 klein 4B, about 16 GB) is never downloaded
+by itself: press Download, which can be cancelled and continued later.
+
+- **Quality** is Fast, Balanced or Best: more detail takes more time and memory.
+- **Characters**: at most 3 characters in one picture. Four fit in memory but came out wrong in
+  every try on an 8 GB card, so the app refuses them and says so.
+- A book that uses the local engine never falls back to OpenAI: if something is missing, it says what.
+
+## Limits
+
+- Reference pictures reduce inconsistency between pages, but they do not guarantee that a
+  character looks the same everywhere. Look at every picture and choose; nothing is chosen for you.
+- The PDF is for printing at home or at a print shop that accepts RGB PDFs. There is no PDF/X and
+  no CMYK conversion.
+
+## Development
+
+```bash
+uv run pytest -q                           # backend tests; no keys, no GPU, nothing paid
+npm --prefix web test                      # interface tests
+npm --prefix web run check                 # types
+npx --prefix web playwright test           # end to end: two whole books in a real browser
+```
+
+The end-to-end tests start `bookcreator.testing.serve` with fake providers and a temporary data
+folder; install the browser once with `npx --prefix web playwright install chromium`.
 
 `BOOKCREATOR_FAKE_PROVIDERS=1 uv run bookcreator` starts the desktop app with fake text and image
-providers: no keys, no GPU and no cost, so a whole book (characters, story, pages, pictures,
-layout, PDF) can be walked through. The text is a deterministic stand-in and every picture is a
-flat colour that changes with each version. The window shows a "Test mode: fake providers" banner
-and a warning is logged. **Development only**: it is read in one place (`context.default_context`),
+providers (no keys, no GPU, no cost) and a "Test mode" banner; books made in it are marked
+"Made in test mode". **Development only**: it is read in one place (`context.default_context`),
 exactly `1` switches it on, and it is off by default.
-
-## Notes
-
-- All text is typeset by the layout step, never drawn by the image model, so you can edit any
-  line in `scenes/*.yaml` and re-run `build` without redrawing.
-- Scenes hold 1-3 children, placed `left | center | right`. Keep `image.action` short and concrete.
-- Only the story idea, first names and appearance text go to the story model. Photos never do.
-- Page sizes: `square21` (21x21 cm) and `a5`, with 3 mm bleed; images are upscaled to 300 DPI.
-- Tests: `uv run pytest` (no GPU needed); `uv run pytest -m gpu` for the real-model tests.

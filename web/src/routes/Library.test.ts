@@ -21,6 +21,15 @@ beforeEach(() => {
 })
 
 describe('Library', () => {
+  it('marks a book made in test mode, and only that one', async () => {
+    vi.mocked(api.get).mockResolvedValue({ books: [{ ...books[0], test_mode: true }, { ...books[1], test_mode: false }] })
+    render(Library)
+    await screen.findByText('Moon Rabbit')
+    expect(screen.getAllByText('Made in test mode')).toHaveLength(1)
+    const card = screen.getByText('Moon Rabbit').closest('article') as HTMLElement
+    expect(card).toHaveTextContent('Made in test mode')
+  })
+
   it('shows a card with title and progress for each book', async () => {
     render(Library)
     expect(await screen.findByText('Moon Rabbit')).toBeInTheDocument()

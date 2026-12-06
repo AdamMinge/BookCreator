@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BookCreator
+GenericName=Picture book and comic maker
+Comment=Make picture books and comics with AI
+# The install script replaces the at-sign REPO at-sign placeholder with the folder of this checkout.
+Exec=@REPO@/.venv/bin/bookcreator
+Path=@REPO@
+Icon=bookcreator
+Terminal=false
+Categories=Graphics;
+StartupWMClass=BookCreator

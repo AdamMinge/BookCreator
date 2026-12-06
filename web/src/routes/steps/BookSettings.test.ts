@@ -93,3 +93,110 @@ describe('Local quality', () => {
     expect(screen.getByLabelText('Local quality')).toBeDisabled()
   })
 })
+
+// -------------------------------------------------------------------- based on a preset
+
+const answer = (over: Record<string, unknown> = {}) => ({
+  kind: 'style',
+  preset_id: 'storybook',
+  preset_name: 'Storybook',
+  exists: true,
+  differs: true,
+  changes: ['prompt', 'palette'],
+  blocked: null,
+  applied: false,
+  stale: { characters: [{ id: 'max', name: 'Max' }], illustrations: [{ id: 'ill-1', name: 'Page 1' }, { id: 'cover', name: 'Cover' }] },
+  ...over,
+})
+
+function presetStatus(style: unknown, format: unknown) {
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    if (path.endsWith('/preset-update/style')) return style
+    if (path.endsWith('/preset-update/format')) return format
+    return undefined
+  })
+}
+
+describe('Based on a preset', () => {
+  it('says what each setting is based on, and whether the preset has moved on', async () => {
+    presetStatus(answer(), answer({ kind: 'format', preset_id: 'square-picture-book', preset_name: 'Square picture book', differs: false, changes: [], stale: { characters: [], illustrations: [] } }))
+    show()
+    const section = await screen.findByRole('group', { name: 'Presets' })
+    expect(await within(section).findByText(/Art style: Storybook/)).toBeInTheDocument()
+    expect(within(section).getByText(/based on the preset “storybook”/i)).toBeInTheDocument()
+    expect(within(section).getByText(/The preset has changed since this book took its copy/)).toBeInTheDocument()
+    expect(within(section).getByText(/Format: Square picture book/)).toBeInTheDocument()
+    expect(within(section).getByText(/matches its preset/i)).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: 'Update art style from preset' })).toBeEnabled()
+    expect(within(section).getByRole('button', { name: 'Update format from preset' })).toBeDisabled()
+  })
+
+  it('says so when the preset is gone, and offers nothing', async () => {
+    presetStatus(answer({ exists: false, differs: false, changes: [], stale: { characters: [], illustrations: [] } }), answer({ kind: 'format', differs: false, changes: [] }))
+    show()
+    const section = await screen.findByRole('group', { name: 'Presets' })
+    expect(await within(section).findByText(/no longer exists.*keeps its own copy/i)).toBeInTheDocument()
+    expect(within(section).getByRole('button', { name: 'Update art style from preset' })).toBeDisabled()
+  })
+
+  it('names what would go out of date before anything is changed, then updates only on the click', async () => {
+    presetStatus(answer(), answer({ kind: 'format', differs: false, changes: [] }))
+    const onsaved = vi.fn()
+    render(BookSettings, { bookId: 'moon-rabbit', book: makePayload(), onsaved })
+    await userEvent.click(await screen.findByRole('button', { name: 'Update art style from preset' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/preset-update', { kind: 'style', dry_run: true })
+    // the answer to the dry run is what the dialog shows
+    vi.mocked(api.post).mockReset()
+    vi.mocked(api.post).mockResolvedValueOnce(answer())
+    await userEvent.click(await screen.findByRole('button', { name: 'Update art style from preset' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Update the art style from its preset?' })
+    expect(within(dialog).getByText(/prompt/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Max/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Page 1/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Cover/)).toBeInTheDocument()
+    expect(api.post).toHaveBeenCalledTimes(1) // nothing was changed yet
+
+    const payload = makePayload()
+    vi.mocked(api.post).mockResolvedValueOnce({ ...answer({ applied: true }), book: payload })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Update and mark 3 items out of date' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/preset-update', { kind: 'style', dry_run: false })
+    await waitFor(() => expect(onsaved).toHaveBeenCalledWith(payload))
+  })
+
+  it('changes nothing when the author keeps the book as it is', async () => {
+    presetStatus(answer(), answer({ kind: 'format', differs: false, changes: [] }))
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(answer())
+    await userEvent.click(await screen.findByRole('button', { name: 'Update art style from preset' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep this book as it is' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(api.post).toHaveBeenCalledTimes(1)
+  })
+
+  it('says plainly when nothing would go out of date', async () => {
+    presetStatus(answer({ changes: ['name'], stale: { characters: [], illustrations: [] } }), answer({ kind: 'format', differs: false, changes: [] }))
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(answer({ changes: ['name'], stale: { characters: [], illustrations: [] } }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Update art style from preset' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Nothing will go out of date/)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Update' })).toBeInTheDocument()
+  })
+
+  it('explains a refusal instead of offering the update', async () => {
+    presetStatus(answer(), answer({ kind: 'format', differs: true, changes: ['bleed_mm'] }))
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(answer({ kind: 'format', blocked: 'The page size A4 is not in the preset any more.' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Update format from preset' }))
+    const dialog = await screen.findByRole('dialog', { name: 'This book cannot take that format' })
+    expect(within(dialog).getByText(/A4 is not in the preset/)).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /^Update/ })).not.toBeInTheDocument()
+  })
+
+  it('is off in a read-only book', async () => {
+    presetStatus(answer(), answer({ kind: 'format', differs: true }))
+    show(true)
+    expect(await screen.findByRole('button', { name: 'Update art style from preset' })).toBeDisabled()
+  })
+})

@@ -47,6 +47,7 @@ def list_library(ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
                 "content_pages": entry.content_pages,
                 "progress_label": entry.progress_label,
                 "missing": entry.missing,
+                "test_mode": entry.test_mode,
                 "book_id": open_ids.get(entry.path),
             }
         )

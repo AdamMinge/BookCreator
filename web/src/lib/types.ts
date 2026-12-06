@@ -19,6 +19,7 @@ export interface FormatSnapshot {
   default_page_size: string
   templates?: string[]
   typography: Typography
+  front_matter?: { cover: boolean; title_page: boolean; dedication: boolean; end_page: boolean; back_cover: boolean }
   [key: string]: unknown
 }
 
@@ -124,7 +125,7 @@ export interface Progress {
 
 export interface BookPayload {
   spec: BookSpec
-  state: { current: Record<string, string>; [key: string]: unknown }
+  state: { current: Record<string, string>; test_mode?: boolean; [key: string]: unknown }
   read_only: boolean
   progress: Progress
   statuses: {
@@ -146,6 +147,8 @@ export interface LibraryBook {
   progress_label: string
   missing: boolean
   book_id: string | null
+  /** Made with the fake providers (development only). */
+  test_mode?: boolean
 }
 
 export interface FormatPresetInfo {
@@ -165,8 +168,34 @@ export interface StylePresetInfo {
   description: string
   palette: string[]
   sample: string | null
+  /** Where the sample picture is served from; null when there is none (the palette shows instead). */
+  sample_url?: string | null
   builtin: boolean
   user: boolean
+}
+
+/** What `GET/POST /books/{id}/preset-update` says about a book's copy of a preset. */
+export interface PresetUpdate {
+  kind: PresetKind
+  preset_id: string
+  preset_name: string
+  /** The preset still exists. */
+  exists: boolean
+  /** The preset is not what the book has. */
+  differs: boolean
+  changes: string[]
+  /** Why the book cannot take the preset, or null. */
+  blocked: string | null
+  applied: boolean
+  /** What updating makes out of date. */
+  stale: { characters: { id: string; name: string }[]; illustrations: { id: string; name: string }[] }
+  book?: BookPayload
+}
+
+/** `GET /books/{id}/step-status`: what the sidebar shows for Layout and Export. */
+export interface StepStatus {
+  layout: { status: 'done' | 'attention' | 'todo'; errors: number }
+  export: { status: 'done' | 'attention' | 'todo'; out_of_date: number }
 }
 
 export type PresetKind = 'format' | 'style'

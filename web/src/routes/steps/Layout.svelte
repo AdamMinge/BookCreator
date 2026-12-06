@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import { get } from 'svelte/store'
   import BubbleHandles from '../../components/BubbleHandles.svelte'
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
@@ -10,6 +10,7 @@
   import { api, ApiError } from '../../lib/api'
   import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
   import { fileUrl } from '../../lib/files'
+  import { focusTarget } from '../../lib/focus'
   import { isLive, runKey, runsFor } from '../../lib/stepRuns'
   import { TEMPLATE_NAMES } from '../../lib/templates'
   import { UndoStack } from '../../lib/undo'
@@ -486,14 +487,26 @@
     selectedId = pageId
   }
 
-  // An issue's link names what to look at: a page, or the picture on one.
+  // An issue's link names what to look at: a page (front matter too), a panel, or the picture on
+  // one. The page is selected, then the thing itself gets the focus.
+  const SHEET_OF_COVER: Record<string, string> = { cover: 'cover', 'back-cover': 'back-cover' }
   let focused: string | null = null
   $effect(() => {
     if (!focus || !view || !plan || focus === focused) return
     focused = focus
-    const [kind, id] = [focus.slice(0, focus.indexOf('/')), focus.slice(focus.indexOf('/') + 1)]
-    const page = kind === 'page' ? plan.pages.find((p) => p.id === id) : plan.pages.find((p) => p.panels.some((x) => x.illustration_id === id))
-    if (page) selectedId = page.id
+    const at = focus.indexOf('/')
+    const [kind, id] = [focus.slice(0, at), focus.slice(at + 1)]
+    let sheetId: string | undefined
+    if (kind === 'page') sheetId = view.pages.find((s) => s.page_id === id)?.page_id
+    else if (kind === 'panel') sheetId = plan.pages.find((p) => p.panels.some((x) => x.id === id))?.id
+    else if (kind === 'illustration') {
+      sheetId =
+        plan.pages.find((p) => p.panels.some((x) => x.illustration_id === id))?.id ??
+        view.pages.find((s) => s.page_id === SHEET_OF_COVER[id])?.page_id
+    }
+    if (!sheetId) return
+    selectedId = sheetId
+    void tick().then(() => focusTarget(focus))
   })
 
   const templates = $derived(book.spec.format.templates ?? Object.keys(TEMPLATE_NAMES))
@@ -555,6 +568,7 @@
               <button
                 type="button"
                 class="page-button"
+                data-focus="page/{entry.sheet.page_id}"
                 aria-current={entry.sheet.page_id === selectedId ? 'true' : undefined}
                 onclick={() => select(entry.sheet.page_id)}
               >
@@ -598,7 +612,8 @@
           {#each selectedPage.panels as panel, p (panel.id)}
             {@const picture = pictureOf(panel)}
             {@const where = selectedPage.panels.length > 1 ? `page ${n}, panel ${p + 1}` : `page ${n}`}
-            <section class="panel" aria-label="Panel {p + 1} of page {n}">
+            <section class="panel" aria-label="Panel {p + 1} of page {n}" data-focus="panel/{panel.id}" tabindex="-1">
+              <div class="picture" data-focus="illustration/{panel.illustration_id}" tabindex="-1">
               {#if picture && panel.crop}
                 <CropHandles
                   src={fileUrl(bookId, picture.path, 1024)}
@@ -615,6 +630,7 @@
               {:else}
                 <p class="muted nopicture"><strong>No picture yet</strong> <a href="#/book/{encodeURIComponent(bookId)}/illustrations?focus=illustration%2F{encodeURIComponent(panel.illustration_id)}">Make the pictures</a></p>
               {/if}
+              </div>
               {#if texts[panel.id]?.length}
                 <TextEditor
                   bind:beats={texts[panel.id]}

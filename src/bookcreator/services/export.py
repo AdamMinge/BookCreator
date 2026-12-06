@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from bookcreator.core.models import PagePlan
+from bookcreator.core.staleness import illustration_status
 from bookcreator.core.store import BookError
 from bookcreator.jobs.queue import JobError, JobRunning, TextWork
 from bookcreator.render.checks import check_book
@@ -117,6 +119,33 @@ async def start_export(book: OpenBook, draft: bool, formats: list[str]) -> str:
 
 def exports_view(book: OpenBook) -> dict[str, Any]:
     return {"exports": list_exports(book.store)}
+
+
+def step_status(book: OpenBook) -> dict[str, Any]:
+    """What the sidebar shows for Layout and Export, which the book's own files do not say.
+
+    Layout: "attention" when the checks report layout errors (text that does not fit, a page
+    that cannot be laid out), "done" when the pages are planned, every picture is chosen and
+    there are none, "todo" before that. Export: "done" when an up-to-date final export exists,
+    "attention" when exports exist and none of them is, "todo" with none. A draft is not the book."""
+    store = book.store
+    plan = store.load_revision("plan")
+    layout: dict[str, Any] = {"status": "todo", "errors": 0}
+    if isinstance(plan, PagePlan):
+        errors = sum(
+            1 for i in check_book(store, False) if i["step"] == "layout" and i["severity"] == "error"
+        )
+        chosen = all(illustration_status(store, i.id) != "missing" for i in plan.illustrations)
+        layout = {"status": "attention" if errors else ("done" if chosen else "todo"), "errors": errors}
+    exports = list_exports(store) if plan is not None else []
+    stale = sum(not e["up_to_date"] for e in exports)
+    if any(e["up_to_date"] and not e["draft"] for e in exports):
+        export = {"status": "done", "out_of_date": 0}
+    elif stale:
+        export = {"status": "attention", "out_of_date": stale}
+    else:
+        export = {"status": "todo", "out_of_date": 0}
+    return {"layout": layout, "export": export}
 
 
 # --------------------------------------------------------------------------- opening

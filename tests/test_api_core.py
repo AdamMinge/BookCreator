@@ -733,9 +733,14 @@ def test_preset_validation_and_builtin_delete(client):
 
 def test_preset_override_can_be_removed_again(client, ctx):
     style = next(s for s in client.get("/api/presets").json()["styles"] if s["id"] == "watercolor")
-    override = {k: v for k, v in style.items() if k not in ("builtin", "user")}
+    override = {k: v for k, v in style.items() if k not in ("builtin", "user", "sample_url")}
     override["name"] = "Changed"
-    client.put("/api/presets/style/watercolor", json=override)
+    refused = client.put("/api/presets/style/watercolor", json=override)  # a built-in is read-only
+    assert refused.status_code == 409 and refused.json()["code"] == "builtin_preset"
+    import yaml  # the override is a file the author drops into the presets folder
+
+    (ctx.presets_dir / "styles").mkdir(parents=True)
+    (ctx.presets_dir / "styles" / "watercolor.yaml").write_text(yaml.safe_dump(override), encoding="utf-8")
     changed = next(s for s in client.get("/api/presets").json()["styles"] if s["id"] == "watercolor")
     assert changed["name"] == "Changed" and changed["builtin"] and changed["user"]
     assert client.delete("/api/presets/style/watercolor").status_code == 200

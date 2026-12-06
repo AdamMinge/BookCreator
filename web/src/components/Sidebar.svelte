@@ -1,15 +1,20 @@
 <script lang="ts">
   import { STEPS, hrefFor } from '../lib/stores'
   import { STATUS_WORDS, stepInfo } from '../lib/steps'
-  import type { BookPayload, Step } from '../lib/types'
+  import type { BookPayload, Step, StepStatus } from '../lib/types'
 
-  let { bookId, step, book }: { bookId: string; step: Step; book: BookPayload } = $props()
+  let {
+    bookId,
+    step,
+    book,
+    stepStatus = null,
+  }: { bookId: string; step: Step; book: BookPayload; stepStatus?: StepStatus | null } = $props()
 </script>
 
 <nav class="sidebar" aria-label="Book steps">
   <ol>
     {#each STEPS as item, index (item.id)}
-      {@const info = stepInfo(book, item.id)}
+      {@const info = stepInfo(book, item.id, stepStatus)}
       <li>
         <a
           href={hrefFor({ name: 'book', id: bookId, step: item.id })}

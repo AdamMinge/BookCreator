@@ -31,6 +31,7 @@ class LibraryEntry:
     progress_label: str
     missing: bool
     content_pages: int | None = None  # None when the book cannot be read
+    test_mode: bool = False  # made with the fake providers (development only)
 
 
 def normalize_path(path: Path | str) -> Path:
@@ -81,6 +82,7 @@ def _entry(path: Path) -> LibraryEntry:
             progress_label=book_progress(store)["label"],
             missing=False,
             content_pages=store.spec.content_pages,
+            test_mode=store.state.test_mode,
         )
     except (BookError, OSError, ValidationError, ValueError) as exc:
         log.warning("Cannot read book %s: %s", path, exc)

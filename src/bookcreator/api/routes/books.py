@@ -113,6 +113,9 @@ def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[s
                 **overrides,
             )
             store = BookStore.create(folder, spec)
+            if ctx.fake_providers:  # nothing made in this book is real: say so, for good
+                store.state.test_mode = True
+                store.save_state()
         except OSError as exc:
             raise ApiError(500, "cannot_create", f"Cannot create {folder}: {exc.strerror}") from exc
         ctx.open_books[book_id] = OpenBook.open(store, ctx)

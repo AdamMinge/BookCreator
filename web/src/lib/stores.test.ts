@@ -7,6 +7,7 @@ describe('routes', () => {
     expect(parseRoute('#/')).toEqual({ name: 'library' })
     expect(parseRoute('#/settings')).toEqual({ name: 'settings' })
     expect(parseRoute('#/new')).toEqual({ name: 'new' })
+    expect(parseRoute('#/presets')).toEqual({ name: 'presets' })
     expect(parseRoute('#/book/moon-rabbit')).toEqual({ name: 'book', id: 'moon-rabbit', step: null })
     expect(parseRoute('#/book/moon-rabbit/pages')).toEqual({ name: 'book', id: 'moon-rabbit', step: 'pages' })
   })
@@ -36,6 +37,7 @@ describe('routes', () => {
   })
 
   it('builds hrefs', () => {
+    expect(hrefFor({ name: 'presets' })).toBe('#/presets')
     expect(hrefFor({ name: 'book', id: 'a', step: 'story' })).toBe('#/book/a/story')
     expect(hrefFor({ name: 'library' })).toBe('#/')
   })

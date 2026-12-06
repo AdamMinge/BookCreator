@@ -21,6 +21,11 @@
     error?: string | null
   } = $props()
 
+  // A sample picture that cannot be loaded gives way to the colours, like a style with no sample.
+  let broken = $state<Record<string, boolean>>({})
+  const sampleOf = (item: Item): string | null =>
+    'sample_url' in item && item.sample_url && !broken[item.id] ? item.sample_url : null
+
   function shape(item: Item): { w: number; h: number } | null {
     if (!('page_sizes' in item)) return null
     const size = item.page_sizes[item.default_page_size] ?? Object.values(item.page_sizes)[0]
@@ -36,6 +41,7 @@
   <div class="grid">
     {#each items as item (item.id)}
       {@const box = shape(item)}
+      {@const sample = sampleOf(item)}
       <label class="option" class:selected={item.id === value}>
         <input
           type="radio"
@@ -47,6 +53,8 @@
         <span class="thumb" aria-hidden="true">
           {#if box}
             <span class="page" style:width="{box.w}px" style:height="{box.h}px"></span>
+          {:else if sample}
+            <img src={sample} alt="" loading="lazy" onerror={() => (broken[item.id] = true)} />
           {:else if 'palette' in item}
             {#each item.palette.slice(0, 5) as colour}
               <span class="swatch" style:background={colour}></span>
@@ -127,6 +135,11 @@
     background: var(--surface);
     border: 1px solid var(--line-strong);
     box-shadow: 2px 2px 0 var(--line);
+  }
+  .thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .swatch {
     flex: 1 1 100%;

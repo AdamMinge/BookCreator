@@ -8,7 +8,7 @@
   import { DRAFT_ERROR_KEY, buildSpec, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
   import { focusTarget } from '../../lib/focus'
   import { FONTS, IMAGE_PROVIDERS, LOCAL_QUALITIES, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
-  import type { BookPayload, BookSpec, CleanupAnswer } from '../../lib/types'
+  import type { BookPayload, BookSpec, CleanupAnswer, PresetKind, PresetUpdate } from '../../lib/types'
   import { errorFor, type Errors } from '../../lib/validate'
 
   let {
@@ -146,6 +146,86 @@
     if (choice !== 'delete' || !asked) return
     const done = await cleanup(false, asked.paths) // only the pictures that were counted
     if (done) cleanupMessage = `Deleted ${plural(done.count)} (${sizeOf(done.bytes)}).`
+  }
+
+  // Based on a preset: the book keeps its own copy; only this button takes the preset's version.
+  const PRESET_WORDS: Record<PresetKind, string> = { style: 'art style', format: 'format' }
+  const CHANGE_WORDS: Record<string, string> = {
+    name: 'name',
+    description: 'description',
+    prompt: 'art style prompt',
+    avoid: 'things to avoid',
+    palette: 'palette',
+    openai_prompt: 'wording for OpenAI',
+    sample: 'sample picture',
+    bleed_mm: 'bleed',
+    safe_margin_mm: 'safe margin',
+    page_sizes: 'page sizes',
+    default_page_size: 'default page size',
+    templates: 'page templates',
+    kind: 'kind',
+    'typography.font': 'font',
+    'typography.body_pt': 'text size',
+    'typography.min_pt': 'smallest text size',
+    'typography.line_height': 'line height',
+  }
+  const changeWord = (key: string): string =>
+    CHANGE_WORDS[key] ?? (key.startsWith('local') ? 'local engine style (LoRA)' : key.startsWith('comic') ? 'comic panels' : key.startsWith('front_matter') ? 'pages around the story' : key)
+  const changeList = (changes: string[]): string => [...new Set(changes.map(changeWord))].join(', ')
+
+  let presetInfo = $state<Record<PresetKind, PresetUpdate | null>>({ style: null, format: null })
+  let presetAsk = $state<PresetUpdate | null>(null)
+  let presetError = $state<string | null>(null)
+  let presetWorking = $state(false)
+
+  async function loadPresetInfo(): Promise<void> {
+    for (const kind of ['style', 'format'] as const) {
+      try {
+        const info = await api.get<PresetUpdate>(`/books/${encodeURIComponent(bookId)}/preset-update/${kind}`)
+        presetInfo[kind] = info ?? null
+      } catch {
+        presetInfo[kind] = null // not knowing is not a reason to stop the form
+      }
+    }
+  }
+  onMount(() => void loadPresetInfo())
+
+  async function startPresetUpdate(kind: PresetKind): Promise<void> {
+    presetError = null
+    presetWorking = true
+    try {
+      await autosave.flush() // what was just typed is saved first, so that nothing is lost
+      const answer = await api.post<PresetUpdate>(`/books/${encodeURIComponent(bookId)}/preset-update`, { kind, dry_run: true })
+      if (answer) presetAsk = answer
+    } catch (e) {
+      presetError = e instanceof Error ? e.message : 'Could not look at the preset.'
+    } finally {
+      presetWorking = false
+    }
+  }
+
+  const staleCount = (a: PresetUpdate) => a.stale.characters.length + a.stale.illustrations.length
+
+  async function confirmPresetUpdate(choice: string): Promise<void> {
+    const asked = presetAsk
+    presetAsk = null
+    if (choice !== 'update' || !asked) return
+    presetWorking = true
+    try {
+      const done = await api.post<PresetUpdate>(`/books/${encodeURIComponent(bookId)}/preset-update`, { kind: asked.kind, dry_run: false })
+      if (done?.book) {
+        saved = done.book.spec
+        draft = toDraft(done.book.spec)
+        serverErrors = {}
+        autosave.reset()
+        onsaved(done.book)
+      }
+      await loadPresetInfo()
+    } catch (e) {
+      presetError = e instanceof Error ? e.message : 'Could not update from the preset.'
+    } finally {
+      presetWorking = false
+    }
   }
 </script>
 
@@ -358,7 +438,80 @@
     {#if cleanupMessage}<p class="cleanup-note" role="status">{cleanupMessage}</p>{/if}
     {#if cleanupError}<p class="reload-error" role="alert">{cleanupError}</p>{/if}
   </fieldset>
+
+  <fieldset disabled={readOnly}>
+    <legend><h2>Presets</h2></legend>
+    <p class="muted note">
+      This book keeps its own copy of its format and art style. Changing or deleting the preset never changes it; Update from preset
+      takes the preset's current version, after telling you what that would make out of date.
+    </p>
+    {#each ['format', 'style'] as const as kind (kind)}
+      {@const info = presetInfo[kind]}
+      {@const mine = kind === 'style' ? saved.style : saved.format}
+      <div class="based">
+        <p>
+          <strong>{kind === 'style' ? 'Art style' : 'Format'}: {mine.name}</strong>
+          <span class="muted">based on the preset “{mine.id}”.</span>
+          {#if info && !info.exists}
+            <span>The preset no longer exists. This book keeps its own copy.</span>
+          {:else if info && info.differs}
+            <span class="changed">The preset has changed since this book took its copy.</span>
+          {:else if info}
+            <span>This book matches its preset.</span>
+          {/if}
+        </p>
+        <button
+          type="button"
+          class="btn small"
+          aria-label="Update {PRESET_WORDS[kind]} from preset"
+          disabled={readOnly || presetWorking || !info || !info.exists || !info.differs}
+          onclick={() => startPresetUpdate(kind)}
+        >
+          Update from preset
+        </button>
+      </div>
+    {/each}
+    {#if presetError}<p class="reload-error" role="alert">{presetError}</p>{/if}
+  </fieldset>
 </form>
+
+{#if presetAsk}
+  {@const asked = presetAsk}
+  {#if asked.blocked}
+    <ConfirmDialog
+      title="This book cannot take that {PRESET_WORDS[asked.kind]}"
+      message={asked.blocked}
+      dismissId="close"
+      onchoose={confirmPresetUpdate}
+      choices={[{ id: 'close', label: 'Close' }]}
+    />
+  {:else}
+    {@const count = staleCount(asked)}
+    <ConfirmDialog
+      title="Update the {PRESET_WORDS[asked.kind]} from its preset?"
+      message="The book takes “{asked.preset_name}” as it is now. Nothing is deleted."
+      dismissId="keep"
+      onchoose={confirmPresetUpdate}
+      choices={[
+        { id: 'keep', label: 'Keep this book as it is' },
+        { id: 'update', label: count === 0 ? 'Update' : `Update and mark ${count} ${count === 1 ? 'item' : 'items'} out of date`, kind: 'primary' },
+      ]}
+    >
+      <div class="preset-ask">
+        {#if asked.changes.length > 0}<p>Changes: {changeList(asked.changes)}.</p>{/if}
+        {#if count === 0}
+          <p>Nothing will go out of date.</p>
+        {:else}
+          <p>These will be marked out of date, so you can make them again or keep them as they are:</p>
+          <ul>
+            {#each asked.stale.characters as c (c.id)}<li>{c.name} (character references)</li>{/each}
+            {#each asked.stale.illustrations as i (i.id)}<li>{i.name} (picture)</li>{/each}
+          </ul>
+        {/if}
+      </div>
+    </ConfirmDialog>
+  {/if}
+{/if}
 
 {#if cleanupAsk}
   <ConfirmDialog
@@ -411,6 +564,32 @@
   }
   .cleanup-note {
     margin: 0.7rem 0 0;
+  }
+  .based {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.5rem 0;
+    border-top: 1px solid var(--line);
+  }
+  .based p {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.6rem;
+  }
+  .changed {
+    color: var(--attention);
+    font-weight: 600;
+  }
+  .preset-ask {
+    display: grid;
+    gap: 0.4rem;
+  }
+  .preset-ask p,
+  .preset-ask ul {
+    margin: 0;
   }
   .ages {
     display: grid;

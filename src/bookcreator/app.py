@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
@@ -9,6 +10,8 @@ import secrets
 import socket
 import threading
 import time
+import traceback
+from datetime import datetime
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -142,15 +145,42 @@ class CloseGuard:
         self._confirmed = False
 
     def on_closing(self) -> bool:
-        """The `closing` handler. False cancels the close."""
-        if self._confirmed or not self.ctx.has_active_jobs():
+        """The `closing` handler. False cancels the close.
+
+        Every call is logged at debug level (see `_log_closing`): in earlier testing the window
+        closed by itself while idle, and the log says who asked, when and what was decided."""
+        if self._confirmed:
+            self._log_closing(True, "confirmed by the app (the answer to its own question)")
+            return True
+        if not self.ctx.has_active_jobs():
+            self._log_closing(True, "nothing is running")
             return True
         with self._lock:
             if self._asking:  # the question is already on screen
+                self._log_closing(False, "work is running and the question is already on screen")
                 return False
             self._asking = True
+        self._log_closing(False, "work is running; asking the page what to do")
         self._in_thread(self._ask)
         return False
+
+    @staticmethod
+    def _log_closing(allowed: bool, reason: str) -> None:
+        """One debug record per `closing` event: a timestamp, the decision and a short stack."""
+        if not log.isEnabledFor(logging.DEBUG):
+            return
+        stack = " <- ".join(
+            f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+            for frame in reversed(traceback.extract_stack(limit=8)[:-2])
+        )
+        log.debug(
+            "closing event at %s: %s (%s); thread %s; stack: %s",
+            datetime.now().astimezone().isoformat(timespec="milliseconds"),
+            "allowed" if allowed else "cancelled",
+            reason,
+            threading.current_thread().name,
+            stack,
+        )
 
     @staticmethod
     def _in_thread(target: Callable[[], None]) -> None:
@@ -196,12 +226,28 @@ def configure_qt_environment() -> None:
     os.environ.setdefault("QT_QPA_PLATFORMTHEME", "generic")
 
 
-def main() -> None:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="bookcreator", description="Make picture books and comics with AI.")
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="log what the app does at debug level, including every window close event",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.debug:
+        # to stderr (the terminal the app was started from): timestamps are in the records
+        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logging.getLogger("bookcreator").setLevel(logging.DEBUG)
     configure_qt_environment()  # before Qt is imported or started
     import webview  # imported here: it loads Qt, which tests and the API never need
 
     ctx = default_context()
     server = start_server(ctx)
+    log.debug("serving on %s", server.url)  # no token: it would end up in a log
     try:
         dialogs = getattr(webview, "FileDialog", None)
         api = DesktopApi(dialogs.FOLDER if dialogs else webview.FOLDER_DIALOG)
@@ -212,6 +258,7 @@ def main() -> None:
         window.events.closing += CloseGuard(window, ctx).on_closing
         webview.start(gui="qt")
     finally:
+        log.debug("the window is gone; shutting down")
         ctx.shutdown()
         server.stop()
 

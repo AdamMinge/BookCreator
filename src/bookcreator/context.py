@@ -146,14 +146,24 @@ def default_context(config_dir: Path | None = None) -> AppContext:
         presets_dir=config_dir / "presets",
     )
     if os.environ.get(FAKE_PROVIDERS_ENV) == "1":
-        from bookcreator.testing.fake_providers import fake_image_provider, fake_text_backend
-
         log.warning(
             "%s=1: using FAKE providers for text and images. Development only: nothing real is "
             "generated.",
             FAKE_PROVIDERS_ENV,
         )
-        ctx.text_factory = fake_text_backend
-        ctx.image_factory = fake_image_provider
-        ctx.fake_providers = True
+        use_fake_providers(ctx)
+    return ctx
+
+
+def use_fake_providers(ctx: AppContext) -> AppContext:
+    """Swap in the fake text and image providers (no keys, no GPU, no cost) and mark the context
+    as in test mode, so that the UI says so and the books made in it are marked.
+
+    Development only. The environment switch is read in `default_context` and nowhere else; the
+    end-to-end server (`bookcreator.testing.serve`) calls this itself."""
+    from bookcreator.testing.fake_providers import fake_image_provider, fake_text_backend
+
+    ctx.text_factory = fake_text_backend
+    ctx.image_factory = fake_image_provider
+    ctx.fake_providers = True
     return ctx

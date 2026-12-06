@@ -414,6 +414,57 @@ describe('Layout', () => {
   })
 })
 
+// ------------------------------------------------------------------ focus targets (issue links)
+
+describe('Layout focus targets', () => {
+  const target = (name: string) => document.querySelector<HTMLElement>(`[data-focus="${name}"]`)
+
+  async function open(focus: string | null = null) {
+    vi.mocked(api.get).mockResolvedValue(view())
+    vi.mocked(api.text).mockResolvedValue(HTML)
+    render(Layout, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn(), focus })
+    await screen.findByRole('heading', { name: 'Layout' })
+    await screen.findByRole('list', { name: 'Pages' })
+  }
+
+  it('marks every page, front matter included, and every panel as a target', async () => {
+    await open()
+    for (const id of ['cover', 'title-page', 'page-1', 'page-2', 'page-3']) {
+      expect(target(`page/${id}`), id).not.toBeNull()
+    }
+    await waitFor(() => expect(target('panel/panel-1')).not.toBeNull())
+    expect(target('illustration/ill-1')).not.toBeNull()
+  })
+
+  it('a link to a front-matter page selects that sheet and puts the focus on it', async () => {
+    await open('page/title-page')
+    await waitFor(() => expect(api.text).toHaveBeenCalledWith('/books/moon-rabbit/preview?page=2'))
+    const button = screen.getByRole('button', { name: /Title page/ })
+    expect(button).toHaveAttribute('aria-current', 'true')
+    await waitFor(() => expect(button).toHaveFocus())
+  })
+
+  it('a link to the cover selects the cover', async () => {
+    await open('page/cover')
+    await waitFor(() => expect(screen.getByRole('button', { name: /Cover/ })).toHaveAttribute('aria-current', 'true'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /Cover/ })).toHaveFocus())
+  })
+
+  it('a link to a panel or a picture selects its page and focuses the thing itself', async () => {
+    await open('panel/panel-2')
+    await waitFor(() => expect(screen.getByRole('button', { name: /Page 2/ })).toHaveAttribute('aria-current', 'true'))
+    await waitFor(() => expect(target('panel/panel-2')).toHaveFocus())
+    cleanup()
+    await open('illustration/ill-2')
+    await waitFor(() => expect(target('illustration/ill-2')).toHaveFocus())
+  })
+
+  it('a target that is not in the book leaves the first page selected', async () => {
+    await open('page/page-99')
+    expect(screen.getByRole('button', { name: /Page 1/ })).toHaveAttribute('aria-current', 'true')
+  })
+})
+
 // ------------------------------------------------------------------------ comic bubbles
 
 const bubbleOf = (id: number, over: Partial<PlanBubble> = {}): PlanBubble => ({

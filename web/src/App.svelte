@@ -7,6 +7,7 @@
   import Book from './routes/Book.svelte'
   import Library from './routes/Library.svelte'
   import NewBook from './routes/NewBook.svelte'
+  import PresetEditor from './routes/PresetEditor.svelte'
   import Settings from './routes/Settings.svelte'
 </script>
 
@@ -17,6 +18,7 @@
     </a>
     <nav aria-label="Main">
       <a href="#/" aria-current={$route.name === 'library' ? 'page' : undefined}>Library</a>
+      <a href="#/presets" aria-current={$route.name === 'presets' ? 'page' : undefined}>Presets</a>
       <a href="#/settings" aria-current={$route.name === 'settings' ? 'page' : undefined}>Settings</a>
     </nav>
   </header>
@@ -26,6 +28,8 @@
       <div class="scroll"><Library /></div>
     {:else if $route.name === 'new'}
       <div class="scroll"><NewBook /></div>
+    {:else if $route.name === 'presets'}
+      <div class="scroll"><PresetEditor /></div>
     {:else if $route.name === 'settings'}
       <div class="scroll"><Settings /></div>
     {:else}

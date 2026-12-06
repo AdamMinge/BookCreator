@@ -1,0 +1,229 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, type Locator, type Page } from '@playwright/test'
+import { DATA_DIR, TOKEN } from './settings.ts'
+
+export const bookIdOf = (page: Page): string => {
+  const match = /#\/book\/([^/?]+)/.exec(page.url())
+  if (!match) throw new Error(`Not on a book: ${page.url()}`)
+  return decodeURIComponent(match[1])
+}
+
+/** Opens the app the way the desktop window does: once with the token, which sets the cookie. */
+export async function openApp(page: Page): Promise<void> {
+  await page.goto(`/?token=${TOKEN}`)
+  await expect(page.getByRole('heading', { name: 'Your books' })).toBeVisible()
+  // the server runs on fake providers, and says so
+  await expect(page.getByRole('status').filter({ hasText: 'Test mode: fake providers' })).toBeVisible()
+}
+
+export async function createBook(
+  page: Page,
+  options: { title: string; pages: number; format: RegExp; style?: RegExp; language?: string },
+): Promise<string> {
+  await page.getByRole('link', { name: /New book/ }).click()
+  await page.getByLabel('Title', { exact: true }).fill(options.title)
+  await page.getByLabel('Language').fill(options.language ?? 'pl')
+  await page.getByLabel('Number of story pages').fill(String(options.pages))
+  await page.getByRole('radio', { name: options.format }).check({ force: true })
+  if (options.style) await page.getByRole('radio', { name: options.style }).check({ force: true })
+  await page.getByRole('button', { name: 'Create book' }).click()
+  await expect(page).toHaveURL(/#\/book\/[^/]+\/characters/)
+  return bookIdOf(page)
+}
+
+export async function step(page: Page, name: string): Promise<void> {
+  await page.getByRole('navigation', { name: 'Book steps' }).getByRole('link', { name: new RegExp(`^${name}`) }).click()
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
+}
+
+const card = (page: Page, name: string): Locator => page.getByRole('article', { name, exact: true })
+
+export async function addCharacter(page: Page, name: string, description: string): Promise<void> {
+  await page.getByLabel('New character').fill(name)
+  await page.getByRole('button', { name: 'Add character' }).click()
+  const who = card(page, name)
+  await expect(who).toBeVisible()
+  const field = who.getByLabel('What they look like')
+  await field.fill(description)
+  await field.blur()
+}
+
+/** Designs, views and approval for one character: every choice is made, nothing is automatic. */
+export async function approveCharacter(page: Page, name: string): Promise<void> {
+  const who = card(page, name)
+  await who.getByRole('button', { name: 'Generate designs' }).click()
+  const design = who.getByRole('button', { name: 'Choose design 1', exact: true })
+  await expect(design).toBeVisible()
+  await design.click()
+  await expect(design).toHaveAttribute('aria-pressed', 'true')
+  await who.getByRole('button', { name: 'Generate views from the chosen design' }).click()
+  for (const view of ['face view', 'full body view', 'three-quarter view']) {
+    const pick = who.getByRole('button', { name: `Choose ${view} 1`, exact: true })
+    await expect(pick).toBeVisible()
+    await pick.click()
+    await expect(pick).toHaveAttribute('aria-pressed', 'true')
+  }
+  await who.getByRole('button', { name: 'Approve references' }).click()
+  await expect(who.getByText('Approved', { exact: true }).first()).toBeVisible()
+}
+
+export async function writeStory(page: Page): Promise<void> {
+  await step(page, 'Story')
+  await page.getByLabel('Premise').fill('Two friends find a kite and follow it to the moon.')
+  await page.getByLabel('Tone').fill('warm')
+  await page.getByRole('button', { name: 'Generate outline' }).click()
+  await expect(page.getByRole('textbox', { name: 'Outline, beat 1' })).toBeVisible()
+  await page.getByRole('button', { name: 'Write story' }).click()
+  await expect(page.getByRole('textbox', { name: 'Narration, beat 1' })).toBeVisible()
+  await page.getByRole('button', { name: 'Approve story' }).click()
+  await expect(page.getByRole('region', { name: 'Approval' }).getByText('Approved', { exact: true })).toBeVisible()
+}
+
+export async function planPages(page: Page, count: number): Promise<void> {
+  await step(page, 'Pages')
+  await page.getByRole('button', { name: 'Plan pages' }).click()
+  await expect(page.getByRole('textbox', { name: /^Picture description, page 1/ }).first()).toBeVisible()
+  await expect(page.getByRole('list', { name: 'Pages' }).getByRole('listitem')).toHaveCount(count)
+  await page.getByRole('button', { name: 'Approve pages' }).click()
+  await expect(page.getByRole('region', { name: 'Approval' }).getByText('Approved', { exact: true })).toBeVisible()
+}
+
+const illustrationCards = (page: Page): Locator => page.locator('article[data-focus^="illustration/"]')
+
+/** Opens every picture that has versions but no choice, and chooses the first version. */
+export async function chooseVersions(page: Page): Promise<number> {
+  const names = await illustrationCards(page).evaluateAll((els) =>
+    els
+      .filter((el) => el.textContent?.includes('Choose one'))
+      .map((el) => el.getAttribute('aria-label') ?? ''),
+  )
+  for (const name of names) {
+    await page.getByRole('button', { name: `Open ${name}`, exact: true }).click()
+    const detail = page.getByRole('region', { name: `${name} in detail` })
+    const pick = detail.getByRole('button', { name: 'Choose version 1', exact: true })
+    await expect(pick).toBeVisible()
+    await pick.click()
+    await expect(pick).toHaveAttribute('aria-pressed', 'true')
+    await detail.getByRole('button', { name: 'Close' }).click()
+  }
+  return names.length
+}
+
+async function confirmBatch(page: Page): Promise<void> {
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: /^(Make \d+ images?|Approve and generate)$/ }).click()
+  await expect(dialog).toBeHidden()
+}
+
+/** The pilot, marked OK once every pilot scene has a choice, then the rest of the book. */
+export async function makePictures(page: Page, total: number): Promise<void> {
+  await step(page, 'Illustrations')
+  await page.getByRole('button', { name: 'Generate pilot' }).click()
+  await confirmBatch(page)
+  await expect(page.getByText('Choose one', { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'Making pictures' })).toBeHidden()
+  // the pilot scenes arrive one by one: choose what is there until the pilot may be marked OK
+  await expect(async () => {
+    await chooseVersions(page)
+    await page.getByRole('button', { name: 'The pilot looks right' }).click()
+    await expect(page.getByText('Pilot marked OK')).toBeVisible({ timeout: 1500 })
+  }).toPass({ timeout: 30_000 })
+  await page.getByRole('button', { name: 'Generate all' }).click()
+  await confirmBatch(page)
+  await expect(page.getByRole('status').filter({ hasText: 'Making pictures' })).toBeHidden()
+  await expect.poll(async () => illustrationCards(page).evaluateAll((els) => els.filter((el) => el.textContent?.includes('Choose one')).length)).toBeGreaterThan(0)
+  await chooseVersions(page)
+  await expect(page.getByText('Chosen', { exact: true })).toHaveCount(total)
+}
+
+/** Going back: change what a character looks like and see which pictures it makes out of date. */
+export async function goBackAndChangeACharacter(page: Page, name: string): Promise<void> {
+  await step(page, 'Characters')
+  const who = card(page, name)
+  const field = who.getByLabel('What they look like')
+  await field.fill('A tall child with a bright red scarf and curly hair')
+  await field.blur()
+  await expect(who.getByRole('status').filter({ hasText: 'changed after these references were approved' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Book steps' }).getByRole('link', { name: /^Characters/ })).toContainText('1 stale')
+  // the character is drawn again from the new description and approved again, so that new
+  // pictures may use it (approving the old pictures would leave them out of date)
+  await who.getByRole('button', { name: 'Generate designs' }).click()
+  const designs = who.getByRole('button', { name: /^Choose design \d+$/ })
+  await expect(designs).toHaveCount(6)
+  await designs.last().click()
+  await who.getByRole('button', { name: 'Generate views from the chosen design' }).click()
+  for (const view of ['face view', 'full body view', 'three-quarter view']) {
+    const picks = who.getByRole('button', { name: new RegExp(`^Choose ${view} \\d+$`) })
+    await expect(picks).toHaveCount(2)
+    await picks.last().click()
+    await expect(picks.last()).toHaveAttribute('aria-pressed', 'true')
+  }
+  await who.getByRole('button', { name: 'Approve references' }).click()
+  await expect(who.getByText('Approved', { exact: true }).first()).toBeVisible()
+
+  await step(page, 'Illustrations')
+  const stale = illustrationCards(page).filter({ hasText: 'Out of date' })
+  await expect(stale.first()).toBeVisible()
+  const count = await stale.count()
+  expect(count).toBeGreaterThanOrEqual(2)
+  const names = await stale.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? ''))
+
+  // regenerate the first one: a new version, chosen by the author
+  const [first, ...others] = names
+  await page.getByRole('button', { name: `Open ${first}`, exact: true }).click()
+  const detail = page.getByRole('region', { name: `${first} in detail` })
+  await detail.getByRole('button', { name: 'Generate more' }).click()
+  await confirmBatch(page)
+  const fresh = detail.getByRole('button', { name: 'Choose version 4', exact: true })
+  await expect(fresh).toBeVisible()
+  await fresh.click()
+  await expect(detail.getByRole('button', { name: 'Accept as is' })).toBeHidden()
+  await detail.getByRole('button', { name: 'Close' }).click()
+  await expect(card(page, first)).toContainText('Chosen')
+
+  // and keep the others as they are
+  for (const other of others) {
+    await page.getByRole('button', { name: `Open ${other}`, exact: true }).click()
+    const open = page.getByRole('region', { name: `${other} in detail` })
+    await open.getByRole('button', { name: 'Accept as is' }).click()
+    await expect(open).toContainText('Accepted as is')
+    await open.getByRole('button', { name: 'Close' }).click()
+  }
+  await expect(illustrationCards(page).filter({ hasText: 'Out of date' })).toHaveCount(0)
+  await expect(card(page, first)).toBeVisible()
+}
+
+export async function exportBook(page: Page): Promise<string> {
+  await step(page, 'Export')
+  await page.getByRole('button', { name: 'Export the book' }).click()
+  const exports = page.getByRole('list', { name: 'Exports' })
+  await expect(exports.getByRole('listitem').first()).toContainText('Up to date')
+  await expect(exports.getByRole('button', { name: 'Open the PDF' })).toBeVisible()
+  return exportedPdf(bookIdOf(page))
+}
+
+/** The PDF of the newest export in the book's folder (the files are the evidence, not the UI). */
+export function exportedPdf(bookId: string): string {
+  const exports = join(DATA_DIR, 'books', bookId, 'exports')
+  const folders = readdirSync(exports).filter((n) => !n.startsWith('.')).sort()
+  expect(folders.length).toBeGreaterThan(0)
+  const pdf = join(exports, folders[folders.length - 1], 'book.pdf')
+  const found = readdirSync(join(exports, folders[folders.length - 1])).find((n) => n.endsWith('.pdf'))
+  expect(found, `a PDF in ${folders[folders.length - 1]}`).toBeTruthy()
+  return existsSync(pdf) ? pdf : join(exports, folders[folders.length - 1], found as string)
+}
+
+/** Number of pages and the text of a PDF, read with pypdf (a development dependency). */
+export function readPdf(path: string): { pages: number; text: string } {
+  const script = [
+    'import sys, json',
+    'from pypdf import PdfReader',
+    'r = PdfReader(sys.argv[1])',
+    'print(json.dumps({"pages": len(r.pages), "text": " ".join(p.extract_text() for p in r.pages)}))',
+  ].join('\n')
+  const out = execFileSync('uv', ['run', 'python', '-I', '-c', script, path], { cwd: join(import.meta.dirname, '..', '..'), encoding: 'utf8' })
+  return JSON.parse(out.trim().split('\n').pop() as string)
+}
