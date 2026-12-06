@@ -479,6 +479,87 @@ def export_to(book, tmp_path, cid="max", name="max.zip") -> Path:
     return dest
 
 
+# --------------------------------------------- the provider an approval is made under
+
+
+class OpenAIProvider(VaryingImageProvider):
+    name = "openai"  # what a real OpenAI run writes into a picture's metadata
+
+
+class LocalProvider(VaryingImageProvider):
+    name = "local"
+
+
+def use_provider(book, name, provider=None):
+    """Switch the book's image provider (and, when given, what makes the pictures)."""
+    spec = book.store.spec.model_copy(deep=True)
+    spec.generation.image_provider = name
+    book.store.save_spec(spec)
+    if provider is not None:
+        book.ctx.image_factory = lambda spec, secrets: provider
+
+
+@pytest.fixture
+def photo_book(tmp_path):
+    """An OpenAI book whose Max has a photo he does not share with OpenAI."""
+    book = make_book(tmp_path, provider=OpenAIProvider())
+    use_provider(book, "openai")
+    characters.create_character(book, {"name": "Max", "description": "A tall boy with red hair"})
+    characters.add_photo(book, "max", "me.png", png_bytes("tan"))
+    yield book
+    book.close()
+
+
+def test_approval_records_the_provider_the_design_was_made_with(photo_book):
+    book = photo_book
+    designs = make_designs(book)
+    use_provider(book, "local", LocalProvider())  # switched before approving
+    make_views(book, designs[1].id)  # the views are made locally, the design was not
+    select_views(book)
+    characters.approve_references(book, "max")
+    reference = book.store.state.references["max"]
+    assert reference.provider == "openai"
+    assert references_status(book.store, "max") == "fresh"
+    use_provider(book, "openai", OpenAIProvider())
+    assert references_status(book.store, "max") == "fresh"
+
+
+def test_references_made_locally_stay_fresh_when_the_book_switches_to_openai(photo_book):
+    book = photo_book
+    use_provider(book, "local", LocalProvider())
+    approved(book)  # the photo is used locally
+    assert book.store.state.references["max"].provider == "local"
+    assert references_status(book.store, "max") == "fresh"
+    use_provider(book, "openai", OpenAIProvider())  # Max does not share photos with OpenAI
+    assert references_status(book.store, "max") == "fresh"
+
+
+def test_an_approval_from_an_older_design_is_stale_and_still_records_the_provider(photo_book):
+    book = photo_book
+    designs = make_designs(book)
+    characters.update_character(book, "max", {"description": "A tall boy with a blue beard"})
+    make_views(book, designs[1].id)  # views of the new description from the old design
+    select_views(book)
+    use_provider(book, "local", LocalProvider())
+    characters.approve_references(book, "max")
+    assert book.store.state.references["max"].provider == "openai"
+    assert references_status(book.store, "max") == "stale"
+
+
+def test_an_imported_character_records_the_provider_of_the_book_it_joins(photo_book, tmp_path):
+    approved(photo_book)
+    dest = export_to(photo_book, tmp_path)
+    other = make_book(tmp_path, "other")
+    try:
+        use_provider(other, "local")
+        characters.import_character(other, dest)
+        assert other.store.state.references["max"].provider == "local"
+        use_provider(other, "openai")
+        assert references_status(other.store, "max") == "fresh"
+    finally:
+        other.close()
+
+
 def test_export_needs_approved_references(book, tmp_path):
     with pytest.raises(BookError, match="approved"):
         characters.export_character(book, "max", tmp_path / "x.zip")
