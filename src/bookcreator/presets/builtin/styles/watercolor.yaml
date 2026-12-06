@@ -7,7 +7,7 @@ prompt: >-
   unpainted white highlights, muted warm palette with airy light.
 avoid: digital gloss, hard vector edges, heavy black outlines, photorealism, text, watermark
 palette: ["#a8d0e0", "#f2c6a0", "#b5d6a7", "#e8a6b4", "#7a6c9c"]
-sample: null
+sample: samples/watercolor.png
 local: {}
 openai_prompt: ""
 version: 1

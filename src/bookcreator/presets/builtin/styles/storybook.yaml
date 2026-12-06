@@ -7,7 +7,7 @@ prompt: >-
   detailed settings, harmonious earthy colours and a hint of nostalgia.
 avoid: photorealism, neon colours, glossy 3D, harsh shadows, text, watermark
 palette: ["#d9a066", "#8fae7e", "#c8553d", "#f1e3c6", "#4a5d7e"]
-sample: null
+sample: samples/storybook.png
 local: {}
 openai_prompt: ""
 version: 1

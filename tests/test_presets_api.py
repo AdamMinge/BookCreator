@@ -187,7 +187,9 @@ def test_the_editor_and_the_engine_share_one_rule(client):
 
 def test_a_sample_is_served_only_when_the_file_exists(client, ctx):
     copy = duplicate(client, "style", "storybook")
-    assert copy["sample_url"] is None
+    assert copy["sample_url"] == "/api/presets/samples/storybook.png"  # the built-in's own picture
+    client.put(f"/api/presets/style/{copy['id']}", json={**body_of(copy), "sample": None})
+    assert listed(client, "style", copy["id"])["sample_url"] is None
     samples = ctx.presets_dir / "samples"
     samples.mkdir(parents=True)
     (samples / "mine.png").write_bytes(png("red"))

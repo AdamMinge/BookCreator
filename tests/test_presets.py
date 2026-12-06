@@ -30,7 +30,7 @@ def test_builtins_load(tmp_path):
     ]
     assert by_id["a4-picture-book"].templates == by_id["square-picture-book"].templates
     assert by_id["a4-comic"].templates == ["comic_1", "comic_2", "comic_3", "comic_4"]
-    assert all(s.sample is None for s in styles)
+    assert all(s.sample == f"samples/{s.id}.png" for s in styles)
 
 
 def test_user_preset_overrides_and_appears(tmp_path):

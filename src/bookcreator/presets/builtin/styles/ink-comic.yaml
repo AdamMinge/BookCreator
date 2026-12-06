@@ -7,7 +7,7 @@ prompt: >-
   camera angles, strong silhouettes and clear readable action.
 avoid: photorealism, soft blurry painting, text, speech bubbles, captions, watermark
 palette: ["#1b1b1f", "#e63946", "#f4d35e", "#2a9d8f", "#f1faee"]
-sample: null
+sample: samples/ink-comic.png
 local: {}
 openai_prompt: ""
 version: 1
