@@ -124,8 +124,19 @@ def test_selection_can_be_undone(client, ctx, book_id):
     for chosen in ids:
         client.post(url(book_id, "select"), json={"target": f"design/{cid}", "candidate_id": chosen})
     assert ctx.open_books[book_id].store.state.selections[f"design/{cid}"] == ids[1]
-    undone = client.post(url(book_id, "undo-selection")).json()
+    other = add_max(client, book_id)
+    client.post(url(book_id, f"characters/{other}/designs"), json={"count": 1})
+    wait(ctx, book_id)
+    mine = client.get(url(book_id, "candidates"), params={"target": f"design/{other}"}).json()["candidates"][0]["id"]
+    client.post(url(book_id, "select"), json={"target": f"design/{other}", "candidate_id": mine})
+    # undo what the button names: the other character's later choice stays
+    undone = client.post(url(book_id, "undo-selection"), json={"target": f"design/{cid}"}).json()
     assert undone["state"]["selections"][f"design/{cid}"] == ids[0]
+    assert undone["state"]["selections"][f"design/{other}"] == mine
+    assert client.post(url(book_id, "undo-selection"), json={"target": "bogus"}).status_code == 400
+    assert client.post(url(book_id, "undo-selection"), json={"target": f"design/{other}", "x": 1}).status_code == 422
+    undone = client.post(url(book_id, "undo-selection")).json()  # no body: the latest, as before
+    assert f"design/{other}" not in undone["state"]["selections"]
     assert client.post(url(book_id, "select"), json={"target": f"design/{cid}", "candidate_id": "cnope"}).status_code == 400
     assert client.get(url(book_id, "candidates"), params={"target": "bogus"}).status_code == 400
 

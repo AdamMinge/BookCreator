@@ -26,7 +26,7 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import ValidationError
 
 from bookcreator.core.models import Character, Target
@@ -132,6 +132,28 @@ def _decode_image(data: bytes, what: str, formats: tuple[str, ...]) -> tuple[str
         raise BookError(f"{what} is not a readable image.") from None
 
 
+def _clean_encode(pixels: Image.Image, fmt: str) -> bytes:
+    """Encode `pixels` afresh in `fmt` with only the picture in it: no EXIF, XMP, text chunks or
+    comments (the colour profile is kept). Whatever came with the original file is dropped."""
+    icc = pixels.info.get("icc_profile")
+    if pixels.mode == "P" and "transparency" in pixels.info:
+        pixels = pixels.convert("RGBA")  # keep transparent areas transparent
+    if fmt == "JPEG" and pixels.mode not in ("L", "RGB"):
+        pixels = pixels.convert("RGB")
+    elif fmt != "JPEG" and pixels.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16"):
+        pixels = pixels.convert("RGBA" if "A" in pixels.mode else "RGB")
+    clean = Image.new(pixels.mode, pixels.size)
+    clean.paste(pixels)
+    if pixels.mode == "P" and pixels.getpalette():
+        clean.putpalette(pixels.getpalette())
+    out = io.BytesIO()
+    options: dict[str, Any] = {"icc_profile": icc} if icc else {}
+    if fmt == "JPEG":
+        options.update(quality=95)
+    clean.save(out, fmt, **options)
+    return out.getvalue()
+
+
 # ------------------------------------------------------------------ the cards
 
 
@@ -205,11 +227,15 @@ def add_photo(book: OpenBook, character_id: str, filename: str, data: bytes) -> 
     name = Path(filename or "photo").name or "photo"
     if len(data) > MAX_PHOTO_BYTES:
         raise BookError(f"{name} is too large (the limit is {MAX_PHOTO_BYTES // 2**20} MB).")
-    fmt, _ = _decode_image(data, name, ("PNG", "JPEG", "WEBP"))
+    fmt, pixels = _decode_image(data, name, ("PNG", "JPEG", "WEBP"))
+    # A photo of a family member carries a camera's EXIF (where, when, who). Neither the book nor
+    # OpenAI gets it: the picture is turned upright, then encoded again with nothing else in it,
+    # and stored under a neutral name (the original file name can hold a name too).
+    clean = _clean_encode(ImageOps.exif_transpose(pixels), fmt)
     suffix = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp"}[fmt]
     with tempfile.TemporaryDirectory() as scratch:
-        source = Path(scratch) / f"{Path(name).stem}{suffix}"
-        source.write_bytes(data)
+        source = Path(scratch) / f"photo-{_sha256(clean)[:10]}{suffix}"
+        source.write_bytes(clean)
         rel = book.store.import_photo(character_id, source)
     if rel not in character.photos:
         _replace_character(book, character.model_copy(update={"photos": [*character.photos, rel]}))
@@ -480,12 +506,10 @@ def import_character(book: OpenBook, src: Path) -> str:
     images: dict[str, bytes] = {}
     for role in REFERENCE_ROLES:
         data = entries[f"references/{role}.png"]
-        fmt, pixels = _decode_image(data, f"The {role} picture", ("PNG", "JPEG"))
-        if fmt != "PNG":
-            out = io.BytesIO()
-            pixels.convert("RGBA" if "A" in pixels.mode else "RGB").save(out, "PNG")
-            data = out.getvalue()
-        images[role] = data
+        _, pixels = _decode_image(data, f"The {role} picture", ("PNG", "JPEG"))
+        # Every picture is encoded again as a plain PNG, so nothing a stranger put in the file
+        # (text chunks, EXIF, a trailer) reaches the book or, later, OpenAI.
+        images[role] = _clean_encode(pixels, "PNG")
 
     store = book.store
     # Nothing has been written yet; from here on the only writes go through the store.

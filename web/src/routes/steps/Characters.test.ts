@@ -92,8 +92,32 @@ describe('Characters', () => {
 
     vi.mocked(api.post).mockResolvedValue(bookWith())
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/undo-selection')
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/undo-selection', { target: 'design/max' })
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument())
+  })
+
+  it('undoes the choice its own button names, not a later one in another card', async () => {
+    const zoe = { ...max, id: 'zoe', name: 'Zoe' }
+    const book = makePayload({
+      spec: makeSpec({ characters: [max, zoe] }),
+      statuses: { references: { max: 'missing', zoe: 'missing' }, illustrations: {} },
+    })
+    serve({
+      'design/max': list('design/max', ['m1'], null),
+      'design/zoe': list('design/zoe', ['z1'], null),
+    })
+    vi.mocked(api.post).mockResolvedValue(book)
+    show(book)
+    const [maxCard, zoeCard] = await screen.findAllByRole('article')
+    await userEvent.click(await within(maxCard).findByRole('button', { name: 'Choose design 1' }))
+    await userEvent.click(await within(zoeCard).findByRole('button', { name: 'Choose design 1' }))
+    // each card still offers the undo of its own choice
+    expect(within(maxCard).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    await userEvent.click(within(maxCard).getByRole('button', { name: 'Undo' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/undo-selection', { target: 'design/max' })
+    expect(within(zoeCard).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    await userEvent.click(within(zoeCard).getByRole('button', { name: 'Undo' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/undo-selection', { target: 'design/zoe' })
   })
 
   it('keeps Approve disabled until the design and all three views are chosen', async () => {

@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from bookcreator.core.models import BookSpec, Character, Illustration, PagePlan
 from bookcreator.core.staleness import (
     illustration_fingerprint,
+    photo_paths_used,
     reference_inputs_fingerprint,
     references_status,
 )
@@ -120,9 +121,9 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
     """One full-figure design of a character, optionally guided by their photos."""
     provider = _provider(spec)
     character = _character(spec, character_id)
-    photos: list[Reference] = []
-    if provider == "local" or character.use_photos_with_openai:
-        photos = [_reference(store, rel, character, "photo") for rel in character.photos]
+    photos = [
+        _reference(store, rel, character, "photo") for rel in photo_paths_used(spec, character)
+    ]
     width, height = aspect_size(2 / 3, provider)
 
     lines = [

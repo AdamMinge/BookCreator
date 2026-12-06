@@ -36,7 +36,8 @@
   })
   let error = $state<string | null>(null)
   let notice = $state<string | null>(null)
-  let undoable = $state(false)
+  // What the Undo button undoes: the last choice made in this card, named by its target.
+  let undoTarget = $state<string | null>(null)
   let working = $state(false)
 
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
@@ -101,14 +102,14 @@
       list.selected = id
       onbook(payload)
       notice = `Chose ${what}.`
-      undoable = true
+      undoTarget = list.target
     })
 
-  const undo = () =>
+  const undo = (target: string) =>
     attempt(async () => {
-      onbook(await api.post<BookPayload>(`${base}/undo-selection`))
+      onbook(await api.post<BookPayload>(`${base}/undo-selection`, { target }))
       notice = 'Choice undone.'
-      undoable = false
+      undoTarget = null
       await refresh()
     })
 
@@ -116,7 +117,7 @@
     attempt(async () => {
       await api.post(`${base}/characters/${encodeURIComponent(character.id)}/designs`, {})
       notice = 'Making designs. They appear here as they are done.'
-      undoable = false
+      undoTarget = null
     })
 
   const makeViews = (roles?: ViewRole[]) =>
@@ -127,14 +128,14 @@
       })
       onbook(payload)
       notice = 'Making views from the chosen design.'
-      undoable = false
+      undoTarget = null
     })
 
   const approve = () =>
     attempt(async () => {
       onbook(await api.post<BookPayload>(`${base}/characters/${encodeURIComponent(character.id)}/approve`))
       notice = `${character.name}'s references are approved.`
-      undoable = false
+      undoTarget = null
     })
 
   const disabled = $derived(readOnly || working)
@@ -208,7 +209,7 @@
   {#if notice}
     <p class="toast" role="status">
       {notice}
-      {#if undoable}<button type="button" class="btn small quiet" {disabled} onclick={undo}>Undo</button>{/if}
+      {#if undoTarget}<button type="button" class="btn small quiet" {disabled} onclick={() => undoTarget && undo(undoTarget)}>Undo</button>{/if}
     </p>
   {/if}
 </section>

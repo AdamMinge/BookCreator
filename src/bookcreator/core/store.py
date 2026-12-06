@@ -511,13 +511,26 @@ class BookStore:
             )
             self.save_state()
 
-    def undo_selection(self) -> None:
-        """Undo the most recent selection change (the candidates themselves are untouched)."""
+    def undo_selection(self, target_key: str | None = None) -> None:
+        """Undo a selection change (the candidates themselves are untouched).
+
+        Without a target, the most recent change in the book. With one, the most recent change
+        of that target only; changes made to other targets since are left alone."""
         with self._mutex:
             self._require_writable()
-            if not self.state.selection_history:
-                raise BookError("Nothing to undo")
-            entry = self.state.selection_history.pop()
+            if target_key is None:
+                if not self.state.selection_history:
+                    raise BookError("Nothing to undo")
+                index = len(self.state.selection_history) - 1
+            else:
+                key = self._parse_target(target_key).key
+                found = [
+                    i for i, e in enumerate(self.state.selection_history) if e["target"] == key
+                ]
+                if not found:
+                    raise BookError(f"Nothing to undo for {key}")
+                index = found[-1]
+            entry = self.state.selection_history.pop(index)
             if entry["from"]:
                 self.state.selections[entry["target"]] = entry["from"]
             else:

@@ -297,11 +297,115 @@ def test_photos_are_only_sent_when_this_character_allows_it(book):
     assert [(r.character_id, r.role) for r in sent] == [("max", "photo")]
 
 
-def test_a_photo_changes_the_reference_inputs(book):
+def photo_bytes(fmt="JPEG", secret="emma-smith-age-5 GPS 51.5074N 0.1278W") -> bytes:
+    """A picture carrying EXIF with a GPS position and a description (as a phone would)."""
+    exif = Image.Exif()
+    exif[0x010E] = secret  # ImageDescription
+    exif[0x0112] = 6  # Orientation: rotate when shown
+    gps = exif.get_ifd(0x8825)
+    gps[1], gps[2], gps[3], gps[4] = "N", (51.0, 30.0, 26.0), "W", (0.0, 7.0, 40.0)
+    out = io.BytesIO()
+    Image.new("RGB", (8, 4), "tan").save(out, fmt, exif=exif)
+    return out.getvalue()
+
+
+def test_photos_are_stored_without_metadata_under_a_neutral_name(book):
+    original = photo_bytes()
+    assert b"emma-smith" in original and b"Exif" in original  # the fixture really carries it
+    rel = characters.add_photo(book, "max", "emma-smith-age-5.jpg", original)
+    stored = (book.store.root / rel).read_bytes()
+    name = Path(rel).name
+    assert name.startswith("photo-") and name.endswith(".jpg") and "emma" not in rel
+    assert b"Exif" not in stored and b"emma-smith" not in stored and b"http://ns.adobe.com/xap" not in stored
+    with Image.open(io.BytesIO(stored)) as img:
+        assert not img.getexif() and img.size == (4, 8)  # turned upright, as the orientation said
+    # the same picture added again is the same file
+    assert characters.add_photo(book, "max", "other-name.jpg", original) == rel
+
+
+def test_what_the_provider_receives_carries_no_metadata_or_original_name(book):
+    characters.add_photo(book, "max", "emma-smith-age-5.jpg", photo_bytes())
+    characters.update_character(book, "max", {"use_photos_with_openai": True})
+    make_designs(book, count=1)
+    (sent,) = book.provider.requests[-1].references
+    data = Path(sent.path).read_bytes()
+    assert b"Exif" not in data and b"emma-smith" not in data and "emma" not in Path(sent.path).name
+    # and what OpenAI's request carries: the data and the file name sent in the multipart part
+    from bookcreator.images.openai import OpenAIImageProvider
+
+    name, body, _ = OpenAIImageProvider._part(sent)
+    assert name.startswith("photo-") and b"Exif" not in body and b"emma-smith" not in body
+
+
+def test_other_photo_formats_are_cleaned_too(book):
+    for fmt, suffix in (("PNG", ".png"), ("WEBP", ".webp")):
+        out = io.BytesIO()
+        exif = Image.Exif()
+        exif[0x010E] = "emma-smith-age-5"
+        Image.new("RGB", (8, 4), "tan").save(out, fmt, exif=exif)
+        rel = characters.add_photo(book, "max", f"emma-smith{suffix}", out.getvalue())
+        stored = (book.store.root / rel).read_bytes()
+        assert b"emma-smith" not in stored and rel.endswith(suffix)
+
+
+def use_openai_photos(book, on=True):
+    characters.update_character(book, "max", {"use_photos_with_openai": on})
+
+
+def test_a_photo_that_is_not_sent_does_not_stale_the_references(book):
+    approved(book)  # an OpenAI book; the character's toggle is off
+    characters.add_photo(book, "max", "me.png", png_bytes("tan"))
+    assert references_status(book.store, "max") == "fresh"
+
+
+def test_turning_photos_on_or_off_changes_the_references_when_there_are_photos(book):
+    characters.add_photo(book, "max", "me.png", png_bytes("tan"))
+    approved(book)
+    assert references_status(book.store, "max") == "fresh"
+    use_openai_photos(book)
+    assert references_status(book.store, "max") == "stale"
+    reason = references_stale_reason(book.store, "max")
+    assert "photo" in reason and "description" not in reason
+    use_openai_photos(book, False)
+    assert references_status(book.store, "max") == "fresh"  # back to what they were made from
+
+
+def test_the_toggle_without_photos_changes_nothing(book):
+    approved(book)
+    use_openai_photos(book)
+    assert references_status(book.store, "max") == "fresh"
+
+
+def test_a_sent_photo_changes_the_reference_inputs(book):
+    use_openai_photos(book)
     approved(book)
     characters.add_photo(book, "max", "me.png", png_bytes("tan"))
     assert references_status(book.store, "max") == "stale"
     assert "photo" in references_stale_reason(book.store, "max")
+
+
+def test_a_local_book_uses_photos_without_the_toggle(book):
+    spec = book.store.spec.model_copy(deep=True)
+    spec.generation.image_provider = "local"
+    book.store.save_spec(spec)
+    approved(book)
+    characters.add_photo(book, "max", "me.png", png_bytes("tan"))
+    assert references_status(book.store, "max") == "stale"
+
+
+def test_prompts_and_staleness_agree_on_which_photos_are_used(book):
+    from bookcreator.core.staleness import photo_paths_used
+    from bookcreator.images.prompts import design_request
+
+    rel = characters.add_photo(book, "max", "me.png", png_bytes("tan"))
+    for provider, toggle in (("openai", False), ("openai", True), ("local", False), ("local", True)):
+        spec = book.store.spec.model_copy(deep=True)
+        spec.generation.image_provider = provider
+        spec.characters[0].use_photos_with_openai = toggle
+        used = photo_paths_used(spec, spec.characters[0])
+        attached = design_request(spec, book.store, "max").references
+        assert [Path(r.path).relative_to(book.store.root).as_posix() for r in attached] == used
+        assert used == ([rel] if provider == "local" or toggle else [])
 
 
 def test_photos_must_be_images_and_can_be_removed_from_a_character(book):
@@ -316,6 +420,32 @@ def test_photos_must_be_images_and_can_be_removed_from_a_character(book):
     assert (book.store.root / rel).is_file()  # the file stays
     with pytest.raises(BookError, match="photos"):
         characters.update_character(book, "max", {"photos": ["characters/max/photos/other.png"]})
+
+
+# ----------------------------------------------------------------------- undo
+
+
+def test_undo_by_target_leaves_other_choices_alone(tmp_path):
+    book = make_book(tmp_path)
+    characters.create_character(book, {"name": "Max"})
+    characters.create_character(book, {"name": "Zoe"})
+    try:
+        designs = {cid: make_designs(book, cid, 2) for cid in ("max", "zoe")}
+        store = book.store
+        store.select("design/max", designs["max"][0].id)
+        store.select("design/max", designs["max"][1].id)
+        store.select("design/zoe", designs["zoe"][0].id)  # the latest choice in the book
+        store.undo_selection("design/max")
+        assert store.selected("design/max").id == designs["max"][0].id  # Max's own last choice
+        assert store.selected("design/zoe").id == designs["zoe"][0].id  # Zoe's is untouched
+        store.undo_selection("design/max")
+        assert store.selected("design/max") is None
+        with pytest.raises(BookError, match="Nothing to undo"):
+            store.undo_selection("design/max")
+        store.undo_selection()  # no target: the latest choice, as before
+        assert store.selected("design/zoe") is None
+    finally:
+        book.close()
 
 
 # ------------------------------------------------------------------ read-only
@@ -599,6 +729,34 @@ def test_jpeg_pictures_are_stored_as_png(book, tmp_path):
     face = book.store.path(book.store.state.references[new_id].files["face"]).read_bytes()
     assert face.startswith(b"\x89PNG")
     assert book.store.state.references[new_id].hashes["face"] != ""
+
+
+def png_with_chunks(secret="emma-smith-age-5") -> bytes:
+    from PIL.PngImagePlugin import PngInfo
+
+    info = PngInfo()
+    info.add_text("Comment", secret)  # a tEXt chunk
+    info.add_itxt("Description", secret)  # an iTXt chunk
+    exif = Image.Exif()
+    exif[0x010E] = secret
+    out = io.BytesIO()
+    Image.new("RGB", (8, 6), "red").save(out, "PNG", pnginfo=info, exif=exif)
+    return out.getvalue()
+
+
+def test_imported_pngs_are_re_encoded_without_ancillary_chunks(book, tmp_path):
+    dirty = png_with_chunks()
+    assert all(tag in dirty for tag in (b"tEXt", b"iTXt", b"eXIf"))  # the fixture really has them
+    entries = {**good_entries(), "references/face.png": dirty, "references/canonical.png": dirty}
+    new_id = characters.import_character(book, build_package(tmp_path / "p.zip", entries))
+    for role, rel in book.store.state.references[new_id].files.items():
+        data = book.store.path(rel).read_bytes()
+        assert data.startswith(b"\x89PNG")
+        assert not any(tag in data for tag in (b"tEXt", b"iTXt", b"eXIf", b"zTXt"))
+        assert b"emma-smith" not in data
+        assert book.store.state.references[new_id].hashes[role] == __import__("hashlib").sha256(data).hexdigest()
+    with Image.open(io.BytesIO(book.store.path(book.store.state.references[new_id].files["face"]).read_bytes())) as img:
+        assert img.size == (8, 6) and img.getpixel((0, 0)) == (255, 0, 0)  # the picture itself is kept
 
 
 def test_import_never_writes_through_a_symlinked_character_folder(book, tmp_path):

@@ -75,6 +75,11 @@ class SelectBody(BaseModel):
     candidate_id: str
 
 
+class UndoBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: str | None = None  # without one, the latest choice in the book
+
+
 class ExportBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     folder: str = Field(min_length=1)
@@ -239,9 +244,12 @@ def select(book_id: str, body: SelectBody, ctx: AppContext = Depends(get_ctx)) -
 
 
 @router.post("/books/{book_id}/undo-selection")
-def undo_selection(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+def undo_selection(
+    book_id: str, body: UndoBody | None = None, ctx: AppContext = Depends(get_ctx)
+) -> dict[str, Any]:
+    """Undo the latest choice of `target` (what an Undo button names), or of the whole book."""
     book = writable_book(ctx, book_id)
-    book.store.undo_selection()
+    book.store.undo_selection(body.target if body else None)
     return book_payload(book)
 
 

@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from bookcreator.core.models import Character, PagePlan, StylePreset
+from bookcreator.core.models import BookSpec, Character, PagePlan, StylePreset
 from bookcreator.core.store import BookError, BookStore, sha256_file
 
 PROMPT_VERSION = 1
@@ -64,6 +64,16 @@ def _photo_hash(store: BookStore, rel: str) -> str:
         return "missing"
 
 
+def photo_paths_used(spec: BookSpec, character: Character) -> list[str]:
+    """The photos that really go into a character's pictures: all of them for a local engine
+    (they stay on this computer), only those of a character who allows it for OpenAI.
+
+    The one rule for both the prompts (what is attached) and the fingerprints (what counts)."""
+    if spec.generation.image_provider == "local" or character.use_photos_with_openai:
+        return list(character.photos)
+    return []
+
+
 # ------------------------------------------------------------------ fingerprints
 
 
@@ -71,12 +81,15 @@ def _reference_inputs(store: BookStore, character_id: str) -> dict:
     character = _character(store, character_id)
     if character is None:
         raise BookError(f"No character {character_id!r} in this book")
+    photos = photo_paths_used(store.spec, character)
     return {
         "description": character.description,
         "kind": character.kind,
         "outfits": character.outfits,
         "default_outfit": character.default_outfit,  # the references show this outfit
-        "photos": sorted(_photo_hash(store, rel) for rel in character.photos),
+        # only photos that are really used count, and so does the fact that they are used
+        "photos_used": bool(photos),
+        "photos": sorted(_photo_hash(store, rel) for rel in photos),
         "style": style_image_fields(store.spec.style),
     }
 
@@ -100,8 +113,10 @@ def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
         "character": character_id,
         "description": character.description,
         "outfit": character.outfits.get(outfit),
-        # photos shape the references, so a photo change stales the scenes with that character
-        "photos": sorted(_photo_hash(store, rel) for rel in character.photos),
+        # photos shape the references, so a change of the photos in use stales the scenes too
+        "photos": sorted(
+            _photo_hash(store, rel) for rel in photo_paths_used(store.spec, character)
+        ),
         "references": references.hashes if references else None,
     }
 
@@ -156,6 +171,7 @@ _INPUT_WORDS = {
     "outfits": "outfits",
     "default_outfit": "default outfit",
     "photos": "photos",
+    "photos_used": "photo use",
     "style": "art style",
 }
 
@@ -167,6 +183,8 @@ def references_stale_reason(store: BookStore, character_id: str) -> str | None:
     approved = store.state.references[character_id].inputs
     current = reference_input_parts(store, character_id)
     changed = [_INPUT_WORDS[key] for key in current if key in approved and approved[key] != current[key]]
+    if "photo use" in changed and "photos" in changed:
+        changed.remove("photos")  # one clear word for turning photos on or off
     if not changed:  # approved before the inputs were kept, or from candidates made earlier
         return (
             "The chosen pictures were made before the description, outfits, photos or art style "
