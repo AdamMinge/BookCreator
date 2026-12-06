@@ -109,11 +109,14 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
   }
 
-  async function cleanup(dry_run: boolean): Promise<CleanupAnswer | undefined> {
+  async function cleanup(dry_run: boolean, paths?: string[]): Promise<CleanupAnswer | undefined> {
     cleanupError = null
     cleaning = true
     try {
-      return await api.post<CleanupAnswer>(`/books/${encodeURIComponent(bookId)}/images/cleanup`, { dry_run })
+      return await api.post<CleanupAnswer>(
+        `/books/${encodeURIComponent(bookId)}/images/cleanup`,
+        paths ? { dry_run, paths } : { dry_run },
+      )
     } catch (e) {
       cleanupError = e instanceof Error ? e.message : 'Could not clean up the pictures.'
       return undefined
@@ -134,7 +137,7 @@
     const asked = cleanupAsk
     cleanupAsk = null
     if (choice !== 'delete' || !asked) return
-    const done = await cleanup(false)
+    const done = await cleanup(false, asked.paths) // only the pictures that were counted
     if (done) cleanupMessage = `Deleted ${plural(done.count)} (${sizeOf(done.bytes)}).`
   }
 </script>

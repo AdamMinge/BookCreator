@@ -13,6 +13,7 @@ mark holds only while the pilot scenes and their characters are as they were.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
@@ -37,6 +38,33 @@ from bookcreator.services.precheck import check_requests_async
 
 BATCH_TARGET = "illustrations"  # the target of a batch (pilot, the rest, a hand-picked set)
 _KEY = "illustration/"
+
+
+@dataclass
+class Estimated:
+    """What the author was shown when they decided: the pictures, and the story and page plan
+    revisions the count was worked out from. A start that no longer matches is refused."""
+
+    ids: list[str]
+    story: str | None
+    plan: str | None
+
+
+def _check_estimate(book: OpenBook, estimated: Estimated | None, ids: list[str]) -> None:
+    """Refuse (before anything is approved or queued) if the book moved on since the estimate."""
+    if estimated is None:
+        return
+    current = book.store.state.current
+    if (
+        current.get("story") != estimated.story
+        or current.get("plan") != estimated.plan
+        or list(ids) != list(estimated.ids)
+    ):
+        raise Conflict(
+            "estimate_changed",
+            "The story or the pages changed while you were deciding, so the count you saw is out "
+            "of date. Nothing was started. Check the new count and try again.",
+        )
 
 
 def illustration_target(illustration_id: str) -> str:
@@ -226,6 +254,8 @@ def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict
         "limit": limit,
         "over_limit": requests > limit,
         "after_limit": max(0, requests - limit),
+        "story_revision": book.store.state.current.get("story"),
+        "plan_revision": book.store.state.current.get("plan"),
     }
 
 
@@ -238,9 +268,8 @@ def approvals_needed(book: OpenBook) -> dict[str, Any]:
     return {"needed": needed, "story": story, "plan": plan}
 
 
-def approve_current(book: OpenBook) -> None:
-    """Approve the current story and page plan. Nothing is approved unless both can be."""
-    _writable(book)
+def check_approvable(book: OpenBook) -> None:
+    """Raise `Conflict("cannot_approve")` unless the current story and page plan can be approved."""
     store = book.store
     needed = approvals_needed(book)
     story, plan = _story(book), store.load_revision("plan")
@@ -253,6 +282,14 @@ def approve_current(book: OpenBook) -> None:
                 + (f" (and {len(errors) - 1} more)" if len(errors) > 1 else "")
                 + ". Fix it on Pages, or make the pictures without approving.",
             )
+
+
+def approve_current(book: OpenBook) -> None:
+    """Approve the current story and page plan. Nothing is approved unless both can be."""
+    _writable(book)
+    store = book.store
+    check_approvable(book)
+    needed = approvals_needed(book)
     if "story" in store.state.current and needed["story"] != "approved":
         story_service.approve_story(book)
     if "plan" in store.state.current and needed["plan"] != "approved":
@@ -272,10 +309,13 @@ def _already_made(book: OpenBook, illustration_id: str, current: str) -> bool:
 def remaining_ids(book: OpenBook) -> list[str]:
     """The pictures "Generate all" would make: those with no version made from what they are now.
     A picture that has one (even if the author has not chosen it yet), and one accepted as it is,
-    is not paid for twice."""
+    is not paid for twice, and neither is one that a run still going (or paused) will make."""
     store = book.store
+    on_the_way = book.queue.pending_targets() if book.queue is not None else set()
     left = []
     for illustration in _ordered(_plan(book)):
+        if f"{_KEY}{illustration.id}" in on_the_way:
+            continue
         current = illustration_fingerprint(store, illustration.id)
         if _already_made(book, illustration.id, current):
             continue
@@ -305,6 +345,8 @@ async def _submit(
 ) -> str:
     queue = _queue(book)
     plan, store = _plan(book), book.store
+    if approve:
+        check_approvable(book)  # a plan that cannot be approved stops everything before it starts
     requests = []
     for illustration in chosen:  # all of them, before any is queued
         try:
@@ -312,8 +354,6 @@ async def _submit(
         except BookError as exc:
             raise BookError(f"{_label(plan, illustration)}: {exc}") from None
     await check_requests_async(book, [(_label(plan, i), r) for i, r in zip(chosen, requests, strict=True)])
-    if approve:
-        approve_current(book)
     items = [
         ImageWork(
             Target(kind="illustration", id=illustration.id),
@@ -332,17 +372,25 @@ async def _submit(
         raise Conflict("jobs", str(exc)) from exc
     for illustration in chosen:
         forget_acceptance(store, f"{_KEY}{illustration.id}")  # new versions end "accept as is"
+    if approve:
+        approve_current(book)  # only once the run exists: approval and the start go together
     return run_id
 
 
 async def generate(
-    book: OpenBook, ids: list[str], versions: int | None = None, *, approve: bool = False
+    book: OpenBook,
+    ids: list[str],
+    versions: int | None = None,
+    *,
+    approve: bool = False,
+    estimated: Estimated | None = None,
 ) -> str:
     """Make `versions` of each picture in `ids`. Returns the run id.
 
     One picture is its own run (target `illustration:<id>`, so "Generate more" works while a
     batch runs); several are a batch (target `illustrations`, one at a time)."""
     chosen = _chosen_ids(_plan(book), ids)
+    _check_estimate(book, estimated, [i.id for i in chosen])
     count = _versions(book, versions)
     if len(chosen) == 1:
         plan = _plan(book)
@@ -356,13 +404,18 @@ async def generate(
 
 
 async def generate_pilot(
-    book: OpenBook, versions: int | None = None, *, approve: bool = False
+    book: OpenBook,
+    versions: int | None = None,
+    *,
+    approve: bool = False,
+    estimated: Estimated | None = None,
 ) -> str:
     """Make the pilot scenes first. Starting a pilot undoes an earlier "pilot OK"."""
     plan = _plan(book)
     ids = pilot_ids(plan, book.store.spec.generation.pilot_count, _story(book))
     if not ids:
         raise Conflict("no_scenes", "The plan has no scenes to make a pilot of. Plan the pages first.")
+    _check_estimate(book, estimated, ids)
     run_id = await _submit(
         book, _chosen_ids(plan, ids), _versions(book, versions), BATCH_TARGET,
         f"Pilot illustrations: {len(ids)} pictures", approve,
@@ -374,7 +427,12 @@ async def generate_pilot(
 
 
 async def generate_remaining(
-    book: OpenBook, skip_pilot: bool = False, versions: int | None = None, *, approve: bool = False
+    book: OpenBook,
+    skip_pilot: bool = False,
+    versions: int | None = None,
+    *,
+    approve: bool = False,
+    estimated: Estimated | None = None,
 ) -> str:
     """Make every picture that has no version yet. Needs the pilot marked OK, or `skip_pilot`."""
     if not skip_pilot and not pilot_ok(book):
@@ -384,6 +442,7 @@ async def generate_remaining(
             "the whole book is made. You can also skip the pilot.",
         )
     ids = remaining_ids(book)
+    _check_estimate(book, estimated, ids)
     if not ids:
         raise Conflict("nothing_left", "Every picture already has versions made from what it is now.")
     plan = _plan(book)
@@ -502,12 +561,15 @@ def accept_stale(book: OpenBook, target_key: str) -> None:
 # ----------------------------------------------------------------------- clean up
 
 
-def cleanup_unused(book: OpenBook, dry_run: bool) -> list[str]:
+def cleanup_unused(book: OpenBook, dry_run: bool, only: set[str] | None = None) -> list[str]:
     """The image files of the unchosen versions nobody needs, as book paths; deleted unless
     `dry_run`. Never touched: a chosen version, one that was ever chosen (undo must keep
     working), one an approved reference set was copied from or a kept version was made from, and
     anything a run that is still going made or will read. Approved reference sets themselves are
-    not candidates and are never touched."""
+    not candidates and are never touched.
+
+    With `only` (the paths the author confirmed), nothing else is considered: a picture that
+    appeared after the count was shown stays. The answer lists what really went."""
     store = book.store
     if not dry_run:
         _writable(book)
@@ -527,14 +589,16 @@ def cleanup_unused(book: OpenBook, dry_run: bool) -> list[str]:
         and c.fingerprint not in approved
         and c.metadata.get("run_id") not in live_runs
         and c.path not in live_files
+        and (only is None or c.path in only)
     ]
     if dry_run:
         return sorted(c.path for c in unused)
     deleted = []
     for candidate in unused:
         try:
-            store.delete_candidate(candidate.target, candidate.id)
-        except BookError:  # chosen since we looked: it stays
+            gone = store.delete_candidate(candidate.target, candidate.id)
+        except BookError:  # chosen since we looked, or could not be removed: it stays
             continue
-        deleted.append(candidate.path)
+        if gone:  # a file that could not be removed is not counted as deleted
+            deleted.append(candidate.path)
     return sorted(deleted)

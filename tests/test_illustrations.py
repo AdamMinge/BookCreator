@@ -197,6 +197,15 @@ def wait(book):
     assert book.queue.wait_idle(WAIT)
 
 
+def based_on(client, book_id, scope="ids", ids=None, versions=None):
+    """What the UI sends back with a start: the ids and revisions of the estimate it showed."""
+    body = {"scope": scope, **({"ids": ids} if ids else {}), **({"versions": versions} if versions else {})}
+    shown = client.post(url(book_id, "illustrations/estimate"), json=body)
+    assert shown.status_code == 200, shown.text
+    data = shown.json()
+    return {"ids": data["ids"], "story_revision": data["story_revision"], "plan_revision": data["plan_revision"]}
+
+
 def set_generation(book, **changes):
     spec = book.store.spec.model_copy(deep=True)
     for key, value in changes.items():
@@ -329,7 +338,9 @@ def test_capability_failure_queues_nothing(ctx, client, provider):
     assert "Page 2" in message and "ill-2-1" in message and "at most 3" in message
     assert book.queue.snapshot()["runs"] == []  # not one job, although other scenes were fine
     assert provider.calls == 0
-    response = client.post(url(book_id, "illustrations/generate"), json={"ids": ids, "versions": 2})
+    response = client.post(
+        url(book_id, "illustrations/generate"), json={**based_on(client, book_id, "ids", ids), "versions": 2}
+    )
     assert response.status_code == 400 and "Page 2" in response.json()["message"]
     assert client.get(url(book_id, "jobs")).json()["runs"] == []
 
@@ -695,11 +706,13 @@ def test_estimate_route(client, book_id):
 
 
 def test_the_whole_flow_over_http(client, ctx, book_id, book, provider):
-    pilot = client.post(url(book_id, "illustrations/pilot"), json={"versions": 2})
+    pilot = client.post(
+        url(book_id, "illustrations/pilot"), json={**based_on(client, book_id, "pilot"), "versions": 2}
+    )
     assert pilot.status_code == 200, pilot.text
     assert pilot.json()["requests"] == 6 and pilot.json()["ids"] == ["ill-2-1", "ill-1-1", "ill-3-1"]
     wait(book)
-    blocked = client.post(url(book_id, "illustrations/remaining"), json={})
+    blocked = client.post(url(book_id, "illustrations/remaining"), json=based_on(client, book_id, "remaining"))
     assert blocked.status_code == 409 and blocked.json()["code"] == "pilot_needed"
     early = client.post(url(book_id, "illustrations/pilot-ok"))
     assert early.status_code == 409 and early.json()["code"] == "pilot_unchosen"
@@ -710,7 +723,9 @@ def test_the_whole_flow_over_http(client, ctx, book_id, book, provider):
     ok = client.post(url(book_id, "illustrations/pilot-ok"))
     assert ok.status_code == 200 and ok.json()["pilot"]["ok"] is True
 
-    rest = client.post(url(book_id, "illustrations/remaining"), json={"versions": 1})
+    rest = client.post(
+        url(book_id, "illustrations/remaining"), json={**based_on(client, book_id, "remaining"), "versions": 1}
+    )
     assert rest.status_code == 200, rest.text
     assert rest.json()["requests"] == 3
     wait(book)
@@ -735,21 +750,59 @@ def test_cleanup_over_http_is_a_dry_run_first(client, book_id, book):
     dry = client.post(url(book_id, "images/cleanup"), json={"dry_run": True})
     assert dry.status_code == 200, dry.text
     assert dry.json()["count"] == 2 and dry.json()["bytes"] > 0 and dry.json()["deleted"] is False
+    assert len(dry.json()["paths"]) == 2
     assert len(book.store.candidates("illustration/ill-1-1")) == 3
-    real = client.post(url(book_id, "images/cleanup"), json={"dry_run": False})
+    real = client.post(url(book_id, "images/cleanup"), json={"dry_run": False, "paths": dry.json()["paths"]})
     assert real.json()["count"] == 2 and real.json()["deleted"] is True
+    assert real.json()["bytes"] == dry.json()["bytes"]
     assert [c.id for c in book.store.candidates("illustration/ill-1-1")] == [ids[0]]
     assert client.post(url(book_id, "images/cleanup"), json={}).status_code == 422  # dry_run must be said
+    # deleting needs the list that was confirmed
+    assert client.post(url(book_id, "images/cleanup"), json={"dry_run": False}).status_code == 422
 
 
+def test_cleanup_deletes_only_what_the_author_was_shown(client, book_id, book):
+    first = make_candidates(book, "ill-1-1", 3)
+    book.store.select("illustration/ill-1-1", first[0])
+    dry = client.post(url(book_id, "images/cleanup"), json={"dry_run": True}).json()
+    assert dry["count"] == 2
+    later = make_candidates(book, "ill-2-1", 2)  # a run that finished while the confirmation was open
+    real = client.post(url(book_id, "images/cleanup"), json={"dry_run": False, "paths": dry["paths"]})
+    assert real.status_code == 200, real.text
+    assert real.json()["count"] == 2
+    assert {c.id for c in book.store.candidates("illustration/ill-1-1")} == {first[0]}
+    assert {c.id for c in book.store.candidates("illustration/ill-2-1")} == set(later)  # never counted, never deleted
+    # a path that is chosen (or not a candidate at all) is not deleted even if it is sent
+    chosen = book.store.candidates("illustration/ill-1-1")[0].path
+    again = client.post(url(book_id, "images/cleanup"), json={"dry_run": False, "paths": [chosen, "book.yaml"]})
+    assert again.json()["count"] == 0
+    assert (book.store.root / "book.yaml").is_file() and book.store.path(chosen).is_file()
+
+
+def test_a_picture_that_could_not_be_deleted_is_not_counted(book, monkeypatch):
+    from pathlib import Path
+
+    make_candidates(book, "ill-1-1", 2)
+    real_unlink = Path.unlink
+
+    def stubborn(self, *args, **kwargs):
+        if self.suffix == ".png" and "images" in self.parts:
+            raise PermissionError(13, "Permission denied")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", stubborn)
+    assert illustrations.cleanup_unused(book, dry_run=False) == []  # nothing was really deleted
+
+
+BASED = {"story_revision": "r1", "plan_revision": "r2"}
 MUTATING = [
-    ("post", "illustrations/generate", {"json": {"ids": ["ill-1-1"]}}),
-    ("post", "illustrations/pilot", {"json": {}}),
+    ("post", "illustrations/generate", {"json": {"ids": ["ill-1-1"], **BASED}}),
+    ("post", "illustrations/pilot", {"json": {"ids": ["ill-1-1"], **BASED}}),
     ("post", "illustrations/pilot-ok", {}),
-    ("post", "illustrations/remaining", {"json": {"skip_pilot": True}}),
+    ("post", "illustrations/remaining", {"json": {"ids": ["ill-1-1"], "skip_pilot": True, **BASED}}),
     ("post", "accept-stale", {"json": {"target": "illustration/ill-1-1"}}),
     ("put", "illustrations/ill-1-1", {"json": {"description": "x"}}),
-    ("post", "images/cleanup", {"json": {"dry_run": False}}),
+    ("post", "images/cleanup", {"json": {"dry_run": False, "paths": []}}),
 ]
 
 
@@ -766,7 +819,7 @@ def test_a_read_only_book_refuses_every_changing_route(client, ctx, book_id, pro
 def test_the_routes_need_the_token(client, book_id):
     bare = TestClient(client.app, base_url=BASE)
     assert bare.get(url(book_id, "illustrations")).status_code == 403
-    assert bare.post(url(book_id, "illustrations/pilot"), json={}).status_code == 403
+    assert bare.post(url(book_id, "illustrations/pilot"), json={"ids": ["x"], **BASED}).status_code == 403
 
 
 # ------------------------------------------------ cancelling, and why a picture is stale
@@ -807,3 +860,95 @@ def test_the_list_says_what_changed_since_a_picture_was_made(book):
     illustrations.edit_illustration(book, "ill-2-1", cast=[{"character_id": "max", "outfit": "everyday"}])
     reason = {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}["ill-2-1"]["stale_reason"]
     assert "characters in the scene" in reason
+
+
+# ------------------------------------- what is started is what the author was shown
+
+
+def test_a_plan_that_changes_after_the_estimate_refuses_the_start(client, ctx, book_id, book, provider):
+    shown = based_on(client, book_id, "remaining")
+    assert len(shown["ids"]) == 6
+    edit_description(book, "ill-1-1", "A plan that landed while the dialog was open")
+    refused = client.post(
+        url(book_id, "illustrations/remaining"), json={**shown, "skip_pilot": True, "approve": True}
+    )
+    assert refused.status_code == 409 and refused.json()["code"] == "estimate_changed"
+    assert book.store.state.step_approvals == {}  # the plan the author never saw is not approved
+    assert client.get(url(book_id, "jobs")).json()["runs"] == [] and provider.calls == 0
+
+    fresh = based_on(client, book_id, "remaining")  # the new estimate can be started
+    assert fresh["plan_revision"] != shown["plan_revision"]
+    ok = client.post(url(book_id, "illustrations/remaining"), json={**fresh, "skip_pilot": True})
+    assert ok.status_code == 200, ok.text
+    wait(book)
+
+
+def test_the_pilot_and_hand_picked_starts_are_bound_to_the_estimate_too(client, ctx, book_id, book, provider):
+    shown = based_on(client, book_id, "pilot")
+    characters.update_character(book, "max", {"description": "Max, now with a hat"})  # fingerprints change
+    approve_refs(book.store, "max")
+    book.store.save_revision("plan", book.store.load_revision("plan"))  # a new plan revision
+    for tail, extra in (("pilot", {}), ("generate", {"versions": 1})):
+        refused = client.post(url(book_id, f"illustrations/{tail}"), json={**shown, "approve": True, **extra})
+        assert refused.status_code == 409 and refused.json()["code"] == "estimate_changed", tail
+    assert book.store.state.step_approvals == {} and book.queue.snapshot()["runs"] == []
+
+
+def test_the_pilot_scenes_changing_after_the_estimate_refuses_the_start(book, client, book_id):
+    shown = based_on(client, book_id, "pilot")
+    plan = book.store.load_revision("plan")
+    plan.illustrations[0].cast = []  # ill-1-1 is no longer a single-character scene: other scenes would be made
+    book.store.save_revision("plan", plan)
+    now = {"story_revision": book.store.state.current["story"], "plan_revision": book.store.state.current["plan"]}
+    refused = client.post(url(book_id, "illustrations/pilot"), json={**shown, **now})
+    assert refused.status_code == 409 and refused.json()["code"] == "estimate_changed"
+    assert book.queue.snapshot()["runs"] == []
+
+
+def test_a_picture_with_more_versions_on_the_way_is_not_made_again_by_generate_all(book, provider):
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run(illustrations.generate(book, ["ill-3-1"], 1))  # "Generate more" on a picture never made
+    assert gated.started.wait(WAIT)
+    assert "ill-3-1" not in illustrations.remaining_ids(book)
+    assert illustrations.batch_estimate(book, illustrations.remaining_ids(book), 1)["requests"] == 5
+    assert "ill-3-1" not in illustrations.list_view(book)["remaining"]
+    gated.proceed.set()
+    wait(book)
+    assert "ill-3-1" not in illustrations.remaining_ids(book)  # and once made, it is made
+    run(illustrations.generate_remaining(book, skip_pilot=True, versions=1))
+    wait(book)
+    assert len(book.store.candidates("illustration/ill-3-1")) == 1  # paid for once
+
+
+def test_a_paused_run_still_counts_as_on_the_way(book, provider):
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run_id = run(illustrations.generate(book, ["ill-2-1", "ill-3-1"], 1))
+    assert gated.started.wait(WAIT)
+    book.queue.pause(run_id)
+    gated.proceed.set()
+    for _ in range(200):
+        if book.queue.snapshot()["runs"][0]["state"] == "paused" and book.queue.snapshot()["current"] == []:
+            break
+        threading.Event().wait(0.01)
+    assert "ill-3-1" not in illustrations.remaining_ids(book)  # waiting in a paused run
+    book.queue.cancel(run_id)
+    wait(book)
+    assert "ill-3-1" in illustrations.remaining_ids(book)
+
+
+def test_a_refused_start_approves_nothing(book, provider):
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run(illustrations.generate(book, ["ill-1-1", "ill-2-1"], 1))
+    assert gated.started.wait(WAIT)
+    with pytest.raises(Conflict) as refused:
+        run(illustrations.generate(book, ["ill-3-1", "ill-4-1"], 1, approve=True))  # a batch is already live
+    assert refused.value.code == "job_running"
+    assert book.store.state.step_approvals == {}  # no run, so no approval
+    gated.proceed.set()
+    wait(book)
+    run(illustrations.generate(book, ["ill-3-1", "ill-4-1"], 1, approve=True))
+    wait(book)
+    assert set(book.store.state.step_approvals) == {"story", "plan"}  # approved once the run was queued

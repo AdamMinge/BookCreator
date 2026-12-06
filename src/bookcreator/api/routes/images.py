@@ -30,17 +30,23 @@ class EstimateBody(BaseModel):
     versions: int | None = Versions
 
 
-class GenerateBody(BaseModel):
+class PilotBody(BaseModel):
+    """A start says what the author was shown: the pictures and the story and plan revisions of
+    the estimate (all three must still hold, or the server answers 409 `estimate_changed`)."""
+
     model_config = ConfigDict(extra="forbid")
     ids: list[str] = Field(min_length=1)
+    story_revision: str | None  # required, but null when the book has no story yet
+    plan_revision: str | None
     versions: int | None = Versions
-    approve: bool = False  # approve the story and page plan first ("Approve these changes and generate?")
+    approve: bool = False  # approve the story and page plan ("Approve these changes and generate?")
+
+    def estimated(self) -> illustrations.Estimated:
+        return illustrations.Estimated(self.ids, self.story_revision, self.plan_revision)
 
 
-class PilotBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    versions: int | None = Versions
-    approve: bool = False
+class GenerateBody(PilotBody):
+    pass
 
 
 class RemainingBody(PilotBody):
@@ -67,6 +73,8 @@ class EditBody(BaseModel):
 class CleanupBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     dry_run: bool  # said every time: a deleting call is never an accident of a default
+    # What the author confirmed (from the dry run). Deleting needs it, and deletes nothing else.
+    paths: list[str] | None = None
 
 
 def answer(book: OpenBook) -> dict[str, Any]:
@@ -118,18 +126,19 @@ def estimate(book_id: str, body: EstimateBody, ctx: AppContext = Depends(get_ctx
 async def generate(book_id: str, body: GenerateBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
     with plan_errors():
-        run_id = await illustrations.generate(book, body.ids, body.versions, approve=body.approve)
+        run_id = await illustrations.generate(
+            book, body.ids, body.versions, approve=body.approve, estimated=body.estimated()
+        )
     return _started(book, run_id)
 
 
 @router.post("/books/{book_id}/illustrations/pilot")
-async def pilot(
-    book_id: str, body: PilotBody | None = None, ctx: AppContext = Depends(get_ctx)
-) -> dict[str, Any]:
-    body = body or PilotBody()
+async def pilot(book_id: str, body: PilotBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
     with plan_errors():
-        run_id = await illustrations.generate_pilot(book, body.versions, approve=body.approve)
+        run_id = await illustrations.generate_pilot(
+            book, body.versions, approve=body.approve, estimated=body.estimated()
+        )
     return _started(book, run_id)
 
 
@@ -142,14 +151,11 @@ def pilot_ok(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]
 
 
 @router.post("/books/{book_id}/illustrations/remaining")
-async def remaining(
-    book_id: str, body: RemainingBody | None = None, ctx: AppContext = Depends(get_ctx)
-) -> dict[str, Any]:
-    body = body or RemainingBody()
+async def remaining(book_id: str, body: RemainingBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
     with plan_errors():
         run_id = await illustrations.generate_remaining(
-            book, body.skip_pilot, body.versions, approve=body.approve
+            book, body.skip_pilot, body.versions, approve=body.approve, estimated=body.estimated()
         )
     return _started(book, run_id)
 
@@ -179,17 +185,27 @@ def accept_stale(book_id: str, body: AcceptBody, ctx: AppContext = Depends(get_c
 
 @router.post("/books/{book_id}/images/cleanup")
 def cleanup(book_id: str, body: CleanupBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    """Unchosen versions nobody needs. `dry_run` only says what would go (count and size)."""
-    book = get_book(ctx, book_id) if body.dry_run else writable_book(ctx, book_id)
-    listed = illustrations.cleanup_unused(book, dry_run=True)
-    size = {path: _size(book, path) for path in listed}
+    """Unchosen versions nobody needs. A dry run says what would go (count, size and the list);
+    deleting takes that list back and removes only what is on it (and still unused)."""
     if body.dry_run:
-        return {"count": len(listed), "bytes": sum(size.values()), "deleted": False}
-    gone = illustrations.cleanup_unused(book, dry_run=False)
+        book = get_book(ctx, book_id)
+        listed = illustrations.cleanup_unused(book, dry_run=True)
+        return {
+            "count": len(listed),
+            "bytes": sum(_size(book, path) for path in listed),
+            "deleted": False,
+            "paths": listed,
+        }
+    book = writable_book(ctx, book_id)
+    if body.paths is None:
+        raise field_error("paths", msg="Say which pictures to delete: the list the dry run gave")
+    size = {path: _size(book, path) for path in body.paths}
+    gone = illustrations.cleanup_unused(book, dry_run=False, only=set(body.paths))
     return {
         "count": len(gone),
         "bytes": sum(size.get(path, 0) for path in gone),
         "deleted": True,
+        "paths": gone,
     }
 
 

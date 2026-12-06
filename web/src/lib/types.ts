@@ -373,6 +373,9 @@ export interface BatchEstimate {
   after_limit: number
   approvals: ApprovalsNeeded
   pilot_ok: boolean
+  /** The story and plan revisions the count was worked out from; a start sends them back. */
+  story_revision: string | null
+  plan_revision: string | null
 }
 
 export type BatchScope = 'ids' | 'pilot' | 'remaining'
@@ -382,4 +385,6 @@ export interface CleanupAnswer {
   count: number
   bytes: number
   deleted: boolean
+  /** The pictures the dry run found; deleting sends this list back and deletes only those. */
+  paths: string[]
 }

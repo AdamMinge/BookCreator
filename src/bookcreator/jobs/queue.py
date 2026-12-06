@@ -207,6 +207,17 @@ class JobQueue:
                             files.add(ref["path"])
         return runs, files
 
+    def pending_targets(self) -> set[str]:
+        """The target keys of pictures that unfinished runs (waiting, running or paused) have yet
+        to make: they are on their way, so nothing else should start them again."""
+        found: set[str] = set()
+        with self._cond:
+            for run in self._runs.values():
+                if run.kind != "images" or (run.state not in LIVE_STATES and run.state != "paused"):
+                    continue
+                found |= {i.target for i in run.items if i.target and i.state in ("pending", "running")}
+        return found
+
     def _snapshot(self, request: ImageRequest) -> dict[str, Any]:
         """The request as stored in the run record: references inside the book are relative,
         so the run still resumes after the book folder moved (the SHA-256 still guards them)."""

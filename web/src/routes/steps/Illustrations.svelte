@@ -3,7 +3,7 @@
   import ContinuityView from '../../components/ContinuityView.svelte'
   import IllustrationCard from '../../components/IllustrationCard.svelte'
   import IllustrationDetail from '../../components/IllustrationDetail.svelte'
-  import { api } from '../../lib/api'
+  import { api, ApiError } from '../../lib/api'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
   import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
 
@@ -91,14 +91,34 @@
     confirm = null
     if (!asked || choice === 'cancel') return
     const { estimate, scope, skipPilot } = asked
-    // exactly the number that was shown
-    const body = { versions: estimate.versions, approve: choice === 'approve' }
-    const started = await attempt(() => {
-      if (scope === 'pilot') return api.post(`${base}/illustrations/pilot`, body)
-      if (scope === 'remaining') return api.post(`${base}/illustrations/remaining`, { skip_pilot: skipPilot, ...body })
-      return api.post(`${base}/illustrations/generate`, { ids: estimate.ids, ...body })
-    })
-    if (started) await load()
+    // exactly what was shown: the count, the pictures, and the story and plan they came from
+    const body = {
+      ids: estimate.ids,
+      story_revision: estimate.story_revision,
+      plan_revision: estimate.plan_revision,
+      versions: estimate.versions,
+      approve: choice === 'approve',
+    }
+    actionError = null
+    working = true
+    try {
+      if (scope === 'pilot') await api.post(`${base}/illustrations/pilot`, body)
+      else if (scope === 'remaining') await api.post(`${base}/illustrations/remaining`, { ...body, skip_pilot: skipPilot })
+      else await api.post(`${base}/illustrations/generate`, body)
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'estimate_changed') {
+        // nothing was started or approved: show the new count and ask again
+        working = false
+        await ask(scope, scope === 'ids' ? estimate.ids : undefined, skipPilot)
+        actionError = e.message
+        return
+      }
+      actionError = e instanceof Error ? e.message : 'That did not work.'
+      return
+    } finally {
+      working = false
+    }
+    await load()
   }
 
   async function markPilotOk(): Promise<void> {

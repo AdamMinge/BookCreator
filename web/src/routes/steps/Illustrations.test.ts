@@ -88,9 +88,22 @@ function estimate(over: Partial<BatchEstimate> = {}): BatchEstimate {
     after_limit: 0,
     approvals: { needed: false, story: 'approved', plan: 'approved' },
     pilot_ok: false,
+    story_revision: 'r1',
+    plan_revision: 'p1',
     ...over,
   }
 }
+
+/** What a start sends back: the pictures and revisions of the estimate that was shown. */
+const sentWith = (ids: string[], more: object = {}) => ({
+  ids,
+  story_revision: 'r1',
+  plan_revision: 'p1',
+  versions: 3,
+  approve: false,
+  ...more,
+})
+const ALL = ['ill-1-1', 'ill-2-1', 'ill-3-1']
 
 function candidates(target: string, ids: string[], selected: string | null): CandidateList {
   return {
@@ -202,9 +215,36 @@ describe('Batches ask first, and tell the truth about the cost', () => {
     expect(api.post).toHaveBeenCalledTimes(1) // nothing was started yet
 
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r1', ids: [], requests: 9 })
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Make 9 pictures' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', { versions: 3, approve: false })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Make 9 images' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', sentWith(ALL))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('names the unit in the title the same way as the body', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate())
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Make 9 images?' })
+    expect(within(dialog).getByText(/That is 3 pictures, 3 versions each/)).toBeInTheDocument()
+  })
+
+  it('shows a fresh estimate when the book changed while the dialog was open', async () => {
+    show()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate())
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    vi.mocked(api.post)
+      .mockRejectedValueOnce(new ApiError(409, 'The story or the pages changed while you were deciding.', { code: 'estimate_changed' }))
+      .mockResolvedValueOnce(estimate({ requests: 15, scenes: 5, plan_revision: 'p2' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Make 9 images' }))
+    // nothing was started: the same question again, with the new count
+    expect(await screen.findByRole('dialog', { name: 'Make 15 images?' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('changed while you were deciding')
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r1', ids: [], requests: 15 })
+    await userEvent.click(screen.getByRole('button', { name: 'Make 15 images' }))
+    expect(api.post).toHaveBeenLastCalledWith(
+      '/books/moon-rabbit/illustrations/pilot',
+      sentWith(ALL, { plan_revision: 'p2' }),
+    )
   })
 
   it('says it is free when the images are made on this computer', async () => {
@@ -253,7 +293,7 @@ describe('Batches ask first, and tell the truth about the cost', () => {
 
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r1', ids: [], requests: 9 })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Approve and generate' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', { versions: 3, approve: true })
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', sentWith(ALL, { approve: true }))
   })
 
   it('can generate without approving', async () => {
@@ -263,7 +303,7 @@ describe('Batches ask first, and tell the truth about the cost', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r1', ids: [], requests: 9 })
     await userEvent.click(await screen.findByRole('button', { name: 'Generate without approving' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', { versions: 3, approve: false })
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/pilot', sentWith(ALL))
   })
 
   it('shows what the server refused and keeps the screen usable', async () => {
@@ -271,7 +311,7 @@ describe('Batches ask first, and tell the truth about the cost', () => {
     vi.mocked(api.post).mockResolvedValueOnce(estimate())
     await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
     vi.mocked(api.post).mockRejectedValueOnce(new ApiError(400, 'Page 2 (ill-2-1): This picture needs 12 reference images'))
-    await userEvent.click(await screen.findByRole('button', { name: 'Make 9 pictures' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Make 9 images' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Page 2 (ill-2-1): This picture needs 12 reference images')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Generate pilot' })).toBeEnabled()
@@ -299,8 +339,8 @@ describe('The pilot', () => {
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'remaining' })
     expect(await screen.findByText('This will make 6 image requests to OpenAI (paid).')).toBeInTheDocument()
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r2', ids: [], requests: 6 })
-    await userEvent.click(screen.getByRole('button', { name: 'Make 6 pictures' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/remaining', { skip_pilot: false, versions: 3, approve: false })
+    await userEvent.click(screen.getByRole('button', { name: 'Make 6 images' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/remaining', sentWith(['cover', 'ill-2-1'], { skip_pilot: false }))
   })
 
   it('shows the server\'s reason when the pilot cannot be marked OK yet', async () => {
@@ -317,8 +357,8 @@ describe('The pilot', () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/You are skipping the pilot/)).toBeInTheDocument()
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r2', ids: [], requests: 12 })
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Make 12 pictures' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/remaining', { skip_pilot: true, versions: 3, approve: false })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Make 12 images' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/remaining', sentWith(['cover', 'ill-1-1', 'ill-2-1', 'ill-3-1'], { skip_pilot: true }))
   })
 
   it('has nothing to generate when every picture already has versions', async () => {
@@ -422,8 +462,8 @@ describe('A picture in detail', () => {
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'ids', ids: ['ill-1-1'] })
     expect(await screen.findByText('This will make 3 image requests to OpenAI (paid).')).toBeInTheDocument()
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r3', ids: ['ill-1-1'], requests: 3 })
-    await userEvent.click(screen.getByRole('button', { name: 'Make 3 pictures' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/generate', { ids: ['ill-1-1'], versions: 3, approve: false })
+    await userEvent.click(screen.getByRole('button', { name: 'Make 3 images' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/generate', sentWith(['ill-1-1']))
   })
 
   it('saves an edit of the description before it asks to make more', async () => {

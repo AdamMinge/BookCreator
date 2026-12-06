@@ -16,7 +16,8 @@
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
   const where = $derived(estimate.paid ? 'to OpenAI (paid)' : 'on this computer (free)')
   const cost = $derived(`This will make ${plural(estimate.requests, 'image request', 'image requests')} ${where}.`)
-  const count = $derived(plural(estimate.requests, 'picture', 'pictures'))
+  // The unit is the image request (pictures × versions); the body says how it adds up.
+  const count = $derived(plural(estimate.requests, 'image', 'images'))
   const needsApproval = $derived(estimate.approvals.needed)
 
   const WORDS: Record<string, Record<ApprovalStatus, string>> = {

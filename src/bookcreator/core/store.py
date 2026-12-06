@@ -501,8 +501,10 @@ class BookStore:
         with self._mutex:
             return list(self._candidates.get(self._parse_target(target_key).key, []))
 
-    def delete_candidate(self, target_key: str, candidate_id: str) -> None:
+    def delete_candidate(self, target_key: str, candidate_id: str) -> bool:
         """Delete one candidate that is not chosen and was never chosen (undo must keep working).
+        True if its image is gone too; False if only the candidate is (the file could not be
+        removed and stays, ignored, until the next clean-up of the folder).
 
         Safe if interrupted: the sidecar goes first, so the picture stops being a candidate in
         one step; an image left without its sidecar is ignored when the folder is read."""
@@ -527,6 +529,8 @@ class BookStore:
                 png.unlink(missing_ok=True)
             except OSError:
                 log.warning("Could not delete %s (its sidecar is gone, so it is ignored)", png)
+                return False
+            return True
 
     # --------------------------------------------------------------- selection
 
