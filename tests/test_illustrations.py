@@ -29,7 +29,8 @@ from bookcreator.core.staleness import (
     reference_inputs_fingerprint,
 )
 from bookcreator.core.store import BookError
-from bookcreator.images.base import Capabilities
+from bookcreator.images.base import Capabilities, GenerationError
+from bookcreator.images.fake import FakeImageProvider
 from bookcreator.jobs.queue import JobError
 from bookcreator.services import Conflict, NotFound, characters, illustrations
 from bookcreator.settings.library import Library
@@ -513,7 +514,7 @@ def test_editing_a_scene_goes_through_the_validated_plan_save(book):
 # ----------------------------------------------------------- accept as is, per picture
 
 
-def test_accepting_applies_only_to_that_picture_and_regenerating_clears_it(book, provider):
+def test_accepting_applies_only_to_that_picture_and_choosing_a_new_one_ends_it(book, provider):
     run(illustrations.generate(book, ["ill-1-1"], 2))
     wait(book)
     old_a, old_b = book.store.candidates("illustration/ill-1-1")
@@ -528,10 +529,31 @@ def test_accepting_applies_only_to_that_picture_and_regenerating_clears_it(book,
     book.store.select("illustration/ill-1-1", old_a.id)
     assert illustration_status(book.store, "ill-1-1") == "accepted"  # the one that was accepted still is
 
-    run(illustrations.generate(book, ["ill-1-1"], 1))  # regenerating clears the acceptance
+    run(illustrations.generate(book, ["ill-1-1"], 1))  # generating more keeps it: it is the chosen picture's
     wait(book)
-    assert "illustration/ill-1-1" not in book.store.state.accepted_stale
+    assert illustration_status(book.store, "ill-1-1") == "accepted"
+    newest = book.store.candidates("illustration/ill-1-1")[-1]
+    book.store.select("illustration/ill-1-1", newest.id)  # only choosing a new version ends it
+    assert illustration_status(book.store, "ill-1-1") == "fresh"
+
+
+def test_generate_more_keeps_accept_as_is_until_a_new_version_is_chosen(book, provider):
+    run(illustrations.generate(book, ["ill-1-1"], 1))
+    wait(book)
+    chosen = book.store.candidates("illustration/ill-1-1")[0]
+    book.store.select("illustration/ill-1-1", chosen.id)
+    edit_description(book, "ill-1-1", "Max waves from the hill")
     assert illustration_status(book.store, "ill-1-1") == "stale"
+    illustrations.accept_stale(book, "illustration/ill-1-1")
+    assert illustration_status(book.store, "ill-1-1") == "accepted"
+
+    failing = FakeImageProvider(fail={1: GenerationError("The picture was refused", "invalid")})
+    book.ctx.image_factory = lambda spec, secrets: failing
+    run_id = run(illustrations.generate(book, ["ill-1-1"], 1))  # "generate more", and it fails
+    wait(book)
+    summary = next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)
+    assert summary["state"] == "failed"
+    assert illustration_status(book.store, "ill-1-1") == "accepted"  # nothing new was chosen
 
 
 # --------------------------------------------------------- approving, then generating

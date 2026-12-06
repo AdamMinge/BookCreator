@@ -589,6 +589,7 @@ class BookStore:
         images: dict[str, bytes],
         fingerprint: str,
         inputs: dict[str, str],
+        provider: Literal["openai", "local"] | None = None,
     ) -> ReferenceSet:
         """Approve a character's references: write `images` (role -> PNG bytes) as a new
         immutable revision and make it the character's approved set. Older revisions are kept.
@@ -624,6 +625,7 @@ class BookStore:
                 hashes={role: _sha256_bytes(data) for role, data in images.items()},
                 fingerprint=fingerprint,
                 inputs=inputs,
+                provider=provider,
             )
             self.state.references[character_id] = approved
             self.state.approvals[character_id] = rev

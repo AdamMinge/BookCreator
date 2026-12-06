@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import threading
@@ -15,7 +16,12 @@ from starlette.websockets import WebSocketDisconnect
 
 from bookcreator.api.server import create_app
 from bookcreator.context import AppContext
+from bookcreator.core.models import Illustration, Page, PagePlan, Panel, Target
+from bookcreator.core.staleness import illustration_fingerprint
 from bookcreator.core.store import BOOK_FILE, BookStore
+from bookcreator.images.base import ImageRequest
+from bookcreator.images.fake import FakeImageProvider
+from bookcreator.jobs.queue import ImageWork
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
 from bookcreator.settings.secrets import SECRET_ENV, Secrets
@@ -67,6 +73,20 @@ def memory_keyring():
     keyring.set_keyring(backend)
     yield backend
     keyring.set_keyring(previous)
+
+
+class GatedProvider(FakeImageProvider):
+    """A fake provider whose first call waits until the test opens the gate."""
+
+    def __init__(self):
+        super().__init__()
+        self.started = threading.Event()
+        self.proceed = threading.Event()
+
+    def generate(self, request):
+        self.started.set()
+        assert self.proceed.wait(10), "the test never opened the gate"
+        return super().generate(request)
 
 
 def make_ctx(root: Path, name: str = "config") -> AppContext:
@@ -436,6 +456,35 @@ def test_library_delete_files(client, ctx, tmp_path):
     (stranger / "keep.txt").write_text("x")
     response = client.request("DELETE", "/api/library", json={"path": str(stranger), "delete_files": True})
     assert response.status_code == 404 and (stranger / "keep.txt").is_file()
+
+
+def test_delete_book_with_active_jobs_is_refused(client, ctx):
+    book_id = create_book(client)
+    path = Path(ctx.prefs.books_dir) / book_id
+    book = ctx.open_books[book_id]
+    book.store.save_revision(
+        "plan",
+        PagePlan(
+            pages=[Page(id="pg1", template="image_above_text", panels=[Panel(id="pn1", beat_ids=["b1"], illustration_id="ill-1")])],
+            illustrations=[Illustration(id="ill-1", description="A scene", aspect_ratio=1.0)],
+        ),
+    )
+    gated = GatedProvider()
+    ctx.image_factory = lambda spec, secrets: gated
+    request = ImageRequest("scene", "draw it", "", [], 32, 32)
+    work = ImageWork(Target(kind="illustration", id="ill-1"), request, illustration_fingerprint(book.store, "ill-1"))
+    asyncio.run(book.queue.submit_images("A picture", [work]))
+    assert gated.started.wait(10) and book.has_active_jobs()
+    try:
+        for delete_files in (True, False):
+            response = client.request("DELETE", "/api/library", json={"path": str(path), "delete_files": delete_files})
+            assert response.status_code == 409 and response.json()["code"] == "jobs_running"
+            assert path.is_dir() and book_id in ctx.open_books  # nothing was closed or deleted
+    finally:
+        gated.proceed.set()
+    assert book.queue.wait_idle(10)
+    response = client.request("DELETE", "/api/library", json={"path": str(path), "delete_files": True})
+    assert response.status_code == 200 and not path.exists()
 
 
 def test_library_delete_files_refuses_a_book_open_elsewhere(client, ctx, tmp_path, web_dist):

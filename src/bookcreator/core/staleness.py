@@ -100,24 +100,48 @@ def recorded_quality(metadata: dict) -> dict | None:
     return None
 
 
-def photo_paths_used(spec: BookSpec, character: Character) -> list[str]:
+def photo_paths_used(spec: BookSpec, character: Character, provider: str | None = None) -> list[str]:
     """The photos that really go into a character's pictures: all of them for a local engine
     (they stay on this computer), only those of a character who allows it for OpenAI.
 
+    `provider` is the one the pictures are made (or were made) under; None is the current one.
     The one rule for both the prompts (what is attached) and the fingerprints (what counts)."""
-    if spec.generation.image_provider == "local" or character.use_photos_with_openai:
+    if provider is None:
+        provider = spec.generation.image_provider
+    if provider == "local" or character.use_photos_with_openai:
         return list(character.photos)
     return []
+
+
+def known_provider(value: Any) -> Literal["openai", "local"] | None:
+    """`value` if it names an image provider a book can use (a test's fake provider does not)."""
+    return value if value in ("openai", "local") else None
+
+
+def recorded_provider(store: BookStore, character_id: str) -> Literal["openai", "local"] | None:
+    """The provider a character's approved references were made under: the one kept with them,
+    else the one in the metadata of the chosen design they came from. None when neither is
+    known (the current provider is then the best guess)."""
+    references = store.state.references.get(character_id)
+    if references is None:
+        return None
+    if references.provider is not None:
+        return references.provider
+    canonical = references.hashes.get("canonical")
+    for candidate in store.candidates(f"design/{character_id}"):
+        if candidate.fingerprint == canonical:
+            return known_provider(candidate.metadata.get("provider"))
+    return None
 
 
 # ------------------------------------------------------------------ fingerprints
 
 
-def _reference_inputs(store: BookStore, character_id: str) -> dict:
+def _reference_inputs(store: BookStore, character_id: str, provider: str | None = None) -> dict:
     character = _character(store, character_id)
     if character is None:
         raise BookError(f"No character {character_id!r} in this book")
-    photos = photo_paths_used(store.spec, character)
+    photos = photo_paths_used(store.spec, character, provider)
     return {
         "description": character.description,
         "kind": character.kind,
@@ -130,14 +154,21 @@ def _reference_inputs(store: BookStore, character_id: str) -> dict:
     }
 
 
-def reference_inputs_fingerprint(store: BookStore, character_id: str) -> str:
-    """Inputs of a character's reference images; stored in `ReferenceSet` when approved."""
-    return fingerprint(_reference_inputs(store, character_id))
+def reference_inputs_fingerprint(
+    store: BookStore, character_id: str, provider: str | None = None
+) -> str:
+    """Inputs of a character's reference images; stored in `ReferenceSet` when approved.
+
+    `provider` is the one the images are made under; None is the current one (new designs)."""
+    return fingerprint(_reference_inputs(store, character_id, provider))
 
 
-def reference_input_parts(store: BookStore, character_id: str) -> dict[str, str]:
+def reference_input_parts(
+    store: BookStore, character_id: str, provider: str | None = None
+) -> dict[str, str]:
     """One hash per input of the references (kept in `ReferenceSet.inputs` to explain staleness)."""
-    return {key: fingerprint(value) for key, value in _reference_inputs(store, character_id).items()}
+    inputs = _reference_inputs(store, character_id, provider)
+    return {key: fingerprint(value) for key, value in inputs.items()}
 
 
 def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
@@ -151,7 +182,8 @@ def _cast_inputs(store: BookStore, character_id: str, outfit: str) -> dict:
         "outfit": character.outfits.get(outfit),
         # photos shape the references, so a change of the photos in use stales the scenes too
         "photos": sorted(
-            _photo_hash(store, rel) for rel in photo_paths_used(store.spec, character)
+            _photo_hash(store, rel)
+            for rel in photo_paths_used(store.spec, character, recorded_provider(store, character_id))
         ),
         "references": references.hashes if references else None,
     }
@@ -242,7 +274,8 @@ def references_status(store: BookStore, character_id: str) -> Status:
     if references is None:
         return "missing"
     recorded = references.fingerprint
-    current = reference_inputs_fingerprint(store, character_id)
+    # judged as it was made: a switch of image provider changes nothing about these references
+    current = reference_inputs_fingerprint(store, character_id, recorded_provider(store, character_id))
     if recorded != current and _approved_before_quality_left(store, character_id):
         recorded = current
     return _status(store, f"{_REFERENCES_PREFIX}{character_id}", recorded, current)
@@ -254,7 +287,7 @@ def _approved_before_quality_left(store: BookStore, character_id: str) -> bool:
     inputs = dict(store.state.references[character_id].inputs)
     if inputs.pop("quality", None) is None:
         return False
-    return inputs == reference_input_parts(store, character_id)
+    return inputs == reference_input_parts(store, character_id, recorded_provider(store, character_id))
 
 
 _INPUT_WORDS = {
@@ -273,7 +306,7 @@ def references_stale_reason(store: BookStore, character_id: str) -> str | None:
     if references_status(store, character_id) != "stale":
         return None
     approved = store.state.references[character_id].inputs
-    current = reference_input_parts(store, character_id)
+    current = reference_input_parts(store, character_id, recorded_provider(store, character_id))
     # only inputs both sides have: an older approval simply lacks the ones added since
     changed = [
         _INPUT_WORDS.get(key, key)
@@ -351,7 +384,9 @@ def accept_stale(store: BookStore, target_key: str) -> None:
             raise BookError(f"No character {character_id!r} in this book")
         if references_status(store, character_id) == "missing":
             raise BookError(f"{character_id} has no approved references to accept")
-        current = reference_inputs_fingerprint(store, character_id)
+        current = reference_inputs_fingerprint(
+            store, character_id, recorded_provider(store, character_id)
+        )
     elif target_key.startswith(_ILLUSTRATION_PREFIX):
         illustration_id = target_key[len(_ILLUSTRATION_PREFIX) :]
         if illustration_status(store, illustration_id) == "missing":
@@ -364,12 +399,6 @@ def accept_stale(store: BookStore, target_key: str) -> None:
         raise BookError(f"Cannot accept {target_key!r} as is")
     store.state.accepted_stale[target_key] = Accepted(fingerprint=current, candidate_id=candidate_id)
     store.save_state()
-
-
-def forget_acceptance(store: BookStore, target_key: str) -> None:
-    """Clear "accept as is" (making new versions of a picture ends it)."""
-    if store.state.accepted_stale.pop(target_key, None) is not None:
-        store.save_state()
 
 
 # ---------------------------------------------------------------------- progress

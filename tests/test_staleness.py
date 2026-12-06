@@ -104,7 +104,7 @@ def png(path, color):
     return path
 
 
-def approve(store, character_id, color="red"):
+def approve(store, character_id, color="red", provider=None):
     """Record an approved ReferenceSet for a character, as the references step will."""
     rev = f"ref-{color}"
     files, hashes = {}, {}
@@ -118,6 +118,7 @@ def approve(store, character_id, color="red"):
         files=files,
         hashes=hashes,
         fingerprint=reference_inputs_fingerprint(store, character_id),
+        **({"provider": provider} if provider else {}),
     )
     store.save_state()
 
@@ -413,3 +414,70 @@ def test_a_book_saved_with_the_old_acceptance_format_still_opens(store, tmp_path
     state = BookState.model_validate({"accepted_stale": {"references/max": "abc"}})
     assert state.accepted_stale["references/max"].fingerprint == "abc"
     assert state.accepted_stale["references/max"].candidate_id is None
+
+
+# ------------------------------------------------------------ switching the image provider
+
+
+def _openai_book_with_photos(store, tmp_path):
+    """An OpenAI book whose Max has a photo he does not share with OpenAI, references approved
+    and a scene chosen, all under OpenAI."""
+    generation = store.spec.generation.model_copy(
+        update={"image_provider": "openai", "local_engine": ""}
+    )
+    edit_spec(store, generation=generation)
+    rel = store.import_photo("max", png(tmp_path / "max-photo.png", "red"))
+    edit_character(store, "max", photos=[rel], use_photos_with_openai=False)
+    approve(store, "max", provider="openai")
+    approve(store, "rosa", provider="openai")
+    store.save_revision("plan", make_plan())
+    choose(store, "ill-max", tmp_path)
+    choose(store, "ill-rosa", tmp_path)
+    assert statuses(store) == ("fresh", "fresh", "fresh", "fresh")
+    return rel
+
+
+def _use_provider(store, name):
+    edit_spec(
+        store, generation=store.spec.generation.model_copy(update={"image_provider": name})
+    )
+
+
+def test_switching_provider_keeps_photo_characters_fresh(store, tmp_path):
+    from bookcreator.images.prompts import scene_request
+
+    _openai_book_with_photos(store, tmp_path)
+    for name in ("local", "openai"):
+        _use_provider(store, name)
+        assert references_status(store, "max") == "fresh"
+        assert illustration_status(store, "ill-max") == "fresh"
+        assert statuses(store) == ("fresh", "fresh", "fresh", "fresh")
+        scene_request(store.spec, store, "ill-max", roles=("face",))  # no BookError
+
+
+def test_new_designs_use_the_current_provider_photos(store, tmp_path):
+    from bookcreator.images.prompts import design_request
+
+    rel = _openai_book_with_photos(store, tmp_path)
+    assert design_request(store.spec, store, "max").references == []  # OpenAI: no consent
+    _use_provider(store, "local")
+    photos = design_request(store.spec, store, "max").references
+    assert [r.path.endswith(rel) for r in photos] == [True]
+    assert references_status(store, "max") == "fresh"  # the old approval is judged as made
+
+
+def test_an_old_approval_is_judged_by_the_provider_of_its_design(store, tmp_path):
+    """No provider recorded (a book from before): the chosen design's metadata says it."""
+    _openai_book_with_photos(store, tmp_path)
+    target = Target(kind="design", id="max")
+    reference = store.state.references["max"]
+    design = store.add_candidate(
+        target,
+        png(tmp_path / "design.png", "red"),
+        {"provider": "openai", "fingerprint": reference.fingerprint},
+    )
+    store.state.references["max"] = reference.model_copy(
+        update={"provider": None, "hashes": {**reference.hashes, "canonical": design.fingerprint}}
+    )
+    _use_provider(store, "local")
+    assert references_status(store, "max") == "fresh"

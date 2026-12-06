@@ -9,10 +9,11 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from bookcreator.api.deps import ApiError, get_ctx, open_book
+from bookcreator.api.deps import ApiError, get_ctx, open_book, service_errors
 from bookcreator.api.routes.files import cover_url
 from bookcreator.context import AppContext
 from bookcreator.core.store import BOOK_FILE, BookError, BookStore
+from bookcreator.services import Conflict
 from bookcreator.settings.library import normalize_path
 
 router = APIRouter()
@@ -82,6 +83,15 @@ def remove(body: RemoveBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, bo
     if path not in ctx.library.paths():
         raise ApiError(404, "not_found", "That book is not in the library")
     with ctx.books_lock:
+        # pictures still being made would write into the folder again (or its staging dirs)
+        with service_errors():
+            for book in ctx.open_books.values():
+                if book.store.root.resolve() == path and book.has_active_jobs():
+                    raise Conflict(
+                        "jobs_running",
+                        "Pictures are being made from this book right now. "
+                        "Pause or cancel them, then remove it.",
+                    )
         for book_id, book in list(ctx.open_books.items()):
             if book.store.root.resolve() == path:
                 del ctx.open_books[book_id]

@@ -336,6 +336,10 @@ class ReferenceSet(_Model):
     hashes: dict[str, str]
     fingerprint: str
     inputs: dict[str, str] = Field(default_factory=dict)
+    # The image provider the references were made under. It decides whether the character's
+    # photos shaped them, so a later switch of provider does not make them stale. None for a
+    # book saved before it was kept (staleness then looks at the chosen design).
+    provider: Literal["openai", "local"] | None = None
 
 
 class Accepted(_Model):

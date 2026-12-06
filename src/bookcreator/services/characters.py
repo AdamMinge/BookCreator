@@ -32,6 +32,7 @@ from pydantic import ValidationError
 from bookcreator.core.models import Character, Target
 from bookcreator.core.staleness import (
     fingerprint,
+    known_provider,
     reference_input_parts,
     reference_inputs_fingerprint,
 )
@@ -352,14 +353,27 @@ def approve_references(book: OpenBook, character_id: str) -> str:
             raise BookError(f"The chosen {role} picture changed on disk; choose it again")
         images[role] = data
 
-    current = reference_inputs_fingerprint(store, character_id)
-    older = [str(c.metadata.get("fingerprint", "")) for c in chosen.values()]
-    older = [f for f in older if f != current]
+    # The references were made under the provider of the chosen design, which may not be the
+    # current one; each chosen picture is judged under the provider it was made with.
+    provider = known_provider(canonical.metadata.get("provider")) or store.spec.generation.image_provider
+    current = reference_inputs_fingerprint(store, character_id, provider)
+    older = []
+    for candidate in chosen.values():
+        made_with = known_provider(candidate.metadata.get("provider")) or provider
+        recorded = str(candidate.metadata.get("fingerprint", ""))
+        if recorded != reference_inputs_fingerprint(store, character_id, made_with):
+            older.append(recorded)
     if older:
-        approved = store.add_reference_set(character_id, images, older[0] or "outdated", {})
+        approved = store.add_reference_set(
+            character_id, images, older[0] or "outdated", {}, provider=provider
+        )
     else:
         approved = store.add_reference_set(
-            character_id, images, current, reference_input_parts(store, character_id)
+            character_id,
+            images,
+            current,
+            reference_input_parts(store, character_id, provider),
+            provider=provider,
         )
     return approved.revision
 
@@ -541,7 +555,9 @@ def import_character(book: OpenBook, src: Path) -> str:
         if style_id != store.spec.style.id:
             inputs["style"] = fingerprint({"imported_from_style": style_id})
             approved_for = fingerprint(inputs)
-        store.add_reference_set(new.id, images, approved_for, inputs)
+        store.add_reference_set(
+            new.id, images, approved_for, inputs, provider=store.spec.generation.image_provider
+        )
     except BaseException:
         spec.characters.pop()
         store.save_spec(spec)

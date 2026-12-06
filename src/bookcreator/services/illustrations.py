@@ -22,7 +22,6 @@ from bookcreator.core.models import CastMember, Illustration, PagePlan, StoryDra
 from bookcreator.core.staleness import (
     accept_stale as _accept_stale,
     fingerprint,
-    forget_acceptance,
     illustration_fingerprint,
     illustration_stale_reason,
     illustration_status,
@@ -371,8 +370,6 @@ async def _submit(
         raise Conflict("job_running", str(exc)) from exc
     except JobError as exc:
         raise Conflict("jobs", str(exc)) from exc
-    for illustration in chosen:
-        forget_acceptance(store, f"{_KEY}{illustration.id}")  # new versions end "accept as is"
     if approve:
         approve_current(book)  # only once the run exists: approval and the start go together
     return run_id
