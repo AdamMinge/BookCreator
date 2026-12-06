@@ -64,23 +64,40 @@ def _photo_hash(store: BookStore, rel: str) -> str:
         return "missing"
 
 
-def _local_quality(spec: BookSpec) -> dict:
-    """The local quality setting, as an input of a local book's pictures.
+def _quality_value(quality: Any, steps: Any = None, size: Any = None, ref_size: Any = None) -> dict:
+    value: dict = {"preset": quality}
+    if quality == "custom":
+        value.update(steps=steps, size=size, ref_size=ref_size)
+    return value
 
-    Left out for OpenAI books (it does nothing there) and for the default "balanced" (what
-    every local picture was made with before the setting existed), so switching providers or
-    opening an older book stales nothing; any other quality changes a local picture."""
+
+def local_quality(spec: BookSpec) -> dict | None:
+    """The local quality setting a local book's pictures are made with; None for other books."""
     generation = spec.generation
-    if generation.image_provider != "local" or generation.local_quality == "balanced":
-        return {}
-    value: dict = {"preset": generation.local_quality}
-    if generation.local_quality == "custom":
-        value.update(
-            steps=generation.local_steps,
-            size=generation.local_size,
-            ref_size=generation.local_ref_size,
+    if generation.image_provider != "local":
+        return None
+    return _quality_value(
+        generation.local_quality,
+        generation.local_steps,
+        generation.local_size,
+        generation.local_ref_size,
+    )
+
+
+def recorded_quality(metadata: dict) -> dict | None:
+    """The local quality a picture was made with (the queue keeps `options["local"]` with it);
+    None for a picture another provider made."""
+    made_with = metadata.get("local")
+    if isinstance(made_with, dict):
+        return _quality_value(
+            made_with.get("quality"),
+            made_with.get("steps"),
+            made_with.get("size"),
+            made_with.get("ref_size"),
         )
-    return {"quality": value}
+    if metadata.get("provider") == "local":  # made before the setting was kept
+        return _quality_value("balanced")
+    return None
 
 
 def photo_paths_used(spec: BookSpec, character: Character) -> list[str]:
@@ -110,7 +127,6 @@ def _reference_inputs(store: BookStore, character_id: str) -> dict:
         "photos_used": bool(photos),
         "photos": sorted(_photo_hash(store, rel) for rel in photos),
         "style": style_image_fields(store.spec.style),
-        **_local_quality(store.spec),
     }
 
 
@@ -154,13 +170,40 @@ def _illustration_inputs(store: BookStore, illustration_id: str) -> dict:
         "cast": [_cast_inputs(store, m.character_id, m.outfit) for m in illustration.cast],
         "style": style_image_fields(store.spec.style),
         "prompt_version": PROMPT_VERSION,
-        **_local_quality(store.spec),
     }
 
 
 def illustration_fingerprint(store: BookStore, illustration_id: str) -> str:
-    """Inputs of one illustration. Excludes provider, model and narration on purpose."""
+    """Inputs of one illustration. Excludes provider, model and narration on purpose.
+
+    The local quality setting is not in it either: it counts only between a picture the local
+    engine made and a local book (see `illustration_keys`), so switching providers stales
+    nothing."""
     return fingerprint(_illustration_inputs(store, illustration_id))
+
+
+def illustration_keys(
+    store: BookStore, illustration_id: str, metadata: dict, current: str | None = None
+) -> tuple[str, str]:
+    """(made from, now) for one picture of an illustration: equal when it is up to date.
+
+    Both are the illustration fingerprint, unless the picture was made locally at another
+    quality than a local book now asks for: then each side also carries its quality."""
+    if current is None:
+        current = illustration_fingerprint(store, illustration_id)
+    recorded = str(metadata.get("fingerprint", ""))  # none recorded never matches
+    then, now = recorded_quality(metadata), local_quality(store.spec)
+    if then is not None and now is not None and then != now:
+        return fingerprint([recorded, then]), fingerprint([current, now])
+    return recorded, current
+
+
+def made_from_current_inputs(
+    store: BookStore, illustration_id: str, metadata: dict, current: str | None = None
+) -> bool:
+    """True when a picture (chosen or not) was made from what the illustration is now."""
+    recorded, now = illustration_keys(store, illustration_id, metadata, current)
+    return recorded == now
 
 
 def illustration_input_parts(store: BookStore, illustration_id: str) -> dict[str, str]:
@@ -198,12 +241,20 @@ def references_status(store: BookStore, character_id: str) -> Status:
     references = store.state.references.get(character_id)
     if references is None:
         return "missing"
-    return _status(
-        store,
-        f"{_REFERENCES_PREFIX}{character_id}",
-        references.fingerprint,
-        reference_inputs_fingerprint(store, character_id),
-    )
+    recorded = references.fingerprint
+    current = reference_inputs_fingerprint(store, character_id)
+    if recorded != current and _approved_before_quality_left(store, character_id):
+        recorded = current
+    return _status(store, f"{_REFERENCES_PREFIX}{character_id}", recorded, current)
+
+
+def _approved_before_quality_left(store: BookStore, character_id: str) -> bool:
+    """An approval from the first local build, which counted the quality setting in the
+    references: fresh when every other input is what it is now."""
+    inputs = dict(store.state.references[character_id].inputs)
+    if inputs.pop("quality", None) is None:
+        return False
+    return inputs == reference_input_parts(store, character_id)
 
 
 _INPUT_WORDS = {
@@ -214,7 +265,6 @@ _INPUT_WORDS = {
     "photos": "photos",
     "photos_used": "photo use",
     "style": "art style",
-    "quality": "quality setting",
 }
 
 
@@ -224,9 +274,12 @@ def references_stale_reason(store: BookStore, character_id: str) -> str | None:
         return None
     approved = store.state.references[character_id].inputs
     current = reference_input_parts(store, character_id)
-    # an input only one side has (the quality setting comes and goes) changed as well
-    keys = dict.fromkeys([*current, *approved]) if approved else {}
-    changed = [_INPUT_WORDS.get(key, key) for key in keys if approved.get(key) != current.get(key)]
+    # only inputs both sides have: an older approval simply lacks the ones added since
+    changed = [
+        _INPUT_WORDS.get(key, key)
+        for key in current
+        if key in approved and approved[key] != current[key]
+    ]
     if "photo use" in changed and "photos" in changed:
         changed.remove("photos")  # one clear word for turning photos on or off
     if not changed:  # approved before the inputs were kept, or from candidates made earlier
@@ -245,7 +298,8 @@ def illustration_status(store: BookStore, illustration_id: str) -> Status:
     if selected is None:
         return "missing"
     # A candidate without a recorded fingerprint can never match, so it reads as stale.
-    return _status(store, key, str(selected.metadata.get("fingerprint", "")), current, selected.id)
+    recorded, now = illustration_keys(store, illustration_id, selected.metadata, current)
+    return _status(store, key, recorded, now, selected.id)
 
 
 def illustration_stale_reason(store: BookStore, illustration_id: str) -> str | None:
@@ -259,6 +313,9 @@ def illustration_stale_reason(store: BookStore, illustration_id: str) -> str | N
     current = illustration_input_parts(store, illustration_id)
     names = {c.id: c.name for c in store.spec.characters}
     changed: list[str] = []
+    then, now = recorded_quality(selected.metadata), local_quality(store.spec)  # type: ignore[union-attr]
+    if then is not None and now is not None and then != now:
+        changed.append("quality setting")
     for key in dict.fromkeys([*current, *made_from]):
         if current.get(key) == made_from.get(key):
             continue
@@ -268,8 +325,6 @@ def illustration_stale_reason(store: BookStore, illustration_id: str) -> str | N
             changed.append("picture shape")
         elif key == "style":
             changed.append("art style")
-        elif key == "quality":
-            changed.append("quality setting")
         elif key.startswith("cast:"):
             if key in current and key in made_from:  # the same character, changed
                 who = key.removeprefix("cast:")
@@ -301,8 +356,10 @@ def accept_stale(store: BookStore, target_key: str) -> None:
         illustration_id = target_key[len(_ILLUSTRATION_PREFIX) :]
         if illustration_status(store, illustration_id) == "missing":
             raise BookError(f"Illustration {illustration_id} has no chosen image to accept")
-        current = illustration_fingerprint(store, illustration_id)
-        candidate_id = store.selected(target_key).id  # type: ignore[union-attr]
+        selected = store.selected(target_key)
+        assert selected is not None
+        current = illustration_keys(store, illustration_id, selected.metadata)[1]
+        candidate_id = selected.id
     else:
         raise BookError(f"Cannot accept {target_key!r} as is")
     store.state.accepted_stale[target_key] = Accepted(fingerprint=current, candidate_id=candidate_id)

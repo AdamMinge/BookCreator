@@ -16,11 +16,13 @@ from bookcreator.core.staleness import (
     illustration_input_parts,
     photo_paths_used,
     reference_inputs_fingerprint,
+    references_stale_reason,
     references_status,
 )
 from bookcreator.core.store import BookError, BookStore, sha256_file
-from bookcreator.images.base import ImageRequest, Reference
-from bookcreator.images.local import LOCAL_ROLES, local_options
+from bookcreator.images.base import GenerationError, ImageRequest, Reference
+from bookcreator.images.local import LOCAL_ROLES
+from bookcreator.images.local import local_options as _local_options
 
 NO_TEXT = "Render no text, letters, captions or speech bubbles."
 OPENAI_ROLES = ("face", "body", "three_quarter")
@@ -65,6 +67,14 @@ def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
     if provider == "local":
         return aspect_size(aspect, provider, local_options(spec)["size"])
     return aspect_size(aspect, provider)
+
+
+def local_options(spec: BookSpec) -> dict:
+    """The local engine's options, or `BookError` saying what in the book it cannot use."""
+    try:
+        return _local_options(spec)
+    except GenerationError as exc:
+        raise BookError(exc.message) from None
 
 
 def _engine_options(spec: BookSpec) -> dict:
@@ -240,8 +250,9 @@ def _approved_references(
             "Approve this character's references before making pictures with them."
         )
     if status == "stale":
+        reason = references_stale_reason(store, character.id)
         raise BookError(
-            f"{character.name} ({character.id}) changed since the reference images were approved. "
+            f"The reference images of {character.name} ({character.id}) are out of date: {reason} "
             "Approve them again, or accept them as they are, before making pictures with them."
         )
     approved = store.state.references[character.id]

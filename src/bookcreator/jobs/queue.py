@@ -124,6 +124,8 @@ def _result_metadata(result: ImageResult, request: ImageRequest) -> dict[str, An
             if "fingerprint_parts" in request.options
             else {}
         ),
+        # the local engine's settings (its quality counts later, between local pictures only)
+        **({"local": request.options["local"]} if "local" in request.options else {}),
     }
 
 

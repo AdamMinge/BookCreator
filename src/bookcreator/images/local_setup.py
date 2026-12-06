@@ -411,7 +411,8 @@ class ModelDownload:
             proc, thread = self._proc, self._thread
             if proc is None:
                 return
-            self._cancelled = True
+            if proc.poll() is None:  # one that already finished keeps its own result
+                self._cancelled = True
         if proc.poll() is None:
             proc.terminate()
             try:

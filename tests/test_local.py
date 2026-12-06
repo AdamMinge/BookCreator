@@ -61,6 +61,7 @@ from bookcreator.settings.prefs import Preferences
 from bookcreator.settings.secrets import Secrets
 
 WAIT = 10.0
+REVISION = "0123456789abcdef0123456789abcdef01234567"  # a full commit id
 COLORS = {"canonical": "red", "face": "green", "body": "blue", "three_quarter": "yellow"}
 
 
@@ -197,11 +198,14 @@ def choose(store: BookStore, tmp_path: Path) -> None:
     target = Target(kind="illustration", id="ill-both")
     request = scene_request(store.spec, store, "ill-both")
     staged = png(tmp_path / "chosen.png", "purple")
-    candidate = store.add_candidate(
-        target,
-        staged,
-        {"fingerprint": request.options["fingerprint"], "fingerprint_parts": request.options["fingerprint_parts"]},
-    )
+    metadata = {
+        "fingerprint": request.options["fingerprint"],
+        "fingerprint_parts": request.options["fingerprint_parts"],
+        "provider": store.spec.generation.image_provider,
+    }
+    if "local" in request.options:  # what the queue records with a local picture
+        metadata["local"] = request.options["local"]
+    candidate = store.add_candidate(target, staged, metadata)
     store.select(target.key, candidate.id)
 
 
@@ -333,7 +337,7 @@ def test_long_prompts_are_never_cut_silently(tmp_path):
 
 def test_style_lora_is_loaded_pinned_and_triggered(tmp_path):
     lora = {"repo": "someone/storybook-lora", "file": "style.safetensors", "weight": 0.7,
-            "trigger": "storybook style", "revision": "abc123"}  # fmt: skip
+            "trigger": "storybook style", "revision": REVISION}  # fmt: skip
     pipe = FakePipe()
     engine = engine_with(pipe)
     spec = make_spec(tmp_path, style_local=lora)
@@ -344,7 +348,8 @@ def test_style_lora_is_loaded_pinned_and_triggered(tmp_path):
     assert len(loads) == 1  # loaded once for the batch
     _, repo, kwargs = loads[0]
     assert repo == "someone/storybook-lora" and kwargs["weight_name"] == "style.safetensors"
-    assert kwargs["revision"] == "abc123" and kwargs["local_files_only"] is True  # never downloads
+    assert kwargs["revision"] == REVISION and kwargs["local_files_only"] is True  # never downloads
+    assert kwargs["use_safetensors"] is True  # never a pickle
     assert ("set", ("style",), (0.7,)) in pipe.lora_calls
     assert pipe.calls[0]["prompt"].startswith("storybook style")
 
@@ -432,8 +437,7 @@ def test_quality_change_marks_local_pictures_stale(tmp_path):
         set_generation(store, local_quality="best")
         assert illustration_status(store, "ill-both") == "stale"
         assert "quality setting" in illustration_stale_reason(store, "ill-both")
-        assert references_status(store, "max") == "stale"
-        assert "quality setting" in references_stale_reason(store, "max")
+        assert references_status(store, "max") == "fresh"  # references are identity anchors
         set_generation(store, local_quality="balanced")
         assert illustration_status(store, "ill-both") == "fresh"
 
@@ -747,3 +751,176 @@ def test_models_cannot_be_deleted_while_they_download(tmp_path, monkeypatch):
         assert refused.status_code == 409 and refused.json()["code"] == "downloading"
         assert local.model_status(ctx.models_dir) == "partial"
     ctx.shutdown()
+
+
+# ------------------------------------------------------------------ fix round 1
+
+
+def test_switching_provider_keeps_pictures_fresh_whatever_the_quality(tmp_path):
+    with make_store(tmp_path, provider="openai") as store:  # an OpenAI book snapshotted "best"
+        set_generation(store, local_quality="best")
+        choose(store, tmp_path)
+        set_generation(store, image_provider="local")
+        assert illustration_status(store, "ill-both") == "fresh"
+        assert references_status(store, "max") == "fresh"
+    with make_store(tmp_path / "l") as store:  # a local book made at "best", switched to OpenAI
+        set_generation(store, local_quality="best")
+        choose(store, tmp_path)
+        set_generation(store, image_provider="openai")
+        assert illustration_status(store, "ill-both") == "fresh"
+        set_generation(store, image_provider="local")
+        assert illustration_status(store, "ill-both") == "fresh"
+        set_generation(store, local_quality="fast")  # local to local: the quality counts
+        assert illustration_status(store, "ill-both") == "stale"
+        assert illustration_stale_reason(store, "ill-both") == "The quality setting changed after this picture was made."
+
+
+def test_a_picture_made_at_another_quality_is_not_already_made(tmp_path):
+    from bookcreator.core.staleness import made_from_current_inputs
+
+    with make_store(tmp_path) as store:
+        choose(store, tmp_path)
+        chosen = store.selected("illustration/ill-both")
+        assert made_from_current_inputs(store, "ill-both", chosen.metadata)
+        set_generation(store, local_quality="best")
+        assert not made_from_current_inputs(store, "ill-both", chosen.metadata)
+
+
+def test_accepting_a_picture_made_at_another_quality(tmp_path):
+    from bookcreator.core.staleness import accept_stale
+
+    with make_store(tmp_path) as store:
+        choose(store, tmp_path)
+        set_generation(store, local_quality="best")
+        accept_stale(store, "illustration/ill-both")
+        assert illustration_status(store, "ill-both") == "accepted"
+        set_generation(store, local_quality="fast")
+        assert illustration_status(store, "ill-both") == "stale"
+
+
+def test_the_queue_records_the_local_settings_with_each_picture(tmp_path):
+    from bookcreator.images.base import ImageResult
+    from bookcreator.jobs.queue import _result_metadata
+
+    request = request_for(make_spec(tmp_path))
+    result = ImageResult(png=b"", width=1, height=1, provider="local", model="m")
+    assert _result_metadata(result, request)["local"] == request.options["local"]
+
+
+BAD_LORAS = [
+    ({"revision": "abc123"}, "revision"),
+    ({"revision": ""}, "revision"),
+    ({"revision": "main"}, "revision"),
+    ({"file": "style.bin"}, "safetensors"),
+    ({"file": "style.ckpt"}, "safetensors"),
+    ({"repo": "/home/someone/loras"}, "repo"),
+    ({"repo": "../../etc"}, "repo"),
+    ({"repo": "a/b/c"}, "repo"),
+    ({"repo": "C:\\loras\\x"}, "repo"),
+]
+
+
+@pytest.mark.parametrize("change,word", BAD_LORAS)
+def test_a_style_lora_that_is_not_pinned_safetensors_on_the_hub_is_refused(tmp_path, change, word):
+    from bookcreator.core.store import BookError
+
+    lora = {"repo": "someone/storybook-lora", "file": "style.safetensors", "weight": 0.7, "revision": REVISION}
+    lora.update(change)
+    spec = make_spec(tmp_path, style_local=lora)
+    with pytest.raises(GenerationError) as info:
+        local_options(spec)
+    assert info.value.kind == "invalid" and word in info.value.message
+    with make_store(tmp_path, style_local=lora) as store, pytest.raises(BookError, match=word):
+        design_request(store.spec, store, "max")  # refused while the request is built
+    pipe = FakePipe()
+    request = request_for(make_spec(tmp_path)).to_dict()
+    request["options"]["local"]["lora"] = lora  # a request that got past the app anyway
+    with pytest.raises(GenerationError) as info:
+        engine_with(pipe).generate(request, tmp_path / "a.png")
+    assert info.value.kind == "invalid" and pipe.lora_calls == [] and pipe.calls == []
+
+
+def test_quality_does_not_touch_reference_approvals(tmp_path):
+    with make_store(tmp_path) as store:
+        for quality in ("fast", "best", "custom"):
+            set_generation(store, local_quality=quality)
+            assert references_status(store, "max") == "fresh"
+
+
+def test_an_approval_recorded_with_a_quality_input_stays_fresh(tmp_path):
+    from bookcreator.core.staleness import fingerprint
+
+    with make_store(tmp_path) as store:
+        set_generation(store, local_quality="best")
+        approved = store.state.references["max"]
+        quality = {"preset": "best"}  # how the first Task 17 build recorded it
+        inputs = {**approved.inputs, "quality": fingerprint(quality)}
+        store.state.references["max"] = approved.model_copy(
+            update={"inputs": inputs, "fingerprint": fingerprint({**_raw_reference_inputs(store, "max"), "quality": quality})}
+        )
+        store.save_state()
+        assert references_status(store, "max") == "fresh"
+        edit_description(store, "max", "A tall boy with blue hair")
+        assert references_status(store, "max") == "stale"  # a real change still counts
+        assert references_stale_reason(store, "max") == "The description changed after these references were approved."
+
+
+def _raw_reference_inputs(store, character_id):
+    from bookcreator.core.staleness import _reference_inputs
+
+    return _reference_inputs(store, character_id)
+
+
+def edit_description(store, character_id, description):
+    spec = store.spec.model_copy(deep=True)
+    for character in spec.characters:
+        if character.id == character_id:
+            character.description = description
+    store.save_spec(spec)
+
+
+def test_stale_references_say_why_when_a_picture_needs_them(tmp_path):
+    from bookcreator.core.store import BookError
+
+    with make_store(tmp_path) as store:
+        edit_description(store, "max", "A tall boy with blue hair")
+        with pytest.raises(BookError) as info:
+            scene_request(store.spec, store, "ill-both")
+    assert "The description changed after these references were approved." in str(info.value)
+    assert "Max" in str(info.value)
+
+
+def test_an_older_approval_without_an_input_does_not_gain_a_false_reason(tmp_path):
+    with make_store(tmp_path) as store:
+        approved = store.state.references["max"]
+        older = {k: v for k, v in approved.inputs.items() if k != "photos_used"}  # before it existed
+        store.state.references["max"] = approved.model_copy(update={"inputs": older})
+        store.save_state()
+        edit_description(store, "max", "A tall boy with blue hair")
+        assert references_stale_reason(store, "max") == "The description changed after these references were approved."
+
+
+def test_cancel_after_the_download_finished_keeps_it_done(tmp_path, monkeypatch):
+    manifest = small_manifest(monkeypatch)
+    models = tmp_path / "models"
+    command, hold = fake_downloader(tmp_path, manifest)
+    hold.unlink()
+    total = sum(manifest.values())
+    gate, finished = threading.Event(), threading.Event()
+
+    def publish(event):  # hold the reader on the last progress line, after the child is done
+        if event.get("state") == "running" and event.get("done") == total:
+            finished.set()
+            gate.wait(WAIT)
+
+    download = local_setup.ModelDownload(publish=publish, command=command)
+    download.start(models)
+    assert finished.wait(WAIT)
+    wait_for(lambda: download._proc is not None and download._proc.poll() is not None)
+    canceller = threading.Thread(target=download.cancel)
+    canceller.start()
+    canceller.join(1.0)
+    gate.set()
+    canceller.join(WAIT)
+    wait_for(lambda: download.status()["state"] != "running")
+    assert download.status()["state"] == "done" and local.model_status(models) == "ready"

@@ -25,6 +25,7 @@ import importlib.util
 import logging
 import os
 import random
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -155,16 +156,45 @@ def quality_settings(generation: GenerationSettings) -> dict[str, Any]:
     }
 
 
+_LORA_REPO = re.compile(r"[\w.-]+/[\w.-]+")
+_LORA_REVISION = re.compile(r"[0-9a-f]{40}")
+
+
 def _style_lora(style_local: dict) -> dict[str, Any]:
-    """The LoRA a style's `local` dict names (`repo`, `file`, `weight`, `trigger`, `revision`)."""
+    """The LoRA a style's `local` dict names (`repo`, `file`, `weight`, `trigger`, `revision`).
+
+    Only a Hugging Face repo ("owner/name"), a .safetensors file (never a pickle) and a full
+    commit id (so the weights cannot change under a book) are accepted; anything else is
+    `GenerationError("invalid")`."""
     if not isinstance(style_local, dict) or not style_local.get("repo"):
         return {}
+    repo = str(style_local["repo"])
+    file = str(style_local.get("file") or "")
+    revision = str(style_local.get("revision") or "")
+    if not _LORA_REPO.fullmatch(repo) or any(part in (".", "..") for part in repo.split("/")):
+        raise GenerationError(
+            f"The art style's LoRA repo {repo!r} is not a Hugging Face repo like "
+            "\"owner/name\". Fix the style's LoRA.",
+            "invalid",
+        )
+    if not file.endswith(".safetensors") or file.startswith("/") or ".." in file.split("/"):
+        raise GenerationError(
+            f"The art style's LoRA file {file!r} must be a .safetensors file in its repo "
+            "(other formats can run code when loaded). Fix the style's LoRA.",
+            "invalid",
+        )
+    if not _LORA_REVISION.fullmatch(revision):
+        raise GenerationError(
+            f"The art style's LoRA revision {revision!r} must be a full 40-character commit id, "
+            "so the weights cannot change under a book. Fix the style's LoRA.",
+            "invalid",
+        )
     return {
-        "repo": str(style_local["repo"]),
-        "file": str(style_local.get("file") or ""),
+        "repo": repo,
+        "file": file,
         "weight": float(style_local.get("weight", 1.0)),
         "trigger": str(style_local.get("trigger") or ""),
-        "revision": str(style_local.get("revision") or ""),
+        "revision": revision,
     }
 
 
@@ -301,6 +331,7 @@ def make_provider(spec: BookSpec, models_dir: Path) -> LocalImageProvider:
     engine_name = spec.generation.local_engine
     ref_size = quality_settings(spec.generation)["ref_size"]
     local_capabilities(engine_name, ref_size)  # refuses an engine that does not exist
+    _style_lora(spec.style.local)  # and a LoRA it would not load
     status = model_status(models_dir)
     missing = missing_dependencies()
     if missing:
@@ -413,7 +444,8 @@ def _options(raw: Any) -> dict[str, Any]:
         "quality": str(raw.get("quality") or DEFAULT_QUALITY),
         "steps": int(raw.get("steps") or preset["steps"]),
         "ref_size": int(raw.get("ref_size") or preset["ref_size"]),
-        "lora": raw.get("lora") if isinstance(raw.get("lora"), dict) else {},
+        # checked again here: the worker loads nothing the app would have refused
+        "lora": _style_lora(raw.get("lora")) if isinstance(raw.get("lora"), dict) else {},
     }
 
 
@@ -465,11 +497,10 @@ class LocalEngine:
             "adapter_name": "style",
             "cache_dir": str(self.models_dir),
             "local_files_only": True,
+            "use_safetensors": True,  # never a pickle
+            "weight_name": lora["file"],
+            "revision": lora["revision"],
         }
-        if lora.get("file"):
-            kwargs["weight_name"] = lora["file"]
-        if lora.get("revision"):
-            kwargs["revision"] = lora["revision"]
         try:
             pipe.load_lora_weights(lora["repo"], **kwargs)
         except Exception as exc:

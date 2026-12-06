@@ -23,7 +23,7 @@ from bookcreator.api.deps import (
 from bookcreator.api.routes.books import book_payload
 from bookcreator.context import AppContext
 from bookcreator.core.models import Candidate, Target
-from bookcreator.core.staleness import illustration_fingerprint, reference_inputs_fingerprint
+from bookcreator.core.staleness import made_from_current_inputs, reference_inputs_fingerprint
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.jobs.queue import JobError
 from bookcreator.services import OpenBook, characters
@@ -192,9 +192,8 @@ def _is_stale(store: BookStore, candidate: Candidate) -> bool:
     target = Target.parse(candidate.target)
     try:
         if target.kind == "illustration":
-            current = illustration_fingerprint(store, target.id)
-        else:
-            current = reference_inputs_fingerprint(store, target.id)
+            return not made_from_current_inputs(store, target.id, candidate.metadata)
+        current = reference_inputs_fingerprint(store, target.id)
     except BookError:
         return False  # the character or picture it belonged to is gone
     return candidate.metadata.get("fingerprint") != current

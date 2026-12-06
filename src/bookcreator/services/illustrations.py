@@ -26,6 +26,7 @@ from bookcreator.core.staleness import (
     illustration_fingerprint,
     illustration_stale_reason,
     illustration_status,
+    made_from_current_inputs,
 )
 from bookcreator.core.store import BookError
 from bookcreator.core.validate import validate_plan
@@ -301,7 +302,7 @@ def approve_current(book: OpenBook) -> None:
 
 def _already_made(book: OpenBook, illustration_id: str, current: str) -> bool:
     return any(
-        c.metadata.get("fingerprint") == current
+        made_from_current_inputs(book.store, illustration_id, c.metadata, current)
         for c in book.store.candidates(f"{_KEY}{illustration_id}")
     )
 
@@ -504,7 +505,10 @@ def list_view(book: OpenBook) -> dict[str, Any]:
                 "stale_reason": illustration_stale_reason(store, illustration.id),
                 "selected": _candidate_info(chosen) if chosen else None,
                 "candidate_count": len(candidates),
-                "stale_candidates": sum(c.metadata.get("fingerprint") != current for c in candidates),
+                "stale_candidates": sum(
+                    not made_from_current_inputs(store, illustration.id, c.metadata, current)
+                    for c in candidates
+                ),
                 "pilot": illustration.id in pilot,
             }
         )
