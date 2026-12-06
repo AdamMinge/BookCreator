@@ -374,3 +374,34 @@ describe('Pages: a cover that is missing from the plan', () => {
     expect(document.querySelector('[data-focus="illustration/back-cover"]')).not.toBeNull()
   })
 })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+describe('Answers that arrive out of order', () => {
+  it('ends with the newest plan when an older load answers first', async () => {
+    const withScene = (text: string) => {
+      const next = view()
+      next.plan!.illustrations[0].description = text
+      return next
+    }
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 0 })], onbook })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    const older = deferred<PlanView>()
+    const newer = deferred<PlanView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 1 })], onbook })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 2 })], onbook })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    older.resolve(withScene('Old scene 1'))
+    await new Promise((r) => setTimeout(r, 20))
+    newer.resolve(withScene('Newest scene 1'))
+    await waitFor(() => expect(descriptions()[0]).toBe('Newest scene 1'))
+  })
+})

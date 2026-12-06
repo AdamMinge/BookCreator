@@ -66,12 +66,17 @@
     return api.get<CandidateList>(`${base}/candidates?target=${encodeURIComponent(target)}`)
   }
 
+  // The latest refresh wins: with pictures arriving, an older one may answer after a newer one.
+  let refreshSeq = 0
+
   async function refresh(): Promise<void> {
+    const mine = ++refreshSeq
     try {
       const [d, face, body, three] = await Promise.all([
         fetchList(`design/${character.id}`),
         ...VIEWS.map(({ role }) => fetchList(`view/${character.id}/${role}`)),
       ])
+      if (mine !== refreshSeq) return
       designs = d
       views = { face, body, three_quarter: three }
     } catch (e) {

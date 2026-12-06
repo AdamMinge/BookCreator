@@ -662,3 +662,32 @@ describe('Layout, comic bubbles', () => {
     expect(within(await screen.findByRole('button', { name: /^Page 1/ })).queryByText('Out of date')).not.toBeInTheDocument()
   })
 })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+describe('Layout, answers that arrive out of order', () => {
+  it('ends with the newest layout when an older load answers first', async () => {
+    const withText = (text: string) => view({ beats: { ...view().beats, 'panel-1': [{ id: 'b1', narration: text, lines: [] }] } })
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    vi.mocked(api.text).mockResolvedValue(HTML)
+    const storyRun = (done: number): JobRun => ({ run_id: 'r1', label: 'Story', state: 'running', done, total: 3, current: null, error: null, target: 'story' })
+    const { rerender } = render(Layout, { bookId: 'moon-rabbit', book: book(), runs: [storyRun(0)], onbook })
+    await screen.findByRole('textbox', { name: 'Narration' })
+    const older = deferred<LayoutView>()
+    const newer = deferred<LayoutView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [storyRun(1)], onbook })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [storyRun(2)], onbook })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    older.resolve(withText('Stara'))
+    await new Promise((r) => setTimeout(r, 20))
+    newer.resolve(withText('Nowa'))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration' })).toHaveValue('Nowa'))
+  })
+})

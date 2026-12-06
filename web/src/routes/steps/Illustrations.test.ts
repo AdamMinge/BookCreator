@@ -385,6 +385,53 @@ describe('While pictures are being made', () => {
   })
 })
 
+describe('Answers that arrive out of order', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>((r) => (resolve = r))
+    return { promise, resolve }
+  }
+  const grid = (last: Partial<IllustrationInfo>) =>
+    view({
+      illustrations: [ill('ill-1-1', 'Page 1'), ill('ill-2-1', 'Page 2'), ill('ill-3-1', 'Page 3', last)],
+      pilot: { ids: ['ill-1-1'], ok: false, count: 3 },
+    })
+
+  it('ends with the newest list when an older request answers first', async () => {
+    const { rerender } = show({ runs: [run({ done: 1 })], view: grid({}) })
+    await screen.findAllByRole('article')
+    const older = deferred<IllustrationsView>()
+    const newer = deferred<IllustrationsView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    // the pictures keep arriving: two more loads start while the first is still out
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 2 })], onbook: vi.fn() })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 3 })], onbook: vi.fn() })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    older.resolve(grid({})) // Page 3 not made yet
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Page 3' })).toBeInTheDocument())
+    newer.resolve(grid({ candidate_count: 3 })) // the last picture arrived
+    await waitFor(() => expect(within(screen.getByRole('article', { name: 'Page 3' })).getByText('Choose one')).toBeInTheDocument())
+  })
+
+  it('never lets an old answer overwrite what a later action showed', async () => {
+    const { rerender } = show({ runs: [run({ done: 1, state: 'complete' })], view: grid({}) })
+    await screen.findAllByRole('article')
+    const late = deferred<IllustrationsView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(late.promise)
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 2, state: 'complete' })], onbook: vi.fn() })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1))
+    // the author marks the pilot OK: the server's answer to that is shown at once
+    vi.mocked(api.post).mockResolvedValueOnce({ ...grid({ candidate_count: 3 }), pilot: { ids: ['ill-1-1'], ok: true, count: 3 } })
+    await userEvent.click(screen.getByRole('button', { name: 'The pilot looks right' }))
+    await waitFor(() => expect(within(screen.getByRole('article', { name: 'Page 3' })).getByText('Choose one')).toBeInTheDocument())
+    late.resolve(grid({})) // started before the action: it is old
+    await new Promise((r) => setTimeout(r, 30))
+    expect(within(screen.getByRole('article', { name: 'Page 3' })).getByText('Choose one')).toBeInTheDocument()
+  })
+})
+
 describe('Read-only books', () => {
   it('disables every control that changes something', async () => {
     show({
@@ -530,5 +577,35 @@ describe('Continuity view', () => {
     expect(within(items[2]).getByRole('img', { name: 'Page 2' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Continuity view' }))
     expect(screen.queryByRole('list', { name: 'Chosen pictures in reading order' })).not.toBeInTheDocument()
+  })
+})
+
+describe('Versions that arrive out of order', () => {
+  it('keeps the newest list of versions when an older request answers last', async () => {
+    const current = view({ illustrations: [ill('ill-1-1', 'Page 1', { candidate_count: 2 })] })
+    const lists = { 'illustration/ill-1-1': candidates('illustration/ill-1-1', ['a', 'b'], null) }
+    const { rerender } = show({ view: current, lists, runs: [run({ done: 0, state: 'complete' })] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    const detail = await screen.findByRole('region', { name: 'Page 1 in detail' })
+    await within(detail).findByRole('button', { name: 'Choose version 2' })
+
+    let resolveOld!: (v: CandidateList) => void
+    let resolveNew!: (v: CandidateList) => void
+    const old = new Promise<CandidateList>((r) => (resolveOld = r))
+    const fresh = new Promise<CandidateList>((r) => (resolveNew = r))
+    const answers = [old, fresh]
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.includes('/candidates')) return answers.shift() ?? fresh
+      return current
+    })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 1, state: 'complete' })], onbook: vi.fn() })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ done: 2, state: 'complete' })], onbook: vi.fn() })
+    await waitFor(() => expect(answers).toHaveLength(0))
+    resolveNew(candidates('illustration/ill-1-1', ['a', 'b', 'c'], null))
+    await within(detail).findByRole('button', { name: 'Choose version 3' })
+    resolveOld(candidates('illustration/ill-1-1', ['a', 'b'], null)) // the older request, answering last
+    await new Promise((r) => setTimeout(r, 30))
+    expect(within(detail).getByRole('button', { name: 'Choose version 3' })).toBeInTheDocument()
   })
 })

@@ -365,3 +365,33 @@ describe('Characters', () => {
     for (const control of controls) expect(control).toBeDisabled()
   })
 })
+
+describe('Pictures that arrive out of order', () => {
+  it('keeps the newest lists when an older refresh answers last', async () => {
+    serve({ 'design/max': list('design/max', ['d1'], null) })
+    const book = bookWith()
+    const runOf = (done: number): JobRun => ({ run_id: 'r1', label: 'Designs for Max', state: 'complete', done, total: 3, current: null, error: null, target: 'character:max' })
+    const { rerender } = render(Characters, { bookId: 'moon-rabbit', book, runs: [runOf(0)], onbook: vi.fn() })
+    await screen.findByRole('button', { name: 'Choose design 1' })
+
+    let releaseOld!: () => void
+    const oldGate = new Promise<void>((r) => (releaseOld = r))
+    let started = 0
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const target = decodeURIComponent(path.split('target=')[1] ?? '')
+      const mine = started++ < 4 // the first four requests belong to the older refresh
+      if (mine) {
+        await oldGate
+        return list(target, target.startsWith('design/') ? ['d1'] : [], null)
+      }
+      return list(target, target.startsWith('design/') ? ['d1', 'd2', 'd3'] : [], null)
+    })
+    await rerender({ bookId: 'moon-rabbit', book, runs: [runOf(1)], onbook: vi.fn() })
+    await rerender({ bookId: 'moon-rabbit', book, runs: [runOf(2)], onbook: vi.fn() })
+    expect(await screen.findByRole('button', { name: 'Choose design 3' })).toBeInTheDocument()
+    releaseOld() // the older refresh answers last
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getByRole('button', { name: 'Choose design 3' })).toBeInTheDocument()
+  })
+})

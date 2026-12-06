@@ -61,12 +61,16 @@
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 
-  // Bumped each time the screen takes a whole view from the server. An answer to a request that
-  // started before that is out of date and is ignored.
+  // `epoch` is bumped each time the screen takes a whole view from the server; the answer to a save
+  // that started before that is out of date and is ignored. A load is dropped when an answer to an
+  // action was taken since it started, or when a newer load was started (the latest load wins).
   let epoch = 0
+  let actionEpoch = 0
+  let loadSeq = 0
 
-  function adopt(next: StoryView): void {
+  function adopt(next: StoryView, fromLoad = false): void {
     epoch += 1
+    if (!fromLoad) actionEpoch += 1
     view = next
     draft = next.draft ? clone(next.draft) : null
     savedDraft = JSON.stringify(draft)
@@ -75,11 +79,12 @@
   let savedDraft = ''
 
   async function load(): Promise<void> {
-    const started = epoch
+    const mine = ++loadSeq
+    const started = actionEpoch
     try {
       const next = await api.get<StoryView>(`${base}/story`)
-      if (started !== epoch) return // a save or restore got there first
-      adopt(next)
+      if (mine !== loadSeq || started !== actionEpoch) return // a newer load, or an action, got there first
+      adopt(next, true)
       loadError = null
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Could not load the story.'

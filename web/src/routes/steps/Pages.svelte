@@ -47,13 +47,18 @@
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 
-  // Bumped each time the screen takes a whole view from the server; an answer to a request that
-  // started before that is out of date and is ignored.
+  // `epoch` is bumped each time the screen takes a whole view from the server; the answer to a save
+  // that started before that is out of date and is ignored. A load is dropped when an answer to an
+  // action was taken since it started, or when a newer load was started (the latest load wins: an
+  // older one answering late must not make the newer one, which has more, look stale).
   let epoch = 0
+  let actionEpoch = 0
+  let loadSeq = 0
 
   /** Take the server's view. With `keepEdits`, the plan on screen stays (it has an edit not saved). */
-  function adopt(next: PlanView, keepEdits = false): void {
+  function adopt(next: PlanView, keepEdits = false, fromLoad = false): void {
     epoch += 1
+    if (!fromLoad) actionEpoch += 1
     view = next
     if (keepEdits) return
     plan = next.plan ? clone(next.plan) : null
@@ -62,11 +67,12 @@
   }
 
   async function load(keepEdits = false): Promise<void> {
-    const started = epoch
+    const mine = ++loadSeq
+    const started = actionEpoch
     try {
       const next = await api.get<PlanView>(`${base}/plan`)
-      if (started !== epoch) return
-      adopt(next, keepEdits)
+      if (mine !== loadSeq || started !== actionEpoch) return
+      adopt(next, keepEdits, true)
       loadError = null
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Could not load the pages.'

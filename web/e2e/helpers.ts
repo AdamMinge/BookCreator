@@ -118,28 +118,52 @@ async function confirmBatch(page: Page): Promise<void> {
   await expect(dialog).toBeHidden()
 }
 
+type IllustrationsAnswer = {
+  pilot: { ids: string[] }
+  illustrations: { id: string; candidate_count: number }[]
+}
+
+/** What the server has made so far (the truth the screen has to catch up with). */
+async function madeSoFar(page: Page): Promise<IllustrationsAnswer> {
+  const answer = await page.request.get(`/api/books/${encodeURIComponent(bookIdOf(page))}/illustrations`)
+  expect(answer.ok()).toBe(true)
+  return (await answer.json()) as IllustrationsAnswer
+}
+
+/** Every one of `count` pictures shows "Choose one" or "Chosen": the screen has caught up. */
+const shownMade = (page: Page, count: number) =>
+  expect(illustrationCards(page).filter({ hasText: /Choose one|Chosen/ })).toHaveCount(count)
+
 /** The pilot, marked OK once every pilot scene has a choice, then the rest of the book. */
 export async function makePictures(page: Page, total: number): Promise<void> {
   await step(page, 'Illustrations')
   await page.getByRole('button', { name: 'Generate pilot' }).click()
   await confirmBatch(page)
-  await expect(page.getByText('Choose one', { exact: true }).first()).toBeVisible()
-  await expect(page.getByRole('status').filter({ hasText: 'Making pictures' })).toBeHidden()
-  // the pilot scenes arrive one by one: choose what is there until the pilot may be marked OK
-  await expect(async () => {
-    await chooseVersions(page)
-    await page.getByRole('button', { name: 'The pilot looks right' }).click()
-    await expect(page.getByText('Pilot marked OK')).toBeVisible({ timeout: 1500 })
-  }).toPass({ timeout: 30_000 })
+  // wait for the server to have every pilot scene, then for the screen to show all of them
+  await expect
+    .poll(async () => {
+      const made = await madeSoFar(page)
+      const ids = made.pilot.ids
+      return ids.length > 0 && ids.every((id) => (made.illustrations.find((i) => i.id === id)?.candidate_count ?? 0) > 0)
+    })
+    .toBe(true)
+  const pilot = (await madeSoFar(page)).pilot.ids.length
+  await shownMade(page, pilot)
+  expect(await chooseVersions(page)).toBe(pilot)
+  await page.getByRole('button', { name: 'The pilot looks right' }).click()
+  await expect(page.getByText('Pilot marked OK')).toBeVisible()
   await page.getByRole('button', { name: 'Generate all' }).click()
   await confirmBatch(page)
-  await expect(page.getByRole('status').filter({ hasText: 'Making pictures' })).toBeHidden()
-  await expect.poll(async () => illustrationCards(page).evaluateAll((els) => els.filter((el) => el.textContent?.includes('Choose one')).length)).toBeGreaterThan(0)
-  // the rest arrive one by one too: choose what is there until every picture has a choice
-  await expect(async () => {
-    await chooseVersions(page)
-    await expect(page.getByText('Chosen', { exact: true })).toHaveCount(total, { timeout: 1500 })
-  }).toPass({ timeout: 40_000 })
+  // every picture has versions on the server, and the screen shows each of them
+  await expect
+    .poll(async () => {
+      const made = await madeSoFar(page)
+      return made.illustrations.length === total && made.illustrations.every((i) => i.candidate_count > 0)
+    })
+    .toBe(true)
+  await shownMade(page, total)
+  await chooseVersions(page)
+  await expect(page.getByText('Chosen', { exact: true })).toHaveCount(total)
 }
 
 /** Going back: change what a character looks like and see which pictures it makes out of date. */

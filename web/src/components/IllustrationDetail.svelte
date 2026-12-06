@@ -108,9 +108,14 @@
     return state === 'saved'
   }
 
+  // The latest refresh wins: with versions arriving, an older request may answer after a newer one.
+  let refreshSeq = 0
+
   async function refresh(): Promise<void> {
+    const mine = ++refreshSeq
     try {
-      list = await api.get<CandidateList>(`${base}/candidates?target=${encodeURIComponent(target)}`)
+      const next = await api.get<CandidateList>(`${base}/candidates?target=${encodeURIComponent(target)}`)
+      if (mine === refreshSeq) list = next
     } catch (e) {
       error = e instanceof Error ? e.message : 'Could not load the versions.'
     }

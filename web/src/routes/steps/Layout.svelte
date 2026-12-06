@@ -74,12 +74,16 @@
   const sameCrop = (a: Crop, b: Crop) => a.focus_x === b.focus_x && a.focus_y === b.focus_y && a.zoom === b.zoom
   const DEFAULT_CROP: Crop = { focus_x: 0.5, focus_y: 0.5, zoom: 1 }
 
-  // Bumped each time the screen takes a whole view from the server; an answer to a request that
-  // started before that is out of date and is ignored.
+  // `epoch` is bumped each time the screen takes a whole view from the server; the answer to a save
+  // that started before that is out of date and is ignored. A load is dropped when an answer to an
+  // action was taken since it started, or when a newer load was started (the latest load wins).
   let epoch = 0
+  let actionEpoch = 0
+  let loadSeq = 0
 
-  function adopt(next: LayoutView): void {
+  function adopt(next: LayoutView, fromLoad = false): void {
     epoch += 1
+    if (!fromLoad) actionEpoch += 1
     view = next
     plan = next.plan ? clone(next.plan) : null
     texts = clone(next.beats)
@@ -104,12 +108,13 @@
   const unsaved = () => [cropSave, textSave, bubbleSave].some((save) => get(save.state) !== 'saved')
 
   async function load(): Promise<void> {
-    const started = epoch
+    const mine = ++loadSeq
+    const started = actionEpoch
     try {
       const next = await api.get<LayoutView>(`${base}/layout`)
-      if (started !== epoch) return
+      if (mine !== loadSeq || started !== actionEpoch) return
       if (unsaved()) view = next // an edit is waiting: what is on screen stays
-      else adopt(next)
+      else adopt(next, true)
       loadError = null
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Could not load the layout.'

@@ -337,3 +337,30 @@ describe('Story', () => {
     })
   })
 })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+describe('Answers that arrive out of order', () => {
+  it('ends with the newest draft when an older load answers first', async () => {
+    const withText = (text: string) => view({ draft: draft({ beats: [{ ...draft().beats[0], narration: text }, draft().beats[1]] }) })
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 0 })], onbook })
+    await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+    const older = deferred<StoryView>()
+    const newer = deferred<StoryView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { done: 1 })], onbook })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 2 })], onbook })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    older.resolve(withText('Old words.'))
+    await new Promise((r) => setTimeout(r, 20))
+    newer.resolve(withText('Newest words.'))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration, beat 1' })).toHaveValue('Newest words.'))
+  })
+})

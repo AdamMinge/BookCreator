@@ -31,22 +31,26 @@
   let confirm = $state<{ scope: BatchScope; skipPilot: boolean; estimate: BatchEstimate } | null>(null)
   let detail = $state<{ flush: () => Promise<boolean> } | undefined>()
 
-  // Bumped each time the screen takes the server's list; an answer to a request that started
-  // before that is out of date and is ignored.
-  let epoch = 0
+  // An answer to a request is dropped when the screen has since taken an answer to an action (a
+  // request that started before that is out of date), or when a newer load was started (the latest
+  // load wins: with pictures arriving, an older load may answer after a newer one is already out,
+  // and taking it would drop the newer one, which has the last picture).
+  let actionEpoch = 0
+  let loadSeq = 0
 
-  function adopt(next: IllustrationsView): void {
-    epoch += 1
+  function adopt(next: IllustrationsView, fromLoad = false): void {
+    if (!fromLoad) actionEpoch += 1
     view = next
     if (openId && !next.illustrations.some((i) => i.id === openId)) openId = null // replanned away
   }
 
   async function load(): Promise<void> {
-    const started = epoch
+    const mine = ++loadSeq
+    const started = actionEpoch
     try {
       const next = await api.get<IllustrationsView>(`${base}/illustrations`)
-      if (started !== epoch) return
-      adopt(next)
+      if (mine !== loadSeq || started !== actionEpoch) return
+      adopt(next, true)
       loadError = null
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Could not load the illustrations.'
