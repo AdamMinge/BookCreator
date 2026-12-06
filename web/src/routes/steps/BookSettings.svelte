@@ -175,6 +175,7 @@
 
   let presetInfo = $state<Record<PresetKind, PresetUpdate | null>>({ style: null, format: null })
   let presetAsk = $state<PresetUpdate | null>(null)
+  let presetMoved = $state(false) // the preset changed while the dialog was open
   let presetError = $state<string | null>(null)
   let presetWorking = $state(false)
 
@@ -196,6 +197,7 @@
     try {
       await autosave.flush() // what was just typed is saved first, so that nothing is lost
       const answer = await api.post<PresetUpdate>(`/books/${encodeURIComponent(bookId)}/preset-update`, { kind, dry_run: true })
+      presetMoved = false
       if (answer) presetAsk = answer
     } catch (e) {
       presetError = e instanceof Error ? e.message : 'Could not look at the preset.'
@@ -212,7 +214,11 @@
     if (choice !== 'update' || !asked) return
     presetWorking = true
     try {
-      const done = await api.post<PresetUpdate>(`/books/${encodeURIComponent(bookId)}/preset-update`, { kind: asked.kind, dry_run: false })
+      const done = await api.post<PresetUpdate>(`/books/${encodeURIComponent(bookId)}/preset-update`, {
+        kind: asked.kind,
+        dry_run: false,
+        token: asked.token,
+      })
       if (done?.book) {
         saved = done.book.spec
         draft = toDraft(done.book.spec)
@@ -222,7 +228,20 @@
       }
       await loadPresetInfo()
     } catch (e) {
-      presetError = e instanceof Error ? e.message : 'Could not update from the preset.'
+      if (e instanceof ApiError && e.code === 'preset_changed') {
+        // nothing was changed: look again and let the author decide on what is true now
+        try {
+          const fresh = await api.post<PresetUpdate>(`/books/${encodeURIComponent(bookId)}/preset-update`, { kind: asked.kind, dry_run: true })
+          if (fresh) {
+            presetMoved = true
+            presetAsk = fresh
+          }
+        } catch (again) {
+          presetError = again instanceof Error ? again.message : 'Could not look at the preset.'
+        }
+      } else {
+        presetError = e instanceof Error ? e.message : 'Could not update from the preset.'
+      }
     } finally {
       presetWorking = false
     }
@@ -489,7 +508,9 @@
     {@const count = staleCount(asked)}
     <ConfirmDialog
       title="Update the {PRESET_WORDS[asked.kind]} from its preset?"
-      message="The book takes “{asked.preset_name}” as it is now. Nothing is deleted."
+      message={presetMoved
+        ? `The preset changed while you were looking, so this is what “${asked.preset_name}” would do now. Nothing is deleted.`
+        : `The book takes “${asked.preset_name}” as it is now. Nothing is deleted.`}
       dismissId="keep"
       onchoose={confirmPresetUpdate}
       choices={[

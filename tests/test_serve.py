@@ -1,0 +1,60 @@
+"""The end-to-end server empties its data folder only when that is safe."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from bookcreator.testing import serve
+
+
+def test_fresh_refuses_a_folder_that_is_not_ours_to_empty(tmp_path, monkeypatch):
+    precious = tmp_path / "precious"
+    precious.mkdir()
+    (precious / "book.txt").write_text("keep me")
+    # tmp_path is under the system temp dir, so make "the system temp dir" somewhere else
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "elsewhere"))
+    with pytest.raises(SystemExit) as refused:
+        serve.prepare_data_dir(precious, fresh=True)
+    assert "refus" in str(refused.value).lower()
+    assert (precious / "book.txt").read_text() == "keep me"
+
+
+def test_fresh_refuses_the_home_folder_and_the_root(monkeypatch):
+    for place in (Path.home(), Path("/")):
+        with pytest.raises(SystemExit):
+            serve.prepare_data_dir(place, fresh=True)
+
+
+def test_fresh_empties_a_folder_under_the_temp_dir(tmp_path):
+    data = Path(tempfile.gettempdir()) / "bookcreator-test-serve-fresh"
+    try:
+        data.mkdir(exist_ok=True)
+        (data / "old.txt").write_text("old")
+        serve.prepare_data_dir(data, fresh=True)
+        assert data.is_dir() and not (data / "old.txt").exists()
+    finally:
+        import shutil
+
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def test_fresh_empties_a_folder_this_module_marked_earlier(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "elsewhere"))
+    mine = tmp_path / "mine"
+    serve.prepare_data_dir(mine, fresh=False)  # creates it and marks it
+    (mine / "old.txt").write_text("old")
+    serve.prepare_data_dir(mine, fresh=True)
+    assert mine.is_dir() and not (mine / "old.txt").exists()
+    assert (mine / serve.MARKER).is_file()  # still ours afterwards
+
+
+def test_without_fresh_nothing_is_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "elsewhere"))
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "keep.txt").write_text("keep")
+    serve.prepare_data_dir(other, fresh=False)
+    assert (other / "keep.txt").exists()

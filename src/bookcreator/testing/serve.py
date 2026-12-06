@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import logging
 import shutil
+import tempfile
 from pathlib import Path
 
 import uvicorn
@@ -48,12 +49,39 @@ def build_context(data_dir: Path) -> AppContext:
     return use_fake_providers(ctx)
 
 
-def main(port: int, token: str, data_dir: str | Path, fresh: bool = False) -> None:
-    """Serve until interrupted. `fresh` empties `data_dir` first (a clean run every time)."""
+MARKER = ".bookcreator-e2e-data"  # written into a data folder by `prepare_data_dir`
+
+
+def _under_temp_dir(path: Path) -> bool:
+    temp = Path(tempfile.gettempdir()).resolve()
+    resolved = path.resolve()
+    return resolved != temp and temp in resolved.parents
+
+
+def prepare_data_dir(data_dir: Path, fresh: bool) -> None:
+    """Make `data_dir` ready, marking a folder this module made. `fresh` empties it first, but only
+    when it is somewhere under the system temp folder or carries this module's own marker: a typo
+    must never delete the author's books (SystemExit says why it refused)."""
     data_dir = Path(data_dir)
+    marker = data_dir / MARKER
     if fresh and data_dir.exists():
+        if not (_under_temp_dir(data_dir) or marker.is_file()):
+            raise SystemExit(
+                f"Refusing to empty {data_dir}: it is not under {tempfile.gettempdir()} and was not "
+                "made by this server. Choose a folder in the temp folder, or empty it yourself."
+            )
         shutil.rmtree(data_dir)
+    existed = data_dir.exists()
     data_dir.mkdir(parents=True, exist_ok=True)
+    if not existed or not any(data_dir.iterdir()):
+        marker.write_text("made by bookcreator.testing.serve; --fresh may empty this folder\n", encoding="utf-8")
+
+
+def main(port: int, token: str, data_dir: str | Path, fresh: bool = False) -> None:
+    """Serve until interrupted. `fresh` empties `data_dir` first (a clean run every time), see
+    `prepare_data_dir`."""
+    data_dir = Path(data_dir)
+    prepare_data_dir(data_dir, fresh)
     ctx = build_context(data_dir)
     config = uvicorn.Config(
         create_app(ctx, token, port),

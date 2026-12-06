@@ -186,6 +186,8 @@ export interface PresetUpdate {
   changes: string[]
   /** Why the book cannot take the preset, or null. */
   blocked: string | null
+  /** Names what this answer showed; a real update must send it back (null: nothing to update). */
+  token: string | null
   applied: boolean
   /** What updating makes out of date. */
   stale: { characters: { id: string; name: string }[]; illustrations: { id: string; name: string }[] }

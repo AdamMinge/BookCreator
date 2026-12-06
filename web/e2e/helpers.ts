@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Locator, type Page } from '@playwright/test'
 import { DATA_DIR, TOKEN } from './settings.ts'
@@ -135,8 +135,11 @@ export async function makePictures(page: Page, total: number): Promise<void> {
   await confirmBatch(page)
   await expect(page.getByRole('status').filter({ hasText: 'Making pictures' })).toBeHidden()
   await expect.poll(async () => illustrationCards(page).evaluateAll((els) => els.filter((el) => el.textContent?.includes('Choose one')).length)).toBeGreaterThan(0)
-  await chooseVersions(page)
-  await expect(page.getByText('Chosen', { exact: true })).toHaveCount(total)
+  // the rest arrive one by one too: choose what is there until every picture has a choice
+  await expect(async () => {
+    await chooseVersions(page)
+    await expect(page.getByText('Chosen', { exact: true })).toHaveCount(total, { timeout: 1500 })
+  }).toPass({ timeout: 40_000 })
 }
 
 /** Going back: change what a character looks like and see which pictures it makes out of date. */
@@ -194,6 +197,18 @@ export async function goBackAndChangeACharacter(page: Page, name: string): Promi
   }
   await expect(illustrationCards(page).filter({ hasText: 'Out of date' })).toHaveCount(0)
   await expect(card(page, first)).toBeVisible()
+}
+
+/** Where the first bubble of the first panel of page 1 is, as the book's files on disk say (the
+ *  current plan revision), not as the server's memory or the page say. */
+export function bubbleOnDisk(bookId: string): { x: number; y: number } {
+  const folder = join(DATA_DIR, 'books', bookId)
+  const state = JSON.parse(readFileSync(join(folder, 'state.json'), 'utf-8')) as { current: { plan: string } }
+  const plan = JSON.parse(readFileSync(join(folder, 'plan', `${state.current.plan}.json`), 'utf-8')) as {
+    pages: { panels: { bubbles: { x: number; y: number }[] }[] }[]
+  }
+  const { x, y } = plan.pages[0].panels[0].bubbles[0]
+  return { x, y }
 }
 
 export async function exportBook(page: Page): Promise<string> {

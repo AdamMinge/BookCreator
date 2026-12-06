@@ -390,12 +390,59 @@ def test_debug_flag(monkeypatch):
     assert launcher.parse_args(["--debug"]).debug is True
 
 
-def test_debug_flag_turns_on_debug_logging_for_the_app(tmp_path, monkeypatch):
+def test_debug_flag_turns_on_debug_logging_for_the_app_only(tmp_path, monkeypatch):
+    """--debug logs the app's own records at debug level. The root logger stays at WARNING, so that
+    the Anthropic and OpenAI libraries (which log full request options: prompts, and photos for
+    characters that opted in) never print to the terminal."""
     import logging
 
     ctx = make_ctx(tmp_path)
     monkeypatch.setattr(launcher, "default_context", lambda: ctx)
     seen = {}
+    app_logger = logging.getLogger("bookcreator")
+    root = logging.getLogger()
+    before = (root.level, list(root.handlers), app_logger.level, list(app_logger.handlers), app_logger.propagate)
+
+    class Closing:
+        def __iadd__(self, handler):
+            return self
+
+    window = types.SimpleNamespace(events=types.SimpleNamespace(closing=Closing()))
+
+    def started(**kwargs):
+        seen["root"] = root.getEffectiveLevel()
+        seen["app"] = app_logger.getEffectiveLevel()
+        seen["sdk"] = logging.getLogger("openai").getEffectiveLevel()
+        seen["handlers"] = list(app_logger.handlers)
+        seen["propagate"] = app_logger.propagate
+
+    fake = types.SimpleNamespace(
+        create_window=lambda *a, **k: window,
+        start=started,
+        FileDialog=types.SimpleNamespace(FOLDER="FOLDER"),
+    )
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    try:
+        launcher.main(["--debug"])
+    finally:
+        for handler in list(app_logger.handlers):
+            if handler not in before[3]:
+                app_logger.removeHandler(handler)
+        app_logger.setLevel(before[2])
+        app_logger.propagate = before[4]
+    assert seen["app"] == logging.DEBUG
+    assert seen["root"] >= logging.WARNING and seen["sdk"] >= logging.WARNING
+    assert len(seen["handlers"]) == len(before[3]) + 1 and seen["propagate"] is False
+    assert (root.level, list(root.handlers)) == (before[0], before[1])  # the root logger was never touched
+
+
+def test_without_debug_the_loggers_are_left_alone(tmp_path, monkeypatch):
+    import logging
+
+    ctx = make_ctx(tmp_path)
+    monkeypatch.setattr(launcher, "default_context", lambda: ctx)
+    app_logger = logging.getLogger("bookcreator")
+    handlers = list(app_logger.handlers)
 
     class Closing:
         def __iadd__(self, handler):
@@ -404,10 +451,9 @@ def test_debug_flag_turns_on_debug_logging_for_the_app(tmp_path, monkeypatch):
     window = types.SimpleNamespace(events=types.SimpleNamespace(closing=Closing()))
     fake = types.SimpleNamespace(
         create_window=lambda *a, **k: window,
-        start=lambda **k: seen.update(level=logging.getLogger("bookcreator").getEffectiveLevel()),
+        start=lambda **k: None,
         FileDialog=types.SimpleNamespace(FOLDER="FOLDER"),
     )
     monkeypatch.setitem(sys.modules, "webview", fake)
-    monkeypatch.setattr(logging, "basicConfig", lambda **kw: seen.update(config=kw))
-    launcher.main(["--debug"])
-    assert seen["config"]["level"] == logging.DEBUG and seen["level"] <= logging.DEBUG
+    launcher.main([])
+    assert list(app_logger.handlers) == handlers

@@ -9,12 +9,16 @@ to the real update has the same shape, so what the author was shown is what happ
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from bookcreator.core.models import FormatPreset, PagePlan, StylePreset
 from bookcreator.core.staleness import illustration_status, references_status
+from bookcreator.core.store import BookStore
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.services import Conflict, OpenBook, locked
 from bookcreator.services.illustrations import scene_name
@@ -45,9 +49,19 @@ def _preset(book: OpenBook, kind: Kind, preset_id: str) -> StylePreset | FormatP
     return next((p for p in presets if p.id == preset_id), None)
 
 
-def _usable(book: OpenBook) -> tuple[set[str], set[str]]:
+def update_token(kind: Kind, preset: BaseModel, current: BaseModel) -> str:
+    """Names what a dry run showed: the preset as it is and the book's own copy as it is. The real
+    update must present it, so that what is applied is what the author looked at."""
+    text = json.dumps(
+        {"kind": kind, "preset": preset.model_dump(mode="json"), "current": current.model_dump(mode="json")},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def _usable(store: BookStore) -> tuple[set[str], set[str]]:
     """The characters whose references, and the illustrations whose chosen picture, can be used now."""
-    store = book.store
     characters = {c.id for c in store.spec.characters if references_status(store, c.id) in USABLE}
     plan = store.load_revision("plan")
     pictures = (
@@ -89,10 +103,12 @@ def _blocked(book: OpenBook, kind: Kind, preset: StylePreset | FormatPreset) -> 
 
 @locked
 def update_from_preset(
-    book: OpenBook, kind: Kind, dry_run: bool = True
+    book: OpenBook, kind: Kind, dry_run: bool = True, token: str | None = None
 ) -> dict[str, Any]:
     """What updating the book's `kind` from its preset would change and make out of date; with
-    `dry_run` False, also do it. Raises `Conflict` for a real update that cannot be done."""
+    `dry_run` False, also do it, but only if `token` (from the dry run the author looked at) still
+    names the preset and the book's copy as they are now: `Conflict("preset_changed")` otherwise,
+    and nothing is changed. Raises `Conflict` for a real update that cannot be done."""
     store = book.store
     current = store.spec.style if kind == "style" else store.spec.format
     preset = _preset(book, kind, current.id)
@@ -104,6 +120,7 @@ def update_from_preset(
         "differs": False,
         "changes": [],
         "blocked": None,
+        "token": None,
         "applied": False,
         "stale": {"characters": [], "illustrations": []},
     }
@@ -115,6 +132,13 @@ def update_from_preset(
             )
         return answer
     answer["differs"] = preset != current
+    answer["token"] = update_token(kind, preset, current)
+    if not dry_run and token != answer["token"]:
+        raise Conflict(
+            "preset_changed",
+            "The preset or the book changed while you were looking at this. Nothing was updated. "
+            "Look at what would change now and try again.",
+        )
     answer["changes"] = changed_fields(current, preset)
     answer["blocked"] = _blocked(book, kind, preset)
     if not answer["differs"]:
@@ -122,12 +146,13 @@ def update_from_preset(
 
     old_spec = store.spec
     new_spec = old_spec.model_copy(update={kind: preset})
-    before_characters, before_pictures = _usable(book)
-    store.spec = new_spec  # looked at under the new copy, then put back (or saved) below
-    try:
-        after_characters, after_pictures = _usable(book)
-    finally:
-        store.spec = old_spec
+    before_characters, before_pictures = _usable(store)
+    # The book as it would be, looked at through a throwaway copy of the store: `store.spec` is read
+    # by other requests and by the picture jobs without the write lock, so it is never reassigned
+    # for a look. (The copy shares everything but the spec, and is only read.)
+    hypothetical = copy.copy(store)
+    hypothetical.spec = new_spec
+    after_characters, after_pictures = _usable(hypothetical)
     plan = store.load_revision("plan")
     names = {c.id: c.name for c in old_spec.characters}
     answer["stale"] = {

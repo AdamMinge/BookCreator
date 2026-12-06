@@ -239,9 +239,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     if args.debug:
-        # to stderr (the terminal the app was started from): timestamps are in the records
-        logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-        logging.getLogger("bookcreator").setLevel(logging.DEBUG)
+        # Debug level for the app's own records only, on a handler of their own (stderr, the
+        # terminal the app was started from; timestamps are in the records). The root logger stays
+        # at WARNING: the Anthropic and OpenAI libraries log full request options at debug level
+        # (prompts, and the photos of characters that opted in), and those must never be printed.
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        app_logger = logging.getLogger("bookcreator")
+        app_logger.addHandler(handler)
+        app_logger.setLevel(logging.DEBUG)
+        app_logger.propagate = False
     configure_qt_environment()  # before Qt is imported or started
     import webview  # imported here: it loads Qt, which tests and the API never need
 

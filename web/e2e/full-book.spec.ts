@@ -3,6 +3,7 @@ import {
   addCharacter,
   approveCharacter,
   bookIdOf,
+  bubbleOnDisk,
   createBook,
   exportBook,
   goBackAndChangeACharacter,
@@ -71,6 +72,7 @@ test('a comic: two pages, a dragged bubble that is still there when the book is 
   await expect(bubble).toBeVisible()
   const before = await bubble.boundingBox()
   expect(before).not.toBeNull()
+  const placed = bubbleOnDisk(id) // where the bubble starts, in the book's files
   const from = { x: before!.x + before!.width / 2, y: before!.y + before!.height / 2 }
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
@@ -79,18 +81,17 @@ test('a comic: two pages, a dragged bubble that is still there when the book is 
   await page.mouse.up()
   const moved = await bubble.boundingBox()
   expect(Math.abs(moved!.x - before!.x) + Math.abs(moved!.y - before!.y)).toBeGreaterThan(40)
-  await expect(page.getByText('Saved', { exact: false }).first()).toBeVisible()
 
-  // what the server has is where the author left it
-  const saved = async () => {
-    const answer = await page.request.get(`/api/books/${id}/layout`)
-    const panel = (await answer.json()).plan.pages[0].panels[0]
-    return panel.bubbles[0] as { x: number; y: number }
-  }
-  const stored = await saved()
+  // this edit reached the disk: a new plan revision whose bubble is somewhere else than it was
+  await expect.poll(() => bubbleOnDisk(id), { message: 'the moved bubble is saved in the book' }).not.toEqual(placed)
+  const stored = bubbleOnDisk(id)
+  expect(Math.abs(stored.x - placed.x) + Math.abs(stored.y - placed.y)).toBeGreaterThan(0.01)
 
-  // leave the book and open it again from the library
+  // leave the book, make the server forget it (so that opening reads the files again), and reload
   await page.getByRole('link', { name: 'Library' }).click()
+  await expect(page.getByRole('heading', { name: 'Your books' })).toBeVisible()
+  expect((await page.request.post(`/api/books/${id}/close`)).ok()).toBe(true)
+  await page.reload()
   await expect(page.getByRole('heading', { name: 'Your books' })).toBeVisible()
   await page.getByRole('button', { name: 'Open Komiks Testowy' }).click()
   await expect(page).toHaveURL(/#\/book\/[^/]+\//)
@@ -101,7 +102,7 @@ test('a comic: two pages, a dragged bubble that is still there when the book is 
   const after = await again.boundingBox()
   expect(Math.abs(after!.x - moved!.x)).toBeLessThan(3)
   expect(Math.abs(after!.y - moved!.y)).toBeLessThan(3)
-  expect(await saved()).toEqual(stored)
+  expect(bubbleOnDisk(id)).toEqual(stored)
 
   const pdf = await exportBook(page)
   expect(readPdf(pdf).pages).toBe(4) // cover, title page and two comic pages

@@ -244,6 +244,8 @@ class PresetUpdateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["style", "format"]
     dry_run: bool  # said every time: a changing call is never an accident of a default
+    # From the dry run the author looked at; required to change anything (see `update_token`).
+    token: str | None = None
 
 
 @router.get("/books/{book_id}/preset-update/{kind}")
@@ -263,6 +265,8 @@ def update_from_preset(
     """"Update from preset": take the preset's current version into this book. Nothing else ever
     does. With `dry_run` it only says what would change and which items would go out of date."""
     book = get_book(ctx, book_id) if body.dry_run else writable_book(ctx, book_id)
+    if not body.dry_run and not body.token:
+        raise field_error("token", msg="Look at what would change first: a real update needs the token of a dry run")
     with service_errors():
-        answer = preset_update.update_from_preset(book, body.kind, body.dry_run)
+        answer = preset_update.update_from_preset(book, body.kind, body.dry_run, body.token)
     return {**answer, "book": book_payload(book)}

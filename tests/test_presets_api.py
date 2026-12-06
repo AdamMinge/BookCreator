@@ -289,6 +289,9 @@ def book_url(book_id, tail=""):
 
 
 def update(client, book_id, kind, dry_run, **extra):
+    """A dry run, or the real update with the token of a dry run made just before (as the UI does)."""
+    if not dry_run and "token" not in extra:
+        extra["token"] = update(client, book_id, kind, True).json().get("token")
     return client.post(book_url(book_id, "preset-update"), json={"kind": kind, "dry_run": dry_run, **extra})
 
 
@@ -357,7 +360,7 @@ def test_book_unchanged_when_preset_deleted(client, ctx, made):
     # the book still works from its own copy, and says its preset is gone
     info = update(client, made, "style", True).json()
     assert info["exists"] is False and info["differs"] is False and info["preset_id"] == "my-look"
-    refused = update(client, made, "style", False)
+    refused = update(client, made, "style", False, token="none-was-given-the-preset-is-gone")
     assert refused.status_code == 409 and refused.json()["code"] == "preset_missing"
     assert client.get(book_url(made)).json()["spec"] == before["spec"]
     # and it is closed and reopened the same
@@ -426,3 +429,82 @@ def test_format_update_is_refused_when_the_book_could_not_keep_its_pages(client,
     kind = {**body_of(fmt), **{k: comic[k] for k in ("kind", "page_sizes", "default_page_size", "templates", "comic")}}
     client.put(f"/api/presets/format/{fmt['id']}", json=kind)
     assert "picture book" in update(client, created, "format", True).json()["blocked"].lower()
+
+
+# ------------------------------------------------- what the author confirmed is what is applied
+
+
+def test_apply_is_refused_when_the_preset_changed_after_the_dry_run(client, ctx, made):
+    store = ctx.open_books[made].store
+    mine = listed(client, "style", "my-look")
+    client.put("/api/presets/style/my-look", json={**body_of(mine), "prompt": "First change"})
+    shown = update(client, made, "style", True).json()
+    assert shown["token"]
+    # the preset is edited while the dialog is open
+    client.put("/api/presets/style/my-look", json={**body_of(mine), "prompt": "Second change"})
+    refused = client.post(
+        book_url(made, "preset-update"), json={"kind": "style", "dry_run": False, "token": shown["token"]}
+    )
+    assert refused.status_code == 409 and refused.json()["code"] == "preset_changed"
+    assert store.spec.style.prompt == "Original prompt"  # nothing changed
+    assert "Original prompt" in (store.root / "book.yaml").read_text(encoding="utf-8")
+    # a fresh dry run gives a new token, and that one applies
+    fresh = update(client, made, "style", True).json()
+    assert fresh["token"] != shown["token"] and "prompt" in fresh["changes"]
+    ok = client.post(book_url(made, "preset-update"), json={"kind": "style", "dry_run": False, "token": fresh["token"]})
+    assert ok.status_code == 200 and ok.json()["applied"] is True
+    assert store.spec.style.prompt == "Second change"
+
+
+def test_apply_without_a_token_is_refused(client, ctx, made):
+    mine = listed(client, "style", "my-look")
+    client.put("/api/presets/style/my-look", json={**body_of(mine), "prompt": "Changed prompt"})
+    answer = client.post(book_url(made, "preset-update"), json={"kind": "style", "dry_run": False})
+    assert answer.status_code == 422
+    assert ctx.open_books[made].store.spec.style.prompt == "Original prompt"
+
+
+def test_the_token_goes_stale_when_the_books_own_copy_changes(client, ctx, made):
+    mine = listed(client, "style", "my-look")
+    client.put("/api/presets/style/my-look", json={**body_of(mine), "prompt": "Changed prompt"})
+    shown = update(client, made, "style", True).json()
+    # the book's snapshot moves on (an update made in another window)
+    store = ctx.open_books[made].store
+    store.save_spec(store.spec.model_copy(update={"style": store.spec.style.model_copy(update={"prompt": "Edited here"})}))
+    refused = client.post(
+        book_url(made, "preset-update"), json={"kind": "style", "dry_run": False, "token": shown["token"]}
+    )
+    assert refused.status_code == 409 and refused.json()["code"] == "preset_changed"
+
+
+def test_a_dry_run_never_touches_the_shared_spec(client, ctx, made, monkeypatch):
+    """Other requests and the picture jobs read `store.spec` without the write lock, so a dry run
+    must not put the unapplied preset there, not even for a moment."""
+    from bookcreator.core.store import BookStore
+    from bookcreator.services import preset_update
+
+    store = ctx.open_books[made].store
+    mine = listed(client, "style", "my-look")
+    client.put("/api/presets/style/my-look", json={**body_of(mine), "prompt": "Changed prompt"})
+
+    assigned = []
+    real_setattr = BookStore.__setattr__
+
+    def watching(self, name, value):
+        if self is store and name == "spec":
+            assigned.append(value)
+        real_setattr(self, name, value)
+
+    monkeypatch.setattr(BookStore, "__setattr__", watching)
+    seen_by_others = []
+    real_usable = preset_update._usable
+
+    def usable(*args, **kwargs):
+        seen_by_others.append(store.spec.style.prompt)  # what a concurrent reader would see now
+        return real_usable(*args, **kwargs)
+
+    monkeypatch.setattr(preset_update, "_usable", usable)
+    answer = update(client, made, "style", True).json()
+    assert answer["differs"] is True and answer["stale"]["illustrations"]  # it did compute the effect
+    assert assigned == []
+    assert seen_by_others == ["Original prompt"] * len(seen_by_others) and len(seen_by_others) == 2

@@ -105,6 +105,7 @@ const answer = (over: Record<string, unknown> = {}) => ({
   changes: ['prompt', 'palette'],
   blocked: null,
   applied: false,
+  token: 'token-1',
   stale: { characters: [{ id: 'max', name: 'Max' }], illustrations: [{ id: 'ill-1', name: 'Page 1' }, { id: 'cover', name: 'Cover' }] },
   ...over,
 })
@@ -159,8 +160,30 @@ describe('Based on a preset', () => {
     const payload = makePayload()
     vi.mocked(api.post).mockResolvedValueOnce({ ...answer({ applied: true }), book: payload })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Update and mark 3 items out of date' }))
-    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/preset-update', { kind: 'style', dry_run: false })
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/preset-update', { kind: 'style', dry_run: false, token: 'token-1' })
     await waitFor(() => expect(onsaved).toHaveBeenCalledWith(payload))
+  })
+
+  it('shows a fresh look when the preset changed while the dialog was open', async () => {
+    presetStatus(answer(), answer({ kind: 'format', differs: false, changes: [] }))
+    const onsaved = vi.fn()
+    render(BookSettings, { bookId: 'moon-rabbit', book: makePayload(), onsaved })
+    vi.mocked(api.post).mockResolvedValueOnce(answer())
+    await userEvent.click(await screen.findByRole('button', { name: 'Update art style from preset' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Update the art style from its preset?' })
+    // the preset was edited meanwhile: the server refuses, and the author sees what would happen now
+    vi.mocked(api.post).mockRejectedValueOnce(new ApiError(409, 'The preset or the book changed while you were looking at this.', { code: 'preset_changed' }))
+    vi.mocked(api.post).mockResolvedValueOnce(answer({ token: 'token-2', changes: ['prompt', 'palette', 'description'] }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Update and mark 3 items out of date' }))
+    const again = await screen.findByRole('dialog', { name: 'Update the art style from its preset?' })
+    expect(within(again).getByText(/the preset changed while you were looking/i)).toBeInTheDocument()
+    expect(within(again).getByText(/description/)).toBeInTheDocument()
+    expect(onsaved).not.toHaveBeenCalled()
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/preset-update', { kind: 'style', dry_run: true })
+    // and only that new look can be confirmed
+    vi.mocked(api.post).mockResolvedValueOnce({ ...answer({ applied: true, token: 'token-2' }), book: makePayload() })
+    await userEvent.click(within(again).getByRole('button', { name: 'Update and mark 3 items out of date' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/preset-update', { kind: 'style', dry_run: false, token: 'token-2' })
   })
 
   it('changes nothing when the author keeps the book as it is', async () => {
