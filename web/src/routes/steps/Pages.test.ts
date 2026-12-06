@@ -472,3 +472,54 @@ describe('Pages, actions and loads', () => {
     await waitFor(() => expect(descriptions()[0]).toBe('Newer on the server'))
   })
 })
+
+describe('Pages, text typed while the follow-up load is out', () => {
+  const sceneTwo = (text: string) => {
+    const next = view()
+    next.plan!.illustrations[1].description = text
+    return next
+  }
+
+  it('keeps what the author types between the action\'s answer and the load that follows it', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [], onbook })
+    await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    const after = deferred<PlanView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValue(after.promise)
+    vi.mocked(api.post).mockResolvedValue(view())
+    await userEvent.click(screen.getAllByRole('button', { name: /^Split page 1/ })[0])
+    await waitFor(() => expect(api.get).toHaveBeenCalled()) // the load that follows the action is out
+    const field = screen.getAllByRole('textbox', { name: /^Picture description, page/ })[1]
+    await userEvent.type(field, ' and more')
+    expect(field).toHaveValue('Scene 2 and more')
+    after.resolve(sceneTwo('Scene 2 on the server'))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getAllByRole('textbox', { name: /^Picture description, page/ })[1]).toHaveValue('Scene 2 and more')
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+  })
+
+  it('drops a load that started before a save answered, and keeps the save\'s labels', async () => {
+    const onbook = vi.fn()
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 0 })], onbook })
+    const fields = await screen.findAllByRole('textbox', { name: /^Picture description, page/ })
+    const save = deferred<PlanView>()
+    vi.mocked(api.put).mockReturnValue(save.promise)
+    await userEvent.type(fields[1], '!')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 }) // the save is out
+    // meanwhile a load starts: it will answer with what the server had before the save
+    const load = deferred<PlanView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValue(load.promise)
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('complete', { done: 1 })], onbook })
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1))
+    save.resolve(view({ approval: { status: 'approved', label: 'Approved', revision: 'p2' } })) // the save's answer first
+    const approval = await screen.findByRole('region', { name: 'Approval' })
+    await waitFor(() => expect(within(approval).getByText('Approved')).toBeInTheDocument())
+    load.resolve(view()) // older than the save's answer: "Changes not approved"
+    await new Promise((r) => setTimeout(r, 30))
+    expect(within(approval).getByText('Approved')).toBeInTheDocument()
+  })
+})

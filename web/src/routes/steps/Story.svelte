@@ -84,7 +84,12 @@
     try {
       const next = await api.get<StoryView>(`${base}/story`)
       if (mine !== loadSeq || started !== actionEpoch) return // a newer load, or an action, got there first
-      adopt(next, true)
+      if (['unsaved', 'error'].includes(get(storySave.state))) {
+        // an edit not sent yet (or refused): what is on screen stays, only the labels follow.
+        // (An edit already in flight is not kept: the server's later view wins, as before.)
+        epoch += 1
+        view = { ...next, draft: view?.draft ?? next.draft }
+      } else adopt(next, true)
       loadError = null
     } catch (e) {
       if (mine !== loadSeq) return // an answer to an older request is not news

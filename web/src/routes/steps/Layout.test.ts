@@ -692,3 +692,24 @@ describe('Layout, answers that arrive out of order', () => {
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Narration' })).toHaveValue('Nowa'))
   })
 })
+
+describe('Layout, text typed while the follow-up load is out', () => {
+  it('keeps what the author types between a template change and the load that follows it', async () => {
+    vi.mocked(api.text).mockResolvedValue(HTML)
+    vi.mocked(api.get).mockResolvedValue(view())
+    vi.mocked(api.put).mockImplementation(async (_path, body) => ({ ...view(), stales: [], dry_run: (body as { dry_run: boolean }).dry_run }))
+    render(Layout, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn() })
+    const select = await screen.findByRole('combobox', { name: 'Template, page 1' })
+    const after = deferred<LayoutView>()
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockReturnValue(after.promise)
+    await userEvent.selectOptions(select, 'full_page_caption')
+    await waitFor(() => expect(api.get).toHaveBeenCalled()) // the load that follows the change
+    const field = await screen.findByRole('textbox', { name: 'Narration' })
+    await userEvent.type(field, ' i dalej')
+    after.resolve(view({ beats: { ...view().beats, 'panel-1': [{ id: 'b1', narration: 'Z serwera', lines: [] }] } }))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(screen.getByRole('textbox', { name: 'Narration' })).toHaveValue('Zażółć gęślą jaźń i dalej')
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
+  })
+})

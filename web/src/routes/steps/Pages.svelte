@@ -72,7 +72,8 @@
     try {
       const next = await api.get<PlanView>(`${base}/plan`)
       if (mine !== loadSeq || started !== actionEpoch) return
-      adopt(next, keepEdits, true)
+      // decided now, when the answer comes: an edit started while the request was out stays too
+      adopt(next, keepEdits || get(planSave.state) !== 'saved', true)
       loadError = null
     } catch (e) {
       if (mine !== loadSeq) return // an answer to an older request is not news
