@@ -64,6 +64,10 @@
           // may be a spread now). The same content does not reload, so it keeps what was measured.
           html = text
           natural = null
+        } else if (natural !== null) {
+          // The frame shows this HTML already and does not load again, but a page change has cleared
+          // the panels: measure them here (the frame has its final width).
+          measurePanels()
         }
         loading = false
       },
@@ -96,6 +100,12 @@
     // While being measured the frame is very wide and the pages sit in the middle of it. The panels
     // are measured when it has its own width, which is where they are shown.
     await tick()
+    measurePanels()
+  }
+
+  function measurePanels(): void {
+    const doc = frame?.contentDocument
+    if (!doc) return
     panels = [...doc.querySelectorAll<HTMLElement>('.panel[data-panel-id]')].map((el) => {
       const r = el.getBoundingClientRect()
       return { id: el.dataset.panelId ?? '', left: r.left, top: r.top, width: r.width, height: r.height }

@@ -155,6 +155,26 @@ describe('PagePreview', () => {
       expect(document.querySelectorAll('.layer')).toHaveLength(1)
     })
 
+    it('back to the page it showed, before the other page answered, measures its panels again', async () => {
+      const other = later<string>()
+      vi.mocked(api.text).mockImplementation((path: string) => (path.endsWith('page=4') ? other.promise : Promise.resolve('<p>A</p>')))
+      const { rerender } = render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay })
+      await waitFor(() => expect(frame().srcdoc).toBe('<p>A</p>'))
+      await load(['panel-1', 'panel-2'])
+      await waitFor(() => expect(document.querySelectorAll('.layer')).toHaveLength(2))
+
+      await rerender({ bookId: 'a', page: 4, version: 0, label: 'page 1', panel: overlay })
+      expect(document.querySelectorAll('.layer')).toHaveLength(0) // another page: the layers are cleared
+      await rerender({ bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay })
+      // the answer for page 3 is the HTML the frame already shows: no load comes, so its panels are measured here
+      await waitFor(() => expect(document.querySelectorAll('.layer')).toHaveLength(2))
+      expect(frame().style.width).toBe('462px')
+      other.resolve('<p>B</p>') // the late answer for page 4 is ignored
+      await new Promise((r) => setTimeout(r, 30))
+      expect(frame().srcdoc).toBe('<p>A</p>')
+      expect(document.querySelectorAll('.layer')).toHaveLength(2)
+    })
+
     it('with changed HTML (a new template) is measured again and its panels replace the old ones', async () => {
       vi.mocked(api.text).mockResolvedValueOnce('<p>two panels</p>').mockResolvedValueOnce('<p>four panels</p>')
       const { rerender } = render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay })
