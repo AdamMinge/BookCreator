@@ -101,6 +101,9 @@
       onpointercancel={up}
       onkeydown={(e) => key(e, i, 'body')}
     ></button>
+  {/each}
+  <!-- Tails come after all bodies, so that a later bubble's body never covers an earlier bubble's tail. -->
+  {#each bubbles as b, i (b.id)}
     <button
       type="button"
       class="tail"

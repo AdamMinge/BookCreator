@@ -9,6 +9,7 @@ keep their shape in any panel. The words are not in the SVG: they are an HTML bl
 
 from __future__ import annotations
 
+import html as _html
 from dataclasses import dataclass
 
 from bookcreator.core.models import Bubble
@@ -30,6 +31,10 @@ class Body:
     y: float
     w: float
     h: float
+
+
+def _esc(text: str) -> str:
+    return _html.escape(text, quote=True)
 
 
 def num(value: float) -> str:
@@ -84,11 +89,11 @@ def bubble_shapes(bubble: Bubble, panel_w: float, panel_h: float) -> str:
     if points is not None:
         (ax, ay), (tx, ty), (bx, by) = points
         parts.append(
-            f'<path class="bubble-tail" data-bubble="{bubble.id}" {OUTLINE} '
+            f'<path class="bubble-tail" data-bubble="{_esc(bubble.id)}" {OUTLINE} '
             f'd="M{num(ax)} {num(ay)} L{num(tx)} {num(ty)} L{num(bx)} {num(by)} Z"/>'
         )
     parts.append(
-        f'<rect class="bubble-body" data-bubble="{bubble.id}" {OUTLINE} x="{num(body.x)}" y="{num(body.y)}" '
+        f'<rect class="bubble-body" data-bubble="{_esc(bubble.id)}" {OUTLINE} x="{num(body.x)}" y="{num(body.y)}" '
         f'width="{num(body.w)}" height="{num(body.h)}" rx="{num(radius)}"/>'
     )
     if points is not None:  # hide the body's outline where the tail joins it
@@ -103,6 +108,6 @@ def panel_svg(bubbles: list[Bubble], panel_id: str, w: float, h: float, style: s
     """One SVG over a panel of `w` x `h` mm, placed by `style`, holding all of its bubbles."""
     shapes = "".join(bubble_shapes(b, w, h) for b in bubbles)
     return (
-        f'<svg class="bubbles" data-panel-id="{panel_id}" xmlns="http://www.w3.org/2000/svg" '
+        f'<svg class="bubbles" data-panel-id="{_esc(panel_id)}" xmlns="http://www.w3.org/2000/svg" '
         f'viewBox="0 0 {num(w)} {num(h)}" style="{style}">{shapes}</svg>'
     )

@@ -24,6 +24,7 @@ from PIL import Image
 from bookcreator.core.models import BookSpec, Illustration, PagePlan
 from bookcreator.core.staleness import illustration_status
 from bookcreator.core.store import BookError, BookStore
+from bookcreator.render.bubbles import body_of, text_box
 from bookcreator.render.fetch import FONT_DIR
 from bookcreator.render.fit import fitted
 from bookcreator.render.geometry import (
@@ -38,6 +39,7 @@ from bookcreator.render.html import FAMILIES, illustration_of, selected_picture
 from bookcreator.services.illustrations import scene_name
 
 PRINT_DPI = 300
+SAFE_TOLERANCE_MM = 0.01
 MIN_DPI_FRACTION = 0.75  # below this share of the print DPI, a picture is flagged
 
 
@@ -219,28 +221,34 @@ def _check_picture(
 
 
 def _check_bubbles(spec: BookSpec, all_sheets: list[Sheet]) -> list[dict]:
-    """A bubble whose body is mostly outside the page's safe margin is cut off, or nearly, in
-    print: a warning for each such bubble."""
+    """A bubble whose words (its text area, inside the body) reach outside the page's safe margin
+    may be trimmed in print: a warning for each such bubble. Pictures may reach the edge; words
+    may not."""
     box = page_box(spec)
     issues = []
     for sheet in all_sheets:
         page = sheet.page
         if sheet.kind != "content" or page is None or not page.template.startswith("comic_"):
             continue
-        slots = template_slots(page.template, box, sheet.side, spec, panel_ids=[p.id for p in page.panels])
+        try:
+            slots = template_slots(page.template, box, sheet.side, spec, panel_ids=[p.id for p in page.panels])
+        except BookError:  # reported as layout_failed
+            continue
         for panel, slot in zip(page.panels, slots, strict=False):
             for bubble in panel.bubbles:
-                x, y = slot.x_mm + bubble.x * slot.w_mm, slot.y_mm + bubble.y * slot.h_mm
-                w, h = bubble.w * slot.w_mm, bubble.h * slot.h_mm
-                across = min(x + w, box.trim_w_mm - box.safe_mm) - max(x, box.safe_mm)
-                down = min(y + h, box.trim_h_mm - box.safe_mm) - max(y, box.safe_mm)
-                inside = max(across, 0.0) * max(down, 0.0)
-                if w * h > 0 and inside < 0.5 * w * h:
+                text = text_box(body_of(bubble, slot.w_mm, slot.h_mm))
+                x, y = slot.x_mm + text.x, slot.y_mm + text.y
+                if (
+                    x < box.safe_mm - SAFE_TOLERANCE_MM
+                    or y < box.safe_mm - SAFE_TOLERANCE_MM
+                    or x + text.w > box.trim_w_mm - box.safe_mm + SAFE_TOLERANCE_MM
+                    or y + text.h > box.trim_h_mm - box.safe_mm + SAFE_TOLERANCE_MM
+                ):
                     issues.append(
                         issue(
                             "bubble_outside_safe",
                             "warning",
-                            f"A speech bubble on {page.id} is mostly outside the safe margin "
+                            f"The words of a speech bubble on {page.id} are outside the safe margin "
                             f"({box.safe_mm:g} mm from the edge of the page) and may be trimmed. "
                             "Drag it further in.",
                             "layout",

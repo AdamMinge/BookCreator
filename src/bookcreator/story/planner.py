@@ -156,6 +156,10 @@ def _comic(spec: BookSpec) -> ComicSettings:
     return spec.format.comic or ComicSettings()
 
 
+def _rtl(spec: BookSpec) -> bool:
+    return _comic(spec).reading == "rtl" if spec.format.kind == "comic" else False
+
+
 def _book_block(spec: BookSpec) -> str:
     story = spec.story
     age = f"{spec.age_range[0]}-{spec.age_range[1]}" if spec.age_range else "not given"
@@ -433,12 +437,20 @@ def _aspect(template: str, index: int, width: float, height: float) -> float:
     return round(ratio, 3)
 
 
-def panel_text(beats: dict[str, Beat], beat_ids: list[str]) -> tuple[str, list[Line]]:
+def panel_text(
+    beats: dict[str, Beat], beat_ids: list[str], shown: set[str] | None = None
+) -> tuple[str, list[Line]]:
     """What a panel says: the narrations of its beats joined by a space, and their lines in order.
 
     The one place this is decided: the planner uses it when it makes a plan, and the Story step
-    uses it to keep an existing plan's text in step with the story."""
-    used = [beats[i] for i in beat_ids if i in beats]
+    uses it to keep an existing plan's text in step with the story.
+
+    A comic beat may span several panels (the action does), but its words are shown once: pass the
+    set of beat ids already shown by earlier panels, in reading order. The beats of this panel
+    that are not in it give their text, and are added to it; the others show only the picture."""
+    used = [beats[i] for i in beat_ids if i in beats and (shown is None or i not in shown)]
+    if shown is not None:
+        shown.update(b.id for b in used)
     return " ".join(b.narration for b in used if b.narration), [line for b in used for line in b.lines]
 
 
@@ -448,13 +460,14 @@ def panel_aspect(spec: BookSpec, template: str, index: int) -> float:
     return _aspect(template, index, width, height)
 
 
-def default_bubbles(panel_id: str, lines: list[Line], caption: bool = False) -> list[Bubble]:
+def default_bubbles(panel_id: str, lines: list[Line], caption: bool = False, rtl: bool = False) -> list[Bubble]:
     """Conservative first positions: top area (below the caption box when the panel has narration),
-    alternating sides, tail toward the panel centre."""
+    alternating sides (the first speaker on the right in a book read right to left), tail toward
+    the panel centre."""
     top = BUBBLE_TOP_UNDER_CAPTION if caption else BUBBLE_TOP
     bubbles = []
     for i in range(len(lines)):
-        right = i % 2 == 1
+        right = (i % 2 == 1) != rtl
         x = BUBBLE_RIGHT_X if right else BUBBLE_LEFT_X
         y = min(top + (i // 2) * BUBBLE_ROW, 1 - BUBBLE_H)
         bubbles.append(
@@ -462,6 +475,32 @@ def default_bubbles(panel_id: str, lines: list[Line], caption: bool = False) -> 
                    tail_x=0.5, tail_y=0.5)
         )
     return bubbles
+
+
+def reconcile_bubbles(
+    panel_id: str, bubbles: list[Bubble], lines: list[Line], caption: bool = False, rtl: bool = False
+) -> list[Bubble]:
+    """One bubble per line, keeping the ones the author has: a bubble whose line is still there
+    stays where it is, a bubble for a line that is gone is dropped, and a line without a bubble
+    gets a first-guess one (with an id no other bubble of the panel has)."""
+    by_line: dict[int, Bubble] = {}
+    for bubble in bubbles:
+        if 0 <= bubble.line_index < len(lines):
+            by_line.setdefault(bubble.line_index, bubble)
+    guesses = default_bubbles(panel_id, lines, caption, rtl)
+    taken = {b.id for b in by_line.values()}
+    out = []
+    for index in range(len(lines)):
+        bubble = by_line.get(index)
+        if bubble is None:
+            bubble = guesses[index]
+            n = index + 1
+            while bubble.id in taken:
+                n += 1
+                bubble = bubble.model_copy(update={"id": f"bubble-{n}"})
+            taken.add(bubble.id)
+        out.append(bubble)
+    return out
 
 
 def _page_help(spec: BookSpec) -> str:
@@ -544,6 +583,7 @@ Answer with this JSON shape:
         body = _obj(data, "the answer")
         pages: list[Page] = []
         illustrations: list[Illustration] = []
+        shown: set[str] | None = set() if spec.format.kind == "comic" else None  # beats whose words are on a panel
         for p, raw_page in enumerate(_list(body.get("pages"), "pages"), start=1):
             page_in = _obj(raw_page, f"page {p}")
             template = page_in.get("template")
@@ -559,7 +599,7 @@ Answer with this JSON shape:
                             default_cast.append(m)
                 description, cast = _illustration(
                     spec, panel_in.get("illustration"), f"panel {p}.{q}", default_cast)
-                narration, lines = panel_text(beats, beat_ids)
+                narration, lines = panel_text(beats, beat_ids, shown)
                 panel_id = f"panel-{p}-{q}"
                 illustration_id = f"ill-{p}-{q}"
                 illustrations.append(Illustration(
@@ -568,7 +608,7 @@ Answer with this JSON shape:
                 panels.append(Panel(
                     id=panel_id, beat_ids=beat_ids, illustration_id=illustration_id,
                     narration=narration, lines=lines,
-                    bubbles=default_bubbles(panel_id, lines, bool(narration)) if spec.format.kind == "comic" else []))
+                    bubbles=default_bubbles(panel_id, lines, bool(narration), _rtl(spec)) if spec.format.kind == "comic" else []))
             pages.append(Page(id=f"page-{p}", template=template, panels=panels))
         for kind, key, ill_id in [("cover", "cover", "cover")] + ([("back_cover", "back_cover", "back-cover")] if back else []):
             description, cast = _illustration(spec, body.get(key), key.replace("_", " "), [])

@@ -91,6 +91,40 @@ describe('PagePreview', () => {
     expect(frame().style.height).toBe('660px')
   })
 
+  it('measures each page again in the wide frame: a spread after a single page, and no stale panels in between', async () => {
+    const overlay = createRawSnippet<[string]>((id) => ({ render: () => `<span data-testid="over">${id()}</span>` }))
+    vi.mocked(api.text).mockResolvedValueOnce('<p>single</p>').mockResolvedValueOnce('<p>spread</p>')
+    const { rerender } = render(PagePreview, { bookId: 'a', page: 3, version: 0, label: 'page 1', panel: overlay })
+    await waitFor(() => expect(frame().srcdoc).toBe('<p>single</p>'))
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect
+    const wide = () => frame().style.width === '4000px'
+    const load = async (pages: number) => {
+      const markup = '<section class="page"></section>'.repeat(pages) + '<div class="panel" data-panel-id="panel-1"></div>'
+      const doc = new DOMParser().parseFromString(markup, 'text/html')
+      const found = [...doc.querySelectorAll<HTMLElement>('.page')]
+      found.forEach((el, i) => {
+        // only a frame as wide as the measuring frame keeps the pages side by side; a narrower one wraps them
+        el.getBoundingClientRect = () => (wide() || i === 0 ? rect(30 + i * 445, 30, 400, 600) : rect(30, 700, 400, 600))
+      })
+      doc.querySelector<HTMLElement>('.panel')!.getBoundingClientRect = () => rect(40, 60, 100, 100)
+      Object.defineProperty(frame(), 'contentDocument', { value: doc, configurable: true })
+      await fireEvent.load(frame())
+    }
+    await load(1)
+    await waitFor(() => expect(frame().style.width).toBe('462px'))
+    expect(document.querySelectorAll('.layer')).toHaveLength(1)
+
+    await rerender({ bookId: 'a', page: 4, version: 0, label: 'page 1', panel: overlay })
+    await waitFor(() => expect(frame().srcdoc).toBe('<p>spread</p>'))
+    // the new page is being measured: wide again, and the last page's panels are gone
+    expect(frame().style.width).toBe('4000px')
+    expect(document.querySelectorAll('.layer')).toHaveLength(0)
+    await load(2)
+    await waitFor(() => expect(frame().style.width).toBe('907px')) // two pages side by side, not one page and a stack
+    expect(frame().style.height).toBe('660px')
+  })
+
   describe('over the panels of a comic page', () => {
     const overlay = createRawSnippet<[string]>((id) => ({ render: () => `<span data-testid="over">${id()}</span>` }))
 

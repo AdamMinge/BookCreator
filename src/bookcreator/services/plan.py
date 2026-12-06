@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from bookcreator.core.models import Page, PagePlan, Panel, StoryDraft, TemplateId
 from bookcreator.core.validate import validate_plan
 from bookcreator.services import Conflict, NotFound, OpenBook, locked
-from bookcreator.story.planner import default_bubbles, panel_aspect, panel_text
+from bookcreator.story.planner import panel_aspect, panel_text, reconcile_bubbles
 
 _COUNT = re.compile(r"^the plan has (\d+) content pages but the book needs (\d+)")
 _BY_PAGE = re.compile(r"^page (\S+?):")
@@ -292,24 +292,30 @@ def out_of_date_pages(plan: PagePlan, draft: StoryDraft | None) -> list[str]:
 def follow_story(book: OpenBook, plan: PagePlan) -> PagePlan:
     """`plan` with each panel's narration and lines taken again from its beats in the current story.
 
-    A story text edit only affects layout, so only text moves. Comic bubbles are made again for a
-    panel whose number of lines changed (the author's placed ones stay otherwise). A panel with a
-    beat the story no longer has, or with no beat, is left alone. Nothing is checked or refused:
+    A story text edit only affects layout, so only text moves. In a comic a beat's words appear on
+    the first panel that shows it, and the bubbles follow the lines: those of lines that are still
+    there stay where the author put them, new lines get first-guess bubbles. A panel with a beat
+    the story no longer has, or with no beat, is left alone. Nothing is checked or refused:
     problems show on Pages."""
     draft = book.store.load_revision("story")
     if not isinstance(draft, StoryDraft):
         return plan
     beats = {b.id: b for b in draft.beats}
     comic = book.store.spec.format.kind == "comic"
+    settings = book.store.spec.format.comic
+    rtl = bool(settings and settings.reading == "rtl")
+    shown: set[str] | None = set() if comic else None  # a comic beat's words appear on its first panel only
     new = plan.model_copy(deep=True)
     for page in new.pages:
         for panel in page.panels:
             if not panel.beat_ids or any(i not in beats for i in panel.beat_ids):
+                if shown is not None:
+                    shown.update(panel.beat_ids)  # left alone: its words stay where they are
                 continue
-            narration, lines = panel_text(beats, panel.beat_ids)
-            if comic and len(lines) != len(panel.lines):
-                panel.bubbles = default_bubbles(panel.id, lines, bool(narration))
+            narration, lines = panel_text(beats, panel.beat_ids, shown)
             panel.narration, panel.lines = narration, lines
+            if comic:
+                panel.bubbles = reconcile_bubbles(panel.id, panel.bubbles, lines, bool(narration), rtl)
     return new
 
 

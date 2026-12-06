@@ -25,11 +25,11 @@ from bookcreator.core.store import BookError, BookStore
 from bookcreator.render.bubbles import body_of, panel_svg, text_box
 from bookcreator.render.fetch import FONT_URL
 from bookcreator.render.geometry import (
-    COMIC_CAPTION_BAND,
-    COMIC_CAPTION_INSET_MM,
+    COMIC_CAPTION_PAD_MM,
     PageBox,
     Sheet,
     Slot,
+    comic_caption,
     full_bleed,
     page_box,
     sheets,
@@ -124,7 +124,7 @@ body{{font-family:"{family}",{generic};font-size:{pt(typo.body_pt)};line-height:
 .bubbles{{position:absolute;margin:0;overflow:visible}}
 .bubble-text{{display:flex;align-items:center;justify-content:center;overflow:visible;overflow-wrap:anywhere;text-align:center}}
 .bubble-text .fit-inner{{width:100%}}
-.comic-caption{{background:rgba(255,255,255,0.92);border:0.4mm solid #1d1b1a;border-radius:0;padding:1.5mm}}
+.comic-caption{{background:rgba(255,255,255,0.92);border:0.4mm solid #1d1b1a;border-radius:0;padding:{mm(COMIC_CAPTION_PAD_MM - 0.4)}}}
 .fit-inner p{{margin:0 0 0.5em 0}}
 .fit-inner p:last-child{{margin-bottom:0}}
 .fit-inner .who{{font-weight:700}}
@@ -279,8 +279,7 @@ class _Builder:
             style = f"{self.place(slot)};width:{mm(slot.w_mm)};height:{mm(slot.h_mm)}"
             out.append(panel_svg([b for _line, b in bubbles], panel.id, slot.w_mm, slot.h_mm, style))
         if panel.narration.strip():
-            inset = COMIC_CAPTION_INSET_MM
-            box = Slot("caption", slot.x_mm + inset, slot.y_mm + inset, slot.w_mm - 2 * inset, slot.h_mm * COMIC_CAPTION_BAND)
+            box = comic_caption(slot, self.box)
             out.append(self.block(f"text:{panel.id}", sheet, box, self.paragraphs(panel.narration), classes="comic-caption"))
         for line, bubble in bubbles:
             area = text_box(body_of(bubble, slot.w_mm, slot.h_mm))
@@ -293,12 +292,12 @@ class _Builder:
             )
         return "".join(out)
 
-    @staticmethod
-    def bubbles_of(panel: Panel) -> list[tuple[Line, Bubble]]:
+    def bubbles_of(self, panel: Panel) -> list[tuple[Line, Bubble]]:
         """Each line with its bubble, in the order the lines are spoken. A line that lost its
         bubble gets the first-guess one, so that no dialogue is dropped from the page."""
         by_line = {b.line_index: b for b in panel.bubbles}
-        guesses = default_bubbles(panel.id, panel.lines, bool(panel.narration.strip()))
+        comic = self.spec.format.comic
+        guesses = default_bubbles(panel.id, panel.lines, bool(panel.narration.strip()), bool(comic and comic.reading == "rtl"))
         pairs = []
         for index, line in enumerate(panel.lines):
             bubble = by_line.get(index) or guesses[index]

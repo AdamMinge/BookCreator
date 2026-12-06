@@ -505,7 +505,7 @@
 
 {#snippet bubbleLayer(panelId: string)}
   {@const found = findPanel(panelId)}
-  {#if found?.bubbles?.length && selectedPage && selected}
+  {#if found?.bubbles?.length && selectedPage?.panels.some((p) => p.id === panelId) && selected}
     {@const where = `page ${selected.pageIndex + 1}, panel ${selectedPage.panels.findIndex((p) => p.id === panelId) + 1}`}
     <BubbleHandles
       bubbles={found.bubbles}
@@ -550,7 +550,7 @@
       <nav aria-label="Pages in the book" class="pages">
         <ol aria-label="Pages">
           {#each entries as entry (entry.sheet.page_id)}
-            {@const flag = entry.pageIndex >= 0 ? plan.pages[entry.pageIndex]?.panels.map(pictureOf)[0] : undefined}
+            {@const stale = entry.pageIndex >= 0 && (plan.pages[entry.pageIndex]?.panels ?? []).some((p) => pictureOf(p)?.status === 'stale')}
             <li>
               <button
                 type="button"
@@ -559,7 +559,7 @@
                 onclick={() => select(entry.sheet.page_id)}
               >
                 {entry.label}
-                {#if flag?.status === 'stale'}<span class="badge stale">Out of date</span>{/if}
+                {#if stale}<span class="badge stale">Out of date</span>{/if}
               </button>
             </li>
           {/each}

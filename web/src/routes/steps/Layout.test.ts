@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -594,5 +594,20 @@ describe('Layout, comic bubbles', () => {
     await waitFor(() => expect(puts().some((p) => p.path.endsWith('/text'))).toBe(true))
     expect(await screen.findByRole('button', { name: /^Speech bubble 3 on page 1, panel 1/ })).toBeInTheDocument()
     expect(bubbleBody(1).style.left).toBe('4%')
+  })
+
+  it('the page list flags a comic page whose second panel has an out of date picture', async () => {
+    const stale = comicView()
+    stale.pictures['ill-1'] = { path: 'images/illustration-ill-1/c1.png', status: 'fresh' }
+    stale.pictures['ill-2'] = { path: 'images/illustration-ill-2/c1.png', status: 'stale' }
+    showComic({ view: stale })
+    const page = await screen.findByRole('button', { name: /^Page 1/ })
+    expect(within(page).getByText('Out of date')).toBeInTheDocument()
+    // and a page whose pictures are all fresh is not flagged
+    const fresh = comicView()
+    fresh.pictures['ill-2'] = { path: 'images/illustration-ill-2/c1.png', status: 'fresh' }
+    cleanup()
+    showComic({ view: fresh })
+    expect(within(await screen.findByRole('button', { name: /^Page 1/ })).queryByText('Out of date')).not.toBeInTheDocument()
   })
 })

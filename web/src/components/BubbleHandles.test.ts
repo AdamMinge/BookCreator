@@ -99,6 +99,16 @@ describe('BubbleHandles', () => {
     expect(oncommit).not.toHaveBeenCalled()
   })
 
+  it('every tail handle is above every body, so a later bubble never covers an earlier bubble\'s tail', () => {
+    show()
+    const names = screen.getAllByRole('button').map((b) => (b.getAttribute('aria-label') ?? '').startsWith('Tail') ? 'tail' : 'body')
+    expect(names).toEqual(['body', 'body', 'tail', 'tail'])
+    expect(screen.getAllByRole('button', { name: /^Tail of speech bubble/ }).map((b) => b.getAttribute('aria-label'))).toEqual([
+      expect.stringMatching(/^Tail of speech bubble 1 /),
+      expect.stringMatching(/^Tail of speech bubble 2 /),
+    ])
+  })
+
   it('an empty panel shows nothing to grab', () => {
     show({ bubbles: [] })
     expect(screen.queryAllByRole('button')).toEqual([])

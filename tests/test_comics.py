@@ -484,36 +484,121 @@ def test_a_bubble_mostly_outside_the_safe_margin_is_a_warning(tmp_path):
     assert found[0]["bubble_id"] == "bubble-1"
 
 
-def test_a_bubble_at_the_edge_of_a_panel_is_fine_with_the_normal_margin(store):
-    panel = comic_plan([("", ["a"])]).pages[0].panels[0]
-    panel.bubbles = [Bubble(id="bubble-1", line_index=0, x=0.0, y=0.0, w=0.4, h=0.2, tail_x=0.5, tail_y=0.5)]
-    seed(store, comic_plan([panel]))
-    assert "bubble_outside_safe" not in codes(check_book(store))
-
-
 # --------------------------------------------------------- beats shared by panels
 
 
-def test_a_beat_listed_in_two_panels_repeats_its_text_in_both(store):
-    """Known behaviour, reported as a concern: the plan accepts a beat in two panels, and each
-    of them then shows the beat's whole narration and all its lines."""
-    beats = {
-        "b1": Beat(
-            id="b1", narration="Wspólna narracja", lines=[Line(speaker="max", text="Wspólna kwestia")],
+def shared_story(*, comic=True):
+    """Three beats; the second panel of the plan shows b1 again (the action spans both panels)."""
+    beats = [
+        Beat(
+            id=i, narration=f"Narracja {i}", lines=[Line(speaker="max", text=f"Kwestia {i}")],
             action="a", location="l", cast=[CastMember(character_id="max", outfit="everyday")],
         )
-    }
-    one = panel_text(beats, ["b1"])
-    two = panel_text(beats, ["b1"])
-    assert one == two == ("Wspólna narracja", [Line(speaker="max", text="Wspólna kwestia")])
-    panels = [
-        Panel(id=f"panel-1-{q}", beat_ids=["b1"], illustration_id=f"ill-1-{q}", narration=one[0], lines=one[1],
-              bubbles=default_bubbles(f"panel-1-{q}", one[1], caption=True))
-        for q in (1, 2)
+        for i in ("b1", "b2", "b3")
     ]
-    seed(store, comic_plan(panels))
+    return StoryDraft(
+        outline=Outline(title_suggestion="T", beats=[OutlineBeat(id=b.id, summary=b.id) for b in beats], continuity=[]),
+        beats=beats,
+    )
+
+
+def shared_panels():
+    return [["b1"], ["b1", "b2"], ["b3"]]  # b1 spans panels 1 and 2
+
+
+def test_panel_text_gives_a_beat_to_the_first_panel_only_when_asked_to():
+    beats = {b.id: b for b in shared_story().beats}
+    shown: set[str] = set()
+    first = panel_text(beats, ["b1"], shown)
+    second = panel_text(beats, ["b1", "b2"], shown)
+    assert first == ("Narracja b1", [Line(speaker="max", text="Kwestia b1")])
+    assert second == ("Narracja b2", [Line(speaker="max", text="Kwestia b2")])  # b1's text is not repeated
+    assert shown == {"b1", "b2"}
+    # without a record of what was shown (picture books), nothing changes
+    assert panel_text(beats, ["b1"]) == first == panel_text(beats, ["b1"])
+
+
+def test_planner_output_shows_a_shared_beat_once_in_a_comic_and_in_each_page_of_a_picture_book():
+    from bookcreator.story.planner import plan_pages
+    from bookcreator.testing.fakes import ScriptedLLM
+    import json as _json
+
+    draft = shared_story()
+    comic = make_spec().model_copy(update={"content_pages": 2})
+    reply = _json.dumps(
+        {
+            "pages": [
+                {"template": "comic_2", "panels": [{"beats": ["b1"], "illustration": {"description": "d1"}}, {"beats": ["b1", "b2"], "illustration": {"description": "d2"}}]},
+                {"template": "comic_1", "panels": [{"beats": ["b3"], "illustration": {"description": "d3"}}]},
+            ],
+            "cover": {"description": "c"},
+        }
+    )
+    plan = plan_pages(comic, draft, ScriptedLLM([reply]))
+    one, two = plan.pages[0].panels
+    assert (one.narration, [x.text for x in one.lines]) == ("Narracja b1", ["Kwestia b1"])
+    assert (two.narration, [x.text for x in two.lines]) == ("Narracja b2", ["Kwestia b2"])  # not "Narracja b1 Narracja b2"
+    assert [b.line_index for b in two.bubbles] == [0]  # a bubble for each line shown, none for b1 again
+    assert plan.pages[0].panels[1].beat_ids == ["b1", "b2"]  # the plan still says b1 is shown there
+
+    # a picture book has one panel to a page and is not changed: each page keeps the text of its beats
+    book = make_spec("ltr", font="serif").model_copy(deep=True)
+    book.format = next(f for f in list_formats(Path("/nonexistent")) if f.id == "square-picture-book").model_copy(deep=True)
+    assert book.format.kind == "picture_book"
+    book = book.model_copy(update={"content_pages": 2, "page_size": book.format.default_page_size})
+    reply = _json.dumps(
+        {
+            "pages": [
+                {"template": book.format.templates[0], "panels": [{"beats": ["b1"], "illustration": {"description": "d1"}}]},
+                {"template": book.format.templates[0], "panels": [{"beats": ["b1", "b2", "b3"], "illustration": {"description": "d2"}}]},
+            ],
+            "cover": {"description": "c"},
+        }
+    )
+    plan = plan_pages(book, draft, ScriptedLLM([reply]))
+    assert plan.pages[0].panels[0].narration == "Narracja b1"
+    assert plan.pages[1].panels[0].narration == "Narracja b1 Narracja b2 Narracja b3"
+
+
+def test_a_story_edit_keeps_a_shared_beat_once_and_renders_it_once(client, ctx, book_id):
+    from types import SimpleNamespace
+
+    from bookcreator.services.plan import follow_story, sync_text
+
+    book = ctx.open_books[book_id]
+    store = book.store
+    plan = store.load_revision("plan")
+    plan.pages[0].panels[1].beat_ids = ["b1", "b2"]  # panel-1-2 shows b1 again, then b2
+    store.save_revision("plan", plan)
+    synced = follow_story(SimpleNamespace(store=store), store.load_revision("plan"))
+    one, two = synced.pages[0].panels
+    assert one.narration == "Narracja b1" and two.narration == "Narracja b2"
+    assert [x.text for x in two.lines] == ["Cześć b2", "Hej b2"]
+    # through the routes: edit b1 in the first panel and see it once
+    edit = {"beats": [{"id": "b1", "narration": "Zażółć gęślą jaźń", "lines": [{"speaker": "max", "text": "Cześć b1"}, {"speaker": "zo", "text": "Hej b1"}]}]}
+    assert client.put(f"/api/books/{book_id}/layout/panels/panel-1-1/text", json=edit).status_code == 200
+    saved = store.load_revision("plan").pages[0].panels
+    assert saved[0].narration == "Zażółć gęślą jaźń" and saved[1].narration == "Narracja b2"
+    assert sync_text(book) is False  # nothing more to follow
     html = render_html(store, "print")
-    assert html.count("Wspólna kwestia") == 2 and html.count("Wspólna narracja") == 2
+    assert html.count("Zażółć gęślą jaźń") == 1 and html.count("Cześć b1") == 1 and html.count("Narracja b2") == 1
+
+
+def test_a_picture_book_keeps_a_shared_beat_on_each_page_it_is_on(store):
+    from types import SimpleNamespace
+
+    from bookcreator.services.plan import follow_story
+
+    book = SimpleNamespace(store=store)
+    store.save_revision("story", shared_story())
+    store.spec.format.kind = "picture_book"
+    plan = comic_plan([("", [])], [("", [])])
+    plan.pages[0].template = plan.pages[1].template = "image_above_text"
+    plan.pages[0].panels[0].beat_ids = ["b1"]
+    plan.pages[1].panels[0].beat_ids = ["b1", "b2"]
+    synced = follow_story(book, plan)
+    assert synced.pages[0].panels[0].narration == "Narracja b1"
+    assert synced.pages[1].panels[0].narration == "Narracja b1 Narracja b2"
 
 
 # --------------------------------------------------------------------- the routes
@@ -632,7 +717,7 @@ def test_a_read_only_book_refuses_bubble_edits(client, ctx, book_id):
     assert put_bubbles(client, book_id, "panel-1-1", [bubble(1, x=0.3)]).status_code == 200
 
 
-def test_changing_the_number_of_lines_makes_new_default_bubbles_and_keeps_the_others(client, ctx, book_id):
+def test_changing_the_number_of_lines_keeps_the_dragged_bubbles_and_adds_or_drops_only_the_difference(client, ctx, book_id):
     assert put_bubbles(client, book_id, "panel-1-1", [bubble(1, x=0.31), bubble(2, line_index=1, x=0.12)]).status_code == 200
     # same number of lines: the author's bubbles stay
     r = client.put(
@@ -642,13 +727,22 @@ def test_changing_the_number_of_lines_makes_new_default_bubbles_and_keeps_the_ot
     assert r.status_code == 200, r.text
     panel = r.json()["plan"]["pages"][0]["panels"][0]
     assert [b["x"] for b in panel["bubbles"]] == [0.31, 0.12]
-    # a third line: bubbles are made again, one per line
+    # a third line: the dragged ones stay where they are, and only the new line gets a first-guess bubble
     r = client.put(
         f"/api/books/{book_id}/layout/panels/panel-1-1/text",
         json={"beats": [{"id": "b1", "narration": "Nowa", "lines": [{"speaker": "max", "text": "a"}, {"speaker": "zo", "text": "b"}, {"speaker": "max", "text": "c"}]}]},
     )
     panel = r.json()["plan"]["pages"][0]["panels"][0]
-    assert len(panel["bubbles"]) == 3 and [b["line_index"] for b in panel["bubbles"]] == [0, 1, 2]
+    assert [b["line_index"] for b in panel["bubbles"]] == [0, 1, 2]
+    assert [b["x"] for b in panel["bubbles"][:2]] == [0.31, 0.12]
+    assert len({b["id"] for b in panel["bubbles"]}) == 3
+    # a line removed: its bubble goes, the others stay
+    r = client.put(
+        f"/api/books/{book_id}/layout/panels/panel-1-1/text",
+        json={"beats": [{"id": "b1", "narration": "Nowa", "lines": [{"speaker": "max", "text": "a"}]}]},
+    )
+    panel = r.json()["plan"]["pages"][0]["panels"][0]
+    assert [(b["line_index"], b["x"]) for b in panel["bubbles"]] == [(0, 0.31)]
 
 
 def test_a_comic_book_exports_in_reading_order_with_the_dialogue(client, ctx, book_id):
@@ -795,3 +889,130 @@ def test_test_mode_makes_a_two_page_comic_whose_pdf_has_the_reading_order_and_th
             assert second.index("page 3") < second.index("page 4")
     finally:
         ctx.shutdown()
+
+
+# --------------------------------------------------- bubbles follow the lines (fix round 1)
+
+
+def test_reconcile_keeps_what_exists_adds_what_is_missing_and_keeps_ids_unique():
+    from bookcreator.story.planner import reconcile_bubbles
+
+    lines = [Line(speaker="max", text=str(i)) for i in range(3)]
+    kept = [
+        Bubble(id="bubble-3", line_index=0, x=0.2, y=0.6, w=0.3, h=0.2, tail_x=0.1, tail_y=0.1),  # an id the defaults would use
+        Bubble(id="b", line_index=5, x=0.2, y=0.2, w=0.3, h=0.2, tail_x=0.1, tail_y=0.1),  # its line is gone
+    ]
+    out = reconcile_bubbles("p", kept, lines, caption=True)
+    assert [b.line_index for b in out] == [0, 1, 2]
+    assert (out[0].x, out[0].y, out[0].id) == (0.2, 0.6, "bubble-3")
+    assert len({b.id for b in out}) == 3
+    for b in out:
+        assert b.x + b.w <= 1 + 1e-9 and b.y + b.h <= 1 + 1e-9
+    assert reconcile_bubbles("p", out, lines, caption=True) == out  # nothing to do the second time
+    assert reconcile_bubbles("p", out, lines[:1], caption=True) == out[:1]
+
+
+def test_default_bubbles_put_the_first_speaker_on_the_right_when_the_book_reads_right_to_left():
+    lines = [Line(speaker="max", text="a"), Line(speaker="rosa", text="b"), Line(speaker="max", text="c")]
+    ltr = default_bubbles("p", lines)
+    rtl = default_bubbles("p", lines, rtl=True)
+    assert ltr[0].x < ltr[1].x and rtl[0].x > rtl[1].x
+    assert [b.x for b in rtl] == [ltr[1].x, ltr[0].x, ltr[1].x]
+    assert [b.y for b in rtl] == [b.y for b in ltr]
+
+
+def test_a_rtl_book_makes_right_to_left_defaults_for_new_lines_and_for_a_line_without_a_bubble(tmp_path):
+    from types import SimpleNamespace
+
+    from bookcreator.services.plan import follow_story
+
+    with BookStore.create(tmp_path / "rtl2", make_spec("rtl")) as rtl:
+        rtl.save_revision("story", shared_story())
+        plan = comic_plan([("", [])])
+        plan.pages[0].panels[0].beat_ids = ["b1"]
+        synced = follow_story(SimpleNamespace(store=rtl), plan)
+        bubbles = synced.pages[0].panels[0].bubbles
+        assert [b.line_index for b in bubbles] == [0] and bubbles[0].x > 0.5
+        lines = [Line(speaker="max", text="jeden"), Line(speaker="rosa", text="dwa")]
+        panel = Panel(id="panel-1-1", beat_ids=[], illustration_id="ill-1-1", lines=lines, bubbles=[])
+        seed(rtl, comic_plan([panel]))
+        html = render_html(rtl, "print")
+        xs = [float(t["x"]) for t in tags(html, r'<rect class="bubble-body"[^>]*>')]
+        assert xs[0] > xs[1]  # the first speaker's bubble is the right-hand one
+
+
+# ---------------------------------------------------- text stays inside the safe margin
+
+
+def text_rects(spec, template, side, bubbles_per_panel, caption):
+    """The rectangles of every caption text and bubble text of a default page, in mm on the page."""
+    from bookcreator.render.bubbles import body_of, text_box
+    from bookcreator.render.geometry import COMIC_CAPTION_PAD_MM, comic_caption
+
+    box = page_box(spec)
+    out = []
+    for slot in template_slots(template, box, side, spec):
+        if caption:
+            c = comic_caption(slot, box)
+            out.append((c.x_mm + COMIC_CAPTION_PAD_MM, c.y_mm + COMIC_CAPTION_PAD_MM, c.w_mm - 2 * COMIC_CAPTION_PAD_MM, c.h_mm - 2 * COMIC_CAPTION_PAD_MM))
+        lines = [Line(speaker="max", text="x")] * bubbles_per_panel
+        for b in default_bubbles("p", lines, caption=caption, rtl=spec.format.comic.reading == "rtl"):
+            t = text_box(body_of(b, slot.w_mm, slot.h_mm))
+            out.append((slot.x_mm + t.x, slot.y_mm + t.y, t.w, t.h))
+    return box, out
+
+
+@pytest.mark.parametrize("reading", ["ltr", "rtl"])
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("template", ["comic_1", "comic_2", "comic_3", "comic_4"])
+def test_default_captions_and_bubbles_have_their_text_inside_the_safe_margin(template, side, reading):
+    spec = make_spec(reading)
+    for caption in (True, False):
+        box, rects = text_rects(spec, template, side, 6, caption)
+        for x, y, w, h in rects:
+            assert x >= box.safe_mm - 1e-6 and y >= box.safe_mm - 1e-6, (x, y)
+            assert x + w <= box.trim_w_mm - box.safe_mm + 1e-6 and y + h <= box.trim_h_mm - box.safe_mm + 1e-6
+
+
+def test_the_pictures_of_a_comic_may_still_reach_toward_the_edge(store):
+    box = page_box(store.spec)
+    slots = template_slots("comic_1", box, "left", store.spec)
+    assert slots[0].x_mm < box.safe_mm  # the frame is outside the safe margin; only the text is kept in
+
+
+def test_a_bubble_dragged_to_the_edge_is_reported_because_its_text_leaves_the_safe_margin(store):
+    panel = comic_plan([("", ["a", "b"])]).pages[0].panels[0]
+    panel.bubbles = [
+        Bubble(id="bubble-1", line_index=0, x=0.0, y=0.5, w=0.4, h=0.2, tail_x=0.5, tail_y=0.9),  # at the edge
+        Bubble(id="bubble-2", line_index=1, x=0.1, y=0.2, w=0.4, h=0.2, tail_x=0.5, tail_y=0.9),  # well inside
+    ]
+    seed(store, comic_plan([panel]))
+    found = [i for i in check_book(store) if i["code"] == "bubble_outside_safe"]
+    assert [i["bubble_id"] for i in found] == ["bubble-1"]
+    assert found[0]["severity"] == "warning" and found[0]["target"] == "page/page-1" and found[0]["step"] == "layout"
+
+
+def test_an_unusable_gutter_is_refused_by_the_model_and_by_the_geometry(store):
+    from pydantic import ValidationError
+
+    from bookcreator.core.models import ComicSettings
+
+    for bad in (-1, 80):
+        with pytest.raises(ValidationError):
+            ComicSettings(gutter_mm=bad)
+    spec = make_spec(gutter=30)  # fine for the model, too large for a small page
+    spec.format.page_sizes = {"A4": (60, 60)}
+    with pytest.raises(BookError, match="gutter"):
+        template_slots("comic_4", page_box(spec), "right", spec)
+    with BookStore.create(store.root.parent / "narrow", spec) as narrow:
+        seed(narrow, comic_plan([("", ["a"]), ("", []), ("", []), ("", [])]), choose=False)
+        found = [i for i in check_book(narrow, draft=True) if i["code"] == "layout_failed"]
+        assert len(found) == 1 and "gutter" in found[0]["message"]  # reported, not a crash
+
+
+def test_ids_in_the_svg_are_escaped():
+    from bookcreator.render.bubbles import panel_svg
+
+    evil = Bubble.model_construct(id='a"><script>x', line_index=0, x=0.1, y=0.1, w=0.3, h=0.2, tail_x=0.8, tail_y=0.9)
+    svg = panel_svg([evil], 'p"><b>', 100, 100, "left:0mm")
+    assert "<script>" not in svg and "<b>" not in svg and "&lt;script&gt;" in svg

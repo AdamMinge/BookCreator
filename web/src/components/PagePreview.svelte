@@ -30,9 +30,13 @@
   let available = $state(0)
   // How big the page(s) are at 100%; measured when the frame has loaded.
   let natural = $state<{ w: number; h: number } | null>(null)
+  // The last size measured: the box keeps it while the next page is measured, so it does not jump.
+  let lastSize = $state<{ w: number; h: number } | null>(null)
   let frame = $state<HTMLIFrameElement | undefined>()
   // Where each comic panel is in the page, at 100%; measured with the page.
   let panels = $state<{ id: string; left: number; top: number; width: number; height: number }[]>([])
+
+  let shownPage: number | null = null
 
   // Bumped for every request. An answer to an older request is out of date and is ignored.
   let epoch = 0
@@ -42,6 +46,8 @@
     const id = bookId
     version
     const mine = ++epoch
+    if (n !== shownPage) panels = [] // another page: the last page's panels are not over this one
+    shownPage = n
     if (n === null) {
       html = null
       loading = false
@@ -54,6 +60,7 @@
       (text) => {
         if (mine !== epoch) return
         html = text
+        natural = null // every page is measured again, in the wide frame: it may be a spread now
         loading = false
       },
       (e: unknown) => {
@@ -81,7 +88,7 @@
       h = Math.max(h, r.bottom)
     }
     const w = right - left
-    if (w > 0 && h > 0) natural = { w: Math.ceil(w + 2 * MARGIN) + 2, h: Math.ceil(h + MARGIN) }
+    if (w > 0 && h > 0) natural = lastSize = { w: Math.ceil(w + 2 * MARGIN) + 2, h: Math.ceil(h + MARGIN) }
     // While being measured the frame is very wide and the pages sit in the middle of it. The panels
     // are measured when it has its own width, which is where they are shown.
     await tick()
@@ -91,7 +98,7 @@
     })
   }
 
-  const size = $derived(natural ?? { w: 820, h: 820 })
+  const size = $derived(natural ?? lastSize ?? { w: 820, h: 820 })
   const scale = $derived(
     available > 0 ? Math.min(available / size.w, (window.innerHeight * 0.7) / size.h, 1.5) : 0.5,
   )

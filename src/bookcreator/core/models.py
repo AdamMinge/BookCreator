@@ -62,7 +62,7 @@ class Typography(_Model):
 class ComicSettings(_Model):
     panels_min: int = 1
     panels_max: int = 4
-    gutter_mm: float = 4
+    gutter_mm: Annotated[float, Field(ge=0, le=30)] = 4
     reading: Literal["ltr", "rtl"] = "ltr"
 
 

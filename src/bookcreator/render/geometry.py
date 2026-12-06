@@ -33,6 +33,8 @@ SPREAD_TEXT_SIDE: Side = "right"  # the half of a two-page spread that carries t
 COMIC_MARGIN_MM = 5.0  # between the panels and the edge of the trimmed page
 COMIC_CAPTION_BAND = 0.18  # share of a panel's height that its caption box takes at the top
 COMIC_CAPTION_INSET_MM = 2.0  # the caption box sits this far inside its panel
+COMIC_CAPTION_PAD_MM = 1.9  # between the edge of a caption box (its border included) and its words
+COMIC_MIN_PANEL_MM = 10.0  # a gutter that leaves less than this for a panel is refused
 
 
 @dataclass(frozen=True)
@@ -111,6 +113,11 @@ def comic_panels(
     height = box.trim_h_mm - 2 * top
     rows = (height - gutter) / 2
     cols = (width - gutter) / 2
+    if min(rows, cols) < COMIC_MIN_PANEL_MM:
+        raise BookError(
+            f"The gutter of {gutter:g} mm leaves no room for the panels of a {box.trim_w_mm:g} x "
+            f"{box.trim_h_mm:g} mm page. Choose a smaller gutter."
+        )
     if template == "comic_1":
         cells = [(left, top, width, height)]
     elif template == "comic_2":
@@ -133,6 +140,17 @@ def comic_panels(
     if rtl:  # mirror inside the panel area, keeping the margins where they are
         cells = [(left + width - (x - left) - w, y, w, h) for x, y, w, h in cells]
     return cells
+
+
+def comic_caption(panel: Slot, box: PageBox) -> Slot:
+    """The caption box at the top of a comic panel. The frames reach toward the edge of the page,
+    but words must stay inside the safe margin, so on a side that touches it the box is drawn
+    further in, enough that its text is at the margin (`box.safe_mm`) or inside it."""
+    inset, pad = COMIC_CAPTION_INSET_MM, COMIC_CAPTION_PAD_MM
+    left = max(panel.x_mm + inset, box.safe_mm - pad)
+    top = max(panel.y_mm + inset, box.safe_mm - pad)
+    right = min(panel.x_mm + panel.w_mm - inset, box.trim_w_mm - box.safe_mm + pad)
+    return Slot("caption", left, top, max(right - left, 1.0), panel.h_mm * COMIC_CAPTION_BAND, panel.panel_id)
 
 
 def template_slots(
