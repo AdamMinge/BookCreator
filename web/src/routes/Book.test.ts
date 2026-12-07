@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -135,5 +136,32 @@ describe('Book, answers that arrive out of order', () => {
     await new Promise((r) => setTimeout(r, 30))
     expect(screen.getByRole('link', { name: /Layout/ })).not.toHaveTextContent('needs attention')
     await waitFor(() => expect(screen.getByRole('link', { name: /Layout/ })).toHaveTextContent('done'), { timeout: 3000 })
+  })
+
+  it('an onbook payload is not undone by an older load', async () => {
+    let onEvent: (run: unknown) => void = () => {}
+    vi.mocked(watchJobs).mockImplementation(((_id: string, _runs: unknown, event: (run: unknown) => void) => {
+      onEvent = event
+      return () => {}
+    }) as never)
+    serve(titled('First'))
+    render(Book, { id: 'moon-rabbit', step: 'characters' })
+    await waitFor(() => expect(titleShown()).toBe('First'))
+    // a run finishes and the book is loaded again; that load is slow
+    const older = deferred<unknown>()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith('/step-status')) return undefined
+      return older.promise
+    })
+    onEvent({ run_id: 'r', label: 'x', state: 'complete', done: 1, total: 1, current: null, error: null, target: 'story' })
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter(([p]) => p === '/books/moon-rabbit').length).toBeGreaterThanOrEqual(2))
+    // meanwhile the author adds a character: the answer is the book as the server has it now
+    vi.mocked(api.post).mockResolvedValue({ ...titled('After the action'), character_id: 'zed' })
+    await userEvent.type(screen.getByLabelText('New character'), 'Zed')
+    await userEvent.click(screen.getByRole('button', { name: 'Add character' }))
+    await waitFor(() => expect(titleShown()).toBe('After the action'))
+    older.resolve(titled('Before the action')) // the load started before the action answered
+    await new Promise((r) => setTimeout(r, 30))
+    expect(titleShown()).toBe('After the action')
   })
 })

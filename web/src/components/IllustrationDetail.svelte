@@ -2,8 +2,11 @@
   import { onDestroy } from 'svelte'
   import { get } from 'svelte/store'
   import { api } from '../lib/api'
+  import { createAction } from '../lib/action.svelte'
   import { createAutosave } from '../lib/autosave'
+  import { message } from '../lib/errors'
   import { isLive, runKey, runsFor } from '../lib/stepRuns'
+  import { createViewSync } from '../lib/viewSync'
   import type {
     BookPayload,
     CandidateList,
@@ -48,10 +51,9 @@
   const making = $derived(isLive(mine) ? (mine.find((r) => ['pending', 'running', 'paused'].includes(r.state)) ?? null) : null)
 
   let list = $state<CandidateList | null>(null)
-  let error = $state<string | null>(null)
   let notice = $state<string | null>(null)
   let undoable = $state(false)
-  let working = $state(false)
+  const act = createAction()
 
   // What is being typed. `saved*` is what the server last confirmed.
   // svelte-ignore state_referenced_locally
@@ -102,25 +104,19 @@
     await edits.flush()
     const state = get(edits.state)
     if (state === 'error') {
-      error = `Your last edit could not be saved: ${get(edits.error) ?? 'unknown problem'}`
+      act.error = `Your last edit could not be saved: ${get(edits.error) ?? 'unknown problem'}`
       return false
     }
     return state === 'saved'
   }
 
-  // The latest refresh wins: with versions arriving, an older request may answer after a newer one.
-  let refreshSeq = 0
-
-  async function refresh(): Promise<void> {
-    const mine = ++refreshSeq
-    try {
-      const next = await api.get<CandidateList>(`${base}/candidates?target=${encodeURIComponent(target)}`)
-      if (mine === refreshSeq) list = next
-    } catch (e) {
-      if (mine !== refreshSeq) return // an answer to an older request is not news
-      error = e instanceof Error ? e.message : 'Could not load the versions.'
-    }
-  }
+  // The latest refresh wins: with versions arriving, an older request may answer after a newer one;
+  // and a choice's answer wins over a refresh that started before it.
+  const versions = createViewSync<CandidateList | null>({
+    fetch: () => api.get<CandidateList>(`${base}/candidates?target=${encodeURIComponent(target)}`),
+    take: (next) => (list = next),
+    fail: (e) => (act.error = message(e, 'Could not load the versions.')),
+  })
 
   // Versions appear when this picture's run (or a batch) moves on, or when what is chosen changes.
   const progress = $derived(runKey(runs))
@@ -129,25 +125,14 @@
     info.id
     info.selected?.id
     info.candidate_count
-    void refresh()
+    void versions.load()
   })
 
-  async function attempt(work: () => Promise<void>): Promise<void> {
-    error = null
-    working = true
-    try {
-      await work()
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'That did not work.'
-    } finally {
-      working = false
-    }
-  }
-
   const choose = (id: string) =>
-    attempt(async () => {
-      const payload = await api.post<BookPayload>(`${base}/select`, { target, candidate_id: id })
-      if (list) list.selected = id
+    act.run(async () => {
+      const payload = await versions.action(api.post<BookPayload>(`${base}/select`, { target, candidate_id: id }), () =>
+        list ? { ...list, selected: id } : null,
+      )
       onbook(payload)
       notice = `Chose version ${(list?.candidates.findIndex((c) => c.id === id) ?? 0) + 1}.`
       undoable = true
@@ -155,16 +140,17 @@
     })
 
   const undo = () =>
-    attempt(async () => {
+    act.run(async () => {
       onbook(await api.post<BookPayload>(`${base}/undo-selection`, { target }))
+      versions.answered() // a refresh that started before the undo is out of date
       notice = 'Choice undone.'
       undoable = false
-      await refresh()
+      await versions.load()
       onchanged()
     })
 
   const accept = () =>
-    attempt(async () => {
+    act.run(async () => {
       if (!(await flush())) return
       onbook(await api.post<BookPayload>(`${base}/accept-stale`, { target }))
       notice = 'Kept as it is. Making new versions ends this.'
@@ -173,7 +159,7 @@
     })
 
   async function more(): Promise<void> {
-    error = null
+    act.error = null
     if (await flush()) onmore(info.id)
   }
 
@@ -197,7 +183,7 @@
   const nameOf = (id: string) => characters.find((c) => c.id === id)?.name ?? id
   const outfitsOf = (id: string) => Object.keys(characters.find((c) => c.id === id)?.outfits ?? {})
   const absent = $derived(characters.filter((c) => !cast.some((m) => m.character_id === c.id)))
-  const disabled = $derived(readOnly || working)
+  const disabled = $derived(readOnly || act.working)
 </script>
 
 <section class="detail card" aria-label="{info.name} in detail">
@@ -212,7 +198,7 @@
     <button type="button" class="btn small" onclick={onclose}>Close</button>
   </header>
 
-  {#if error}<div class="banner error" role="alert">{error}</div>{/if}
+  {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
 
   {#if info.status === 'stale'}
     <div class="banner warning stale-note">

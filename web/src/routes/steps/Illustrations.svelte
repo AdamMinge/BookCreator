@@ -5,8 +5,11 @@
   import IllustrationCard from '../../components/IllustrationCard.svelte'
   import IllustrationDetail from '../../components/IllustrationDetail.svelte'
   import { api, ApiError } from '../../lib/api'
+  import { createAction } from '../../lib/action.svelte'
+  import { message } from '../../lib/errors'
   import { focusTarget } from '../../lib/focus'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
+  import { createViewSync } from '../../lib/viewSync'
   import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
 
   let {
@@ -24,39 +27,28 @@
 
   let view = $state<IllustrationsView | null>(null)
   let loadError = $state<string | null>(null)
-  let actionError = $state<string | null>(null)
-  let working = $state(false)
   let openId = $state<string | null>(null)
   let continuity = $state(false)
   let confirm = $state<{ scope: BatchScope; skipPilot: boolean; estimate: BatchEstimate } | null>(null)
   let detail = $state<{ flush: () => Promise<boolean> } | undefined>()
+  const act = createAction()
 
-  // An answer to a request is dropped when the screen has since taken an answer to an action (a
-  // request that started before that is out of date), or when a newer load was started (the latest
-  // load wins: with pictures arriving, an older load may answer after a newer one is already out,
-  // and taking it would drop the newer one, which has the last picture).
-  let actionEpoch = 0
-  let loadSeq = 0
-
-  function adopt(next: IllustrationsView, fromLoad = false): void {
-    if (!fromLoad) actionEpoch += 1
+  function adopt(next: IllustrationsView): void {
     view = next
     if (openId && !next.illustrations.some((i) => i.id === openId)) openId = null // replanned away
   }
 
-  async function load(): Promise<void> {
-    const mine = ++loadSeq
-    const started = actionEpoch
-    try {
-      const next = await api.get<IllustrationsView>(`${base}/illustrations`)
-      if (mine !== loadSeq || started !== actionEpoch) return
-      adopt(next, true)
-      loadError = null
-    } catch (e) {
-      if (mine !== loadSeq) return // an answer to an older request is not news
-      loadError = e instanceof Error ? e.message : 'Could not load the illustrations.'
-    }
-  }
+  // With pictures arriving, an older load may answer after a newer one; the latest load wins, and
+  // an answer to an action wins over a load that started before it.
+  const sync = createViewSync<IllustrationsView>({
+    fetch: () => api.get<IllustrationsView>(`${base}/illustrations`),
+    take: (next, how) => {
+      adopt(next)
+      if (how === 'load') loadError = null
+    },
+    fail: (e) => (loadError = message(e, 'Could not load the illustrations.')),
+  })
+  const load = sync.load
 
   // Runs moving on, a new plan or story, and choices made elsewhere change what is shown.
   const key = $derived(
@@ -80,19 +72,6 @@
     }
   })
 
-  async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
-    actionError = null
-    working = true
-    try {
-      return await work()
-    } catch (e) {
-      actionError = e instanceof Error ? e.message : 'That did not work.'
-      return undefined
-    } finally {
-      working = false
-    }
-  }
-
   /** An edit waiting in the open picture is saved before anything is made from it. */
   async function savedFirst(): Promise<boolean> {
     return detail ? await detail.flush() : true
@@ -100,7 +79,7 @@
 
   async function ask(scope: BatchScope, ids?: string[], skipPilot = false): Promise<void> {
     if (!(await savedFirst())) return
-    const estimate = await attempt(() =>
+    const estimate = await act.run(() =>
       api.post<BatchEstimate>(`${base}/illustrations/estimate`, scope === 'ids' ? { scope, ids } : { scope }),
     )
     if (estimate) confirm = { scope, skipPilot, estimate }
@@ -119,34 +98,32 @@
       versions: estimate.versions,
       approve: choice === 'approve',
     }
-    actionError = null
-    working = true
-    try {
-      if (scope === 'pilot') await api.post(`${base}/illustrations/pilot`, body)
-      else if (scope === 'remaining') await api.post(`${base}/illustrations/remaining`, { ...body, skip_pilot: skipPilot })
-      else await api.post(`${base}/illustrations/generate`, body)
-    } catch (e) {
-      if (e instanceof ApiError && e.code === 'estimate_changed') {
-        // nothing was started or approved: show the new count and ask again
-        working = false
-        await ask(scope, scope === 'ids' ? estimate.ids : undefined, skipPilot)
-        actionError = e.message
-        return
+    let changed = null as ApiError | null
+    const started = await act.run(async () => {
+      try {
+        if (scope === 'pilot') await api.post(`${base}/illustrations/pilot`, body)
+        else if (scope === 'remaining') await api.post(`${base}/illustrations/remaining`, { ...body, skip_pilot: skipPilot })
+        else await api.post(`${base}/illustrations/generate`, body)
+        return true
+      } catch (e) {
+        if (!(e instanceof ApiError && e.code === 'estimate_changed')) throw e
+        changed = e
+        return false
       }
-      actionError = e instanceof Error ? e.message : 'That did not work.'
+    })
+    if (changed !== null) {
+      // nothing was started or approved: show the new count and ask again
+      const why = changed.message
+      await ask(scope, scope === 'ids' ? estimate.ids : undefined, skipPilot)
+      act.error = why
       return
-    } finally {
-      working = false
     }
-    await load()
+    if (started) await load()
   }
 
   async function markPilotOk(): Promise<void> {
-    const next = await attempt(() => api.post<IllustrationsView>(`${base}/illustrations/pilot-ok`))
-    if (!next) return
-    adopt(next)
-    if (next.book) onbook(next.book)
-    void load() // the answer is what the server knew when it was asked: settle on what it knows now
+    const next = await act.run(() => sync.action(api.post<IllustrationsView>(`${base}/illustrations/pilot-ok`), (r) => r))
+    if (next?.book) onbook(next.book)
   }
 
   function opened(id: string): void {
@@ -157,7 +134,7 @@
   const pilotMade = $derived((view?.pilot.ids.length ?? 0) > 0)
   const pilotOk = $derived(view?.pilot.ok ?? false)
   const left = $derived(view?.remaining.length ?? 0)
-  const locked = $derived(readOnly || working || batching)
+  const locked = $derived(readOnly || act.working || batching)
   const openInfo = $derived(view?.illustrations.find((i) => i.id === openId) ?? null)
   const progress = $derived(batch.reduce((n, r) => n + r.done, 0))
   const total = $derived(batch.reduce((n, r) => n + r.total, 0))
@@ -177,7 +154,7 @@
   </header>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
-  {#if actionError}<div class="banner error" role="alert">{actionError}</div>{/if}
+  {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
 
   {#if view}
     <div class="toolbar card">
@@ -221,7 +198,7 @@
           {readOnly}
           {runs}
           {onbook}
-          onview={adopt}
+          onview={sync.took}
           onchanged={() => void load()}
           onmore={(id) => ask('ids', [id])}
           onclose={() => (openId = null)}

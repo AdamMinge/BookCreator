@@ -4,9 +4,12 @@
   import FormField from '../../components/FormField.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
   import SaveState from '../../components/SaveState.svelte'
+  import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
   import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
+  import { message } from '../../lib/errors'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
+  import { createViewSync } from '../../lib/viewSync'
   import type { BookPayload, Character, JobRun, StoryDraft, StoryInputs, StoryView } from '../../lib/types'
 
   let {
@@ -26,10 +29,9 @@
   let view = $state<StoryView | null>(null)
   let draft = $state<StoryDraft | null>(null)
   let loadError = $state<string | null>(null)
-  let error = $state<string | null>(null)
-  let working = $state(false)
+  const act = createAction()
   // Nothing is edited while an action runs: it starts from what was saved, and its answer replaces it.
-  const frozen = $derived(locked || working)
+  const frozen = $derived(locked || act.working)
 
   // The premise form: lists are typed one per line and kept as text until they are saved.
   // svelte-ignore state_referenced_locally
@@ -61,40 +63,30 @@
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 
-  // `epoch` is bumped each time the screen takes a whole view from the server; the answer to a save
-  // that started before that is out of date and is ignored. A load is dropped when an answer to an
-  // action was taken since it started, or when a newer load was started (the latest load wins).
-  let epoch = 0
-  let actionEpoch = 0
-  let loadSeq = 0
+  let savedDraft = ''
 
-  function adopt(next: StoryView, fromLoad = false): void {
-    epoch += 1
-    if (!fromLoad) actionEpoch += 1
+  /** Take the server's whole view, the draft on screen too. */
+  function adopt(next: StoryView): void {
     view = next
     draft = next.draft ? clone(next.draft) : null
     savedDraft = JSON.stringify(draft)
     storySave.reset()
   }
-  let savedDraft = ''
 
-  async function load(): Promise<void> {
-    const mine = ++loadSeq
-    const started = actionEpoch
-    try {
-      const next = await api.get<StoryView>(`${base}/story`)
-      if (mine !== loadSeq || started !== actionEpoch) return // a newer load, or an action, got there first
-      if (get(storySave.state) !== 'saved') {
-        // text the author is typing, or that is being saved, always wins: only the labels follow.
-        // `epoch` stays, so the answer of a save that is out is still taken (its text is not lost).
-        view = { ...next, draft: view?.draft ?? next.draft }
-      } else adopt(next, true)
-      loadError = null
-    } catch (e) {
-      if (mine !== loadSeq) return // an answer to an older request is not news
-      loadError = e instanceof Error ? e.message : 'Could not load the story.'
-    }
-  }
+  // Text the author is typing, or that is being saved, always wins over a load: only the labels
+  // follow, and the answer of a save that is out is still taken (its text is not lost).
+  const editing = () => get(storySave.state) !== 'saved'
+  const sync = createViewSync<StoryView>({
+    fetch: () => api.get<StoryView>(`${base}/story`),
+    keep: editing,
+    take: (next, how) => {
+      if (how === 'load') loadError = null
+      if (how === 'load' && editing()) view = { ...next, draft: view?.draft ?? next.draft }
+      else adopt(next)
+    },
+    fail: (e) => (loadError = message(e, 'Could not load the story.')),
+  })
+  const load = sync.load
 
   // A finished run changes the draft, so it is fetched again; the same after the book changes
   // under us (reloaded from disk).
@@ -114,12 +106,12 @@
   const storySave = createAutosave(async () => {
     if (!draft || JSON.stringify(draft) === savedDraft) return
     const sent = JSON.stringify(draft)
-    const started = epoch
+    const save = sync.saving()
     const next = await api.put<StoryView>(`${base}/story`, draft)
-    if (started !== epoch) return // the screen has taken a newer view since: this answer is old
+    if (!save.isCurrent()) return // the screen has taken a newer whole view since: this answer is old
     savedDraft = sent
     // what is on screen stays (the author may have typed more); only the labels follow
-    actionEpoch += 1 // loads that started before this answer are older than it
+    sync.answered() // loads that started before this answer are older than it
     view = { ...next, draft: view?.draft ?? next.draft }
     onbook(next.book)
   })
@@ -139,32 +131,21 @@
   const overall = $derived(rank.find((s) => s === $inputsState || s === $storyState) ?? 'saved')
   const overallError = $derived($inputsError ?? $storyError)
 
-  /** Save what is waiting (the premise, the draft). False, with the reason shown, if that failed. */
-  async function saved(): Promise<boolean> {
+  /** Save what is waiting (the premise, the draft). Throws, with the reason, if that failed. */
+  async function saved(): Promise<void> {
     for (const save of [inputsSave, storySave]) {
       if (get(save.state) === 'error') save.schedule() // try the failed edit again
       await save.flush()
-      if (get(save.state) === 'error') {
-        error = `Your last edit could not be saved: ${get(save.error) ?? 'unknown problem'}`
-        return false
-      }
+      if (get(save.state) === 'error') throw new Error(`Your last edit could not be saved: ${get(save.error) ?? 'unknown problem'}`)
     }
-    return true
   }
 
-  async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
-    error = null
-    working = true
-    try {
-      if (!(await saved())) return undefined
-      return await work()
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'That did not work.'
-      return undefined
-    } finally {
-      working = false
-    }
-  }
+  /** Run an action from what is saved: an edit still waiting is saved first. */
+  const attempt = <T,>(work: () => Promise<T>): Promise<T | undefined> =>
+    act.run(async () => {
+      await saved()
+      return work()
+    })
 
   const start = (path: string) => () => attempt(() => api.post(`${base}/${path}`))
   const makeOutline = start('story/outline')
@@ -172,19 +153,14 @@
 
   const approve = () =>
     attempt(async () => {
-      const next = await api.post<StoryView>(`${base}/story/approve`)
-      actionEpoch += 1
-      view = next
+      const next = await sync.action(api.post<StoryView>(`${base}/story/approve`), (r) => r)
       onbook(next.book)
-      void load() // settle on what the server knows now
     })
 
   const restore = (rev: string) =>
     attempt(async () => {
-      const next = await api.post<StoryView>(`${base}/story/restore`, { rev })
-      adopt(next)
+      const next = await sync.action(api.post<StoryView>(`${base}/story/restore`, { rev }), (r) => r)
       onbook(next.book)
-      void load() // settle on what the server knows now
     })
 
   function addLine(beat: StoryDraft['beats'][number]): void {
@@ -206,6 +182,7 @@
     attempt(async () => {
       const payload = await api.post<BookPayload>(`${base}/characters`, fields)
       onbook(payload)
+      sync.answered() // a load that started before the character was added is out of date
       await load()
     })
 
@@ -232,7 +209,7 @@
   </header>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
-  {#if error}<div class="banner error" role="alert">{error}</div>{/if}
+  {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if failure && !generating}
     <div class="banner error" role="alert">
       The last try did not work: {failure} Your current draft was kept.
@@ -244,7 +221,7 @@
 
   <form class="card idea" oninput={() => inputsSave.schedule()} onsubmit={(e) => e.preventDefault()}>
     <h2>The idea</h2>
-    <fieldset disabled={readOnly || working}>
+    <fieldset disabled={readOnly || act.working}>
       <div class="grid">
         <FormField label="Premise" id="s-premise" hint="What the story is about, in a few sentences.">
           {#snippet children({ id, describedby })}
@@ -276,8 +253,8 @@
   </form>
 
   <div class="actions">
-    <button type="button" class="btn primary" disabled={locked || working} onclick={makeOutline}>Generate outline</button>
-    <button type="button" class="btn primary" disabled={locked || working || !hasOutline} onclick={writeStory}>Write story</button>
+    <button type="button" class="btn primary" disabled={locked || act.working} onclick={makeOutline}>Generate outline</button>
+    <button type="button" class="btn primary" disabled={locked || act.working || !hasOutline} onclick={writeStory}>Write story</button>
     {#if hasOutline}
       <span class="muted">Making a new outline or story starts a new draft; the current one stays in the history.</span>
     {/if}
@@ -381,7 +358,7 @@
         {#each suggested as c (c.id)}
           <li>
             <span><strong>{c.name}</strong> <span class="muted">{c.kind}{c.description ? `: ${c.description}` : ''}</span></span>
-            <button type="button" class="btn small" aria-label="Add {c.name} to Characters" disabled={readOnly || working} onclick={() => addSuggestion(c)}>
+            <button type="button" class="btn small" aria-label="Add {c.name} to Characters" disabled={readOnly || act.working} onclick={() => addSuggestion(c)}>
               Add to Characters
             </button>
           </li>
@@ -389,7 +366,7 @@
         {#each missing as id (id)}
           <li>
             <span>The story uses <strong>{id}</strong>, who is not in Characters.</span>
-            <button type="button" class="btn small" aria-label="Add {nameFromId(id)} to Characters" disabled={readOnly || working} onclick={() => addMissing(id)}>
+            <button type="button" class="btn small" aria-label="Add {nameFromId(id)} to Characters" disabled={readOnly || act.working} onclick={() => addMissing(id)}>
               Add to Characters
             </button>
           </li>
@@ -409,13 +386,13 @@
         {view.approval.label}
       </span>
     {/if}
-    <button type="button" class="btn primary" disabled={locked || working || !hasStory || view?.approval.status === 'approved'} onclick={approve}>
+    <button type="button" class="btn primary" disabled={locked || act.working || !hasStory || view?.approval.status === 'approved'} onclick={approve}>
       Approve story
     </button>
   </section>
 
   {#if view}
-    <RevisionHistory revisions={view.revisions} label="Draft history" disabled={locked || working} onrestore={restore} />
+    <RevisionHistory revisions={view.revisions} label="Draft history" disabled={locked || act.working} onrestore={restore} />
   {/if}
 </section>
 

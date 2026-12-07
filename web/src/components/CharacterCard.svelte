@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { canChooseFolder, chooseFolder } from '../lib/desktop'
+  import { message as errorMessage } from '../lib/errors'
   import type { SaveState as SaveStateName } from '../lib/autosave'
   import type { BookPayload, Character, CharacterKind, ItemStatus, JobRun } from '../lib/types'
   import ConfirmDialog from './ConfirmDialog.svelte'
@@ -55,24 +56,48 @@
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
   const mine = $derived(`${base}/characters/${encodeURIComponent(character.id)}`)
 
-  async function call<T>(work: () => Promise<T>): Promise<T | undefined> {
-    saveState = 'saving'
-    saveError = null
-    try {
-      const result = await work()
-      saveState = 'saved'
-      return result
-    } catch (e) {
-      saveState = 'error'
-      saveError = e instanceof Error ? e.message : 'That did not work.'
-      return undefined
-    }
+  // Every save of the card goes through one chain, one after another: a save never overtakes an
+  // earlier one, and `flush` can wait for all of them.
+  let chain: Promise<unknown> = Promise.resolve()
+
+  function queue<T>(work: () => Promise<T>): Promise<T | undefined> {
+    const next = chain.then(async () => {
+      saveState = 'saving'
+      saveError = null
+      try {
+        const result = await work()
+        saveState = 'saved'
+        return result
+      } catch (e) {
+        saveState = 'error'
+        saveError = errorMessage(e)
+        return undefined
+      }
+    })
+    chain = next
+    return next
   }
 
-  async function save(fields: Record<string, unknown>): Promise<void> {
-    const payload = await call(() => api.put<BookPayload>(mine, fields))
-    if (payload) onbook(payload)
+  /** Wait until every save of the card has landed. Throws, with the reason, if the last one failed:
+  nothing is made or approved from an edit the server does not have. */
+  async function flush(): Promise<void> {
+    let tail: Promise<unknown>
+    do {
+      tail = chain
+      await tail
+    } while (tail !== chain) // a save queued meanwhile is waited for too
+    if (saveState === 'error') throw new Error(`Your last edit could not be saved: ${saveError ?? 'unknown problem'}`)
   }
+
+  /** Send `request`; its answer is the book as the server now has it. */
+  const send = (request: () => Promise<BookPayload>) =>
+    queue(async () => {
+      const payload = await request()
+      onbook(payload)
+      return payload
+    })
+
+  const save = (fields: Record<string, unknown>) => send(() => api.put<BookPayload>(mine, fields))
 
   function saveName(): void {
     if (!name.trim()) {
@@ -112,13 +137,13 @@
     for (const file of files) {
       const form = new FormData()
       form.append('file', file)
-      const payload = await call(() => api.upload<BookPayload>(`${mine}/photos`, form))
-      if (!payload) return
-      onbook(payload)
+      if (!(await send(() => api.upload<BookPayload>(`${mine}/photos`, form)))) return
     }
   }
 
-  const removePhoto = (path: string) => save({ photos: character.photos.filter((p) => p !== path) })
+  /** Only the named photo goes: a photo added a moment ago (in another window too) stays. */
+  const removePhoto = (path: string) =>
+    send(() => api.del<BookPayload>(`${mine}/photos/${encodeURIComponent(path.split('/').pop() ?? path)}`))
 
   async function exportPackage(): Promise<void> {
     message = null
@@ -136,15 +161,14 @@
         message = 'The package is downloading.'
       }
     } catch (e) {
-      message = e instanceof Error ? e.message : 'Could not export the character.'
+      message = errorMessage(e, 'Could not export the character.')
     }
   }
 
   async function remove(choice: string): Promise<void> {
     confirmRemove = false
     if (choice !== 'remove') return
-    const payload = await call(() => api.del<BookPayload>(mine))
-    if (payload) onbook(payload)
+    await send(() => api.del<BookPayload>(mine))
   }
 
   const badge = $derived(
@@ -165,7 +189,7 @@
     <SaveState state={saveState} message={saveError} />
   </header>
   {#if status === 'stale' && reason}
-    <p class="banner warning reason" role="status">{reason} Make the pictures again and approve them, or keep these as they are.</p>
+    <p class="banner warning reason" role="status">{reason} Make the pictures again and approve them, or keep the old look.</p>
   {/if}
 
   <div class="fields">
@@ -228,7 +252,7 @@
     />
   </div>
 
-  <LookPanel {bookId} {character} {status} {readOnly} {runs} {onbook} />
+  <LookPanel {bookId} {character} {status} {readOnly} {runs} {onbook} {flush} />
 
   <footer>
     <button type="button" class="btn small" disabled={status !== 'fresh' && status !== 'accepted' && status !== 'stale'} onclick={exportPackage}>Export…</button>

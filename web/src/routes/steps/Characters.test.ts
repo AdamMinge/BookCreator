@@ -7,7 +7,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
   api: { get: vi.fn(), put: vi.fn(), post: vi.fn(), del: vi.fn(), upload: vi.fn() },
 }))
 
-import { api } from '../../lib/api'
+import { api, ApiError } from '../../lib/api'
 import type { BookPayload, CandidateList, JobRun } from '../../lib/types'
 import { makePayload, makeSpec } from '../../test-fixtures'
 import Characters from './Characters.svelte'
@@ -424,5 +424,115 @@ describe('A choice and a refresh on their way', () => {
     releaseOld() // the older refresh still says nothing is chosen
     await new Promise((r) => setTimeout(r, 30))
     expect(screen.getByRole('button', { name: 'Choose design 2' })).toHaveAttribute('aria-pressed', 'true')
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+describe('A card waits for its own saves', () => {
+  it('generates designs only after the description save resolves', async () => {
+    serve(everyRole())
+    const save = deferred<BookPayload>()
+    vi.mocked(api.put).mockReturnValue(save.promise)
+    vi.mocked(api.post).mockResolvedValue({ run_id: 'r1' })
+    show(bookWith())
+    const box = screen.getByLabelText('What they look like')
+    await userEvent.clear(box)
+    await userEvent.type(box, 'Short hair')
+    // the click takes the focus from the box, which starts its save
+    await userEvent.click(screen.getByRole('button', { name: 'Generate designs' }))
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { description: 'Short hair' })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(api.post).not.toHaveBeenCalled() // the designs would be made from the old description
+    save.resolve(bookWith())
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/designs', {}))
+    expect(vi.mocked(api.put).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.post).mock.invocationCallOrder[0])
+  })
+
+  it('sends the card\'s saves one after another', async () => {
+    const first = deferred<BookPayload>()
+    vi.mocked(api.put).mockReturnValueOnce(first.promise).mockResolvedValue(bookWith())
+    show(bookWith())
+    const role = screen.getByLabelText('Role in the story')
+    await userEvent.type(role, 'The brave one')
+    await userEvent.tab()
+    const personality = screen.getByLabelText('Personality')
+    await userEvent.type(personality, 'Kind')
+    await userEvent.tab()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(api.put).toHaveBeenCalledTimes(1) // the second waits for the first
+    first.resolve(bookWith())
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
+    expect(api.put).toHaveBeenLastCalledWith('/books/moon-rabbit/characters/max', { personality: 'Kind' })
+  })
+
+  it('does not generate when the edit before it could not be saved', async () => {
+    serve(everyRole())
+    vi.mocked(api.put).mockRejectedValue(new ApiError(409, 'Another window changed this book.'))
+    show(bookWith())
+    const box = screen.getByLabelText('What they look like')
+    await userEvent.type(box, '!')
+    await userEvent.click(screen.getByRole('button', { name: 'Generate designs' }))
+    const card = screen.getByRole('region', { name: 'How Max looks' })
+    expect(await within(card).findByRole('alert')).toHaveTextContent('could not be saved')
+    expect(api.post).not.toHaveBeenCalled()
+  })
+})
+
+describe('Keeping the old look', () => {
+  const staleBook = () =>
+    bookWith({
+      statuses: {
+        references: { max: 'stale' },
+        reference_reasons: { max: 'The description changed after these references were approved.' },
+        illustrations: {},
+      },
+    })
+
+  it('offers Keep the old look on a stale character and posts accept-stale references/<id>', async () => {
+    serve(everyRole())
+    const kept = bookWith({ statuses: { references: { max: 'accepted' }, illustrations: {} } })
+    vi.mocked(api.post).mockResolvedValue(kept)
+    const onbook = show(staleBook())
+    await screen.findByRole('button', { name: 'Choose design 1' })
+    const asked = vi.mocked(api.get).mock.calls.length
+    await userEvent.click(screen.getByRole('button', { name: 'Keep the old look' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/accept-stale', { target: 'references/max' })
+    await waitFor(() => expect(onbook).toHaveBeenCalledWith(kept))
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.length).toBeGreaterThan(asked)) // the pictures are fetched again
+  })
+
+  it('offers it only when the references are out of date, not when there are none', async () => {
+    serve(everyRole())
+    show(bookWith())
+    await screen.findByRole('button', { name: 'Choose design 1' })
+    expect(screen.queryByRole('button', { name: 'Keep the old look' })).not.toBeInTheDocument()
+  })
+
+  it('shows why approving was refused when the chosen pictures are older than the character', async () => {
+    serve(everyRole())
+    const refusal = 'The chosen pictures of Max were made before Max or the art style last changed, so they are already out of date. To go on, make new versions or keep the old look (Accept as is).'
+    vi.mocked(api.post).mockRejectedValue(new ApiError(409, refusal, { code: 'made_from_old_inputs' }))
+    show(staleBook())
+    const approve = await screen.findByRole('button', { name: 'Approve references' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await userEvent.click(approve)
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal)
+  })
+})
+
+describe('Photos', () => {
+  it('removes one photo by its name with DELETE, never by sending the whole list', async () => {
+    const withPhotos = { ...max, photos: ['characters/max/photos/me.png', 'characters/max/photos/you.png'] }
+    vi.mocked(api.del).mockResolvedValue(bookWith({}, { ...withPhotos, photos: ['characters/max/photos/you.png'] }))
+    const onbook = show(bookWith({}, withPhotos))
+    await userEvent.click(screen.getAllByRole('button', { name: 'Remove photo' })[0])
+    expect(api.del).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/photos/me.png')
+    expect(api.put).not.toHaveBeenCalled()
+    await waitFor(() => expect(onbook).toHaveBeenCalled())
   })
 })

@@ -3,9 +3,11 @@
   import ActivityPanel from '../components/ActivityPanel.svelte'
   import Sidebar from '../components/Sidebar.svelte'
   import { api, ApiError } from '../lib/api'
+  import { message } from '../lib/errors'
   import { jobRequest, watchJobs } from '../lib/jobs'
   import { navigate } from '../lib/stores'
   import type { BookPayload, JobAction, JobRun, Step, StepStatus } from '../lib/types'
+  import { createViewSync } from '../lib/viewSync'
   import BookSettings from './steps/BookSettings.svelte'
   import Characters from './steps/Characters.svelte'
   import Export from './steps/Export.svelte'
@@ -28,46 +30,38 @@
   // the sidebar gets them in a second request, a moment after the book last changed.
   let stepStatus = $state<StepStatus | null>(null)
   let statusTimer: ReturnType<typeof setTimeout> | undefined
-  let statusAsked = 0
-  // Every load of the book takes a number; only the newest one's answer (or error) is used, and a
-  // new book id outdates every load of the old one.
-  let bookSeq = 0
-
-  async function loadStatus(): Promise<void> {
-    const mine = ++statusAsked
-    try {
-      const next = await api.get<StepStatus>(`/books/${encodeURIComponent(id)}/step-status`)
-      if (mine === statusAsked && next) stepStatus = next
-    } catch {
-      // the sidebar is still usable without them: Layout and Export read "not started"
-    }
-  }
+  // Only the newest answer (or error) is used; a new book id outdates everything asked for the old one.
+  const statuses = createViewSync<StepStatus | undefined>({
+    fetch: () => api.get<StepStatus>(`/books/${encodeURIComponent(id)}/step-status`),
+    take: (next) => {
+      if (next) stepStatus = next
+    },
+    // the sidebar is still usable without them: Layout and Export read "not started"
+  })
 
   $effect(() => {
     if (!book) return
     // a new book payload (every save and every finished job brings one): ask again shortly
     clearTimeout(statusTimer)
-    statusTimer = setTimeout(() => void loadStatus(), 250)
+    statusTimer = setTimeout(() => void statuses.load(), 250)
     return () => clearTimeout(statusTimer)
   })
 
-  async function load(): Promise<void> {
-    const mine = ++bookSeq
-    try {
-      const next = await api.get<BookPayload>(`/books/${encodeURIComponent(id)}`)
-      if (mine !== bookSeq) return
+  const books = createViewSync<BookPayload>({
+    fetch: () => api.get<BookPayload>(`/books/${encodeURIComponent(id)}`),
+    take: (next, how) => {
       book = next
-      loadError = null
-    } catch (e) {
-      if (mine !== bookSeq) return
-      loadError =
-        e instanceof ApiError && e.status === 404
-          ? 'This book is not open. Open it again from the library.'
-          : e instanceof Error
-            ? e.message
-            : 'Could not open the book.'
-    }
-  }
+      if (how === 'load') loadError = null
+    },
+    fail: (e) =>
+      (loadError =
+        e instanceof ApiError && e.status === 404 ? 'This book is not open. Open it again from the library.' : message(e, 'Could not open the book.')),
+  })
+  const load = books.load
+
+  /** The book as an action's answer has it (a save, a choice, a step's own action). A load that
+  started before that answer is older and is dropped, so it cannot undo it. */
+  const adoptBook = (payload: BookPayload) => books.took(payload)
 
   $effect(() => {
     // a new book id starts from scratch
@@ -75,8 +69,8 @@
     book = null
     runs = []
     stepStatus = null
-    bookSeq += 1 // answers still on their way for the old book are dropped
-    statusAsked += 1
+    books.answered() // answers still on their way for the old book are dropped
+    statuses.answered()
     void load()
   })
 
@@ -105,7 +99,7 @@
       jobError = null
       await api.post(path, body)
     } catch (e) {
-      jobError = e instanceof Error ? e.message : 'Could not do that.'
+      jobError = message(e, 'Could not do that.')
     }
   }
 
@@ -147,27 +141,21 @@
           bookId={id}
           {book}
           {focus}
-          onsaved={(payload) => {
-            book = payload
-          }}
+          onsaved={adoptBook}
         />
       {:else if current === 'characters'}
         <Characters
           bookId={id}
           {book}
           {runs}
-          onbook={(payload) => {
-            book = payload
-          }}
+          onbook={adoptBook}
         />
       {:else if current === 'story'}
         <Story
           bookId={id}
           {book}
           {runs}
-          onbook={(payload) => {
-            book = payload
-          }}
+          onbook={adoptBook}
         />
       {:else if current === 'pages'}
         <Pages
@@ -175,9 +163,7 @@
           {book}
           {runs}
           {focus}
-          onbook={(payload) => {
-            book = payload
-          }}
+          onbook={adoptBook}
         />
       {:else if current === 'illustrations'}
         <Illustrations
@@ -185,9 +171,7 @@
           {book}
           {runs}
           {focus}
-          onbook={(payload) => {
-            book = payload
-          }}
+          onbook={adoptBook}
         />
       {:else if current === 'layout'}
         <Layout
@@ -195,18 +179,14 @@
           {book}
           {runs}
           {focus}
-          onbook={(payload) => {
-            book = payload
-          }}
+          onbook={adoptBook}
         />
       {:else}
         <Export
           bookId={id}
           {book}
           {runs}
-          onbook={(payload) => {
-            book = payload
-          }}
+          onbook={adoptBook}
         />
       {/if}
     </main>

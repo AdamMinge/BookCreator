@@ -5,10 +5,13 @@
   import PageList from '../../components/PageList.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
   import SaveState from '../../components/SaveState.svelte'
+  import { createAction } from '../../lib/action.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
+  import { message } from '../../lib/errors'
   import { focusTarget } from '../../lib/focus'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
+  import { createViewSync } from '../../lib/viewSync'
   import type { BookPayload, JobRun, PagePlan, PlanProblem, PlanView } from '../../lib/types'
 
   let {
@@ -38,54 +41,42 @@
   let plan = $state<PagePlan | null>(null)
   let savedPlan = ''
   let loadError = $state<string | null>(null)
-  let actionError = $state<string | null>(null)
   // What the server refused in the last change, by page. The next change that works clears it.
   let refused = $state<PlanProblem[]>([])
-  let working = $state(false)
+  const act = createAction()
   // svelte-ignore state_referenced_locally
   let countText = $state(String(book.spec.content_pages))
 
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 
-  // `epoch` is bumped each time the screen takes a whole view from the server; the answer to a save
-  // that started before that is out of date and is ignored. A load is dropped when an answer to an
-  // action was taken since it started, or when a newer load was started (the latest load wins: an
-  // older one answering late must not make the newer one, which has more, look stale).
-  let epoch = 0
-  let actionEpoch = 0
-  let loadSeq = 0
-
-  /** Take the server's view. With `keepEdits`, the plan on screen stays (it has an edit not saved). */
-  function adopt(next: PlanView, keepEdits = false, fromLoad = false): void {
-    if (!fromLoad) actionEpoch += 1
+  /** Take the server's whole view, the plan on screen too. */
+  function adopt(next: PlanView): void {
     view = next
-    if (keepEdits) return // the edit stays, and so does the answer of a save that is out: `epoch` is kept
-    epoch += 1
     plan = next.plan ? clone(next.plan) : null
     savedPlan = JSON.stringify(plan)
     planSave.reset()
   }
 
-  async function load(keepEdits = false): Promise<void> {
-    const mine = ++loadSeq
-    const started = actionEpoch
-    try {
-      const next = await api.get<PlanView>(`${base}/plan`)
-      if (mine !== loadSeq || started !== actionEpoch) return
-      // decided now, when the answer comes: an edit started while the request was out stays too
-      adopt(next, keepEdits || get(planSave.state) !== 'saved', true)
-      loadError = null
-    } catch (e) {
-      if (mine !== loadSeq) return // an answer to an older request is not news
-      loadError = e instanceof Error ? e.message : 'Could not load the pages.'
-    }
-  }
+  // An edit not saved yet (or refused, or being saved) stays on screen: a load then takes only the
+  // labels, and the answer of a save that is out is still taken.
+  const editing = () => get(planSave.state) !== 'saved'
+  const sync = createViewSync<PlanView>({
+    fetch: () => api.get<PlanView>(`${base}/plan`),
+    keep: editing,
+    take: (next, how) => {
+      if (how === 'load') loadError = null
+      if (how === 'load' && editing()) view = next
+      else adopt(next)
+    },
+    fail: (e) => (loadError = message(e, 'Could not load the pages.')),
+  })
+  const load = sync.load
 
   // A finished run, a new story or a new page count changes what the plan has to be.
   const key = $derived(`${runKey(mine)}|${book.state.current.story ?? ''}|${book.spec.content_pages}`)
   $effect(() => {
     key
-    void load(get(planSave.state) !== 'saved') // an edit still waiting or refused stays on screen
+    void load()
   })
 
   const problemsOf = (e: unknown): PlanProblem[] =>
@@ -96,13 +87,13 @@
   const planSave = createAutosave(async () => {
     if (!plan || JSON.stringify(plan) === savedPlan) return
     const sent = JSON.stringify(plan)
-    const started = epoch
+    const save = sync.saving()
     try {
       const next = await api.put<PlanView>(`${base}/plan`, plan)
-      if (started !== epoch) return
+      if (!save.isCurrent()) return // the screen has taken a newer whole view since: this answer is old
       refused = []
       savedPlan = sent
-      actionEpoch += 1 // loads that started before this answer are older than it
+      sync.answered() // loads that started before this answer are older than it
       view = { ...next, plan: view?.plan ?? next.plan } // what is on screen stays
       onbook(next.book)
     } catch (e) {
@@ -120,7 +111,7 @@
     await planSave.flush() // a description or cast edit still waiting is saved first, not wiped
     onbook(await api.put<BookPayload>(`${base}/settings`, { content_pages: n }))
     await planSave.flush()
-    await load(get(planSave.state) !== 'saved') // an edit the server refused stays on screen
+    await load() // an edit the server refused stays on screen
   })
 
   onDestroy(() => {
@@ -143,36 +134,31 @@
   const countInvalid = $derived(!Number.isInteger(Number(countText.trim())) || Number(countText.trim()) < 1)
 
   async function attempt<T>(work: () => Promise<T>, subject = ''): Promise<T | undefined> {
-    actionError = null
     refused = []
-    working = true
-    try {
+    return act.run(async () => {
       await planSave.flush() // an edit still waiting goes first
       if (get(planSave.state) === 'error') {
-        actionError = `Your last edit could not be saved: ${get(planSave.error) ?? 'unknown problem'}`
-        return undefined
+        throw new Error(`Your last edit could not be saved: ${get(planSave.error) ?? 'unknown problem'}`)
       }
-      return await work()
-    } catch (e) {
-      const found = problemsOf(e)
-      refused = found
-      actionError =
-        found.length > 0 ? `${subject} ${found.map((p) => p.message).join(' ')}`.trim() : e instanceof Error ? e.message : 'That did not work.'
-      return undefined
-    } finally {
-      working = false
-    }
+      try {
+        return await work()
+      } catch (e) {
+        const found = problemsOf(e)
+        refused = found
+        if (found.length > 0) throw new Error(`${subject} ${found.map((p) => p.message).join(' ')}`.trim())
+        throw e
+      }
+    })
   }
 
   async function change(path: string, body?: unknown, subject = ''): Promise<boolean> {
     const next = await attempt(
-      () => (body === undefined ? api.post<PlanView>(`${base}/${path}`) : api.post<PlanView>(`${base}/${path}`, body)),
+      () =>
+        sync.action(body === undefined ? api.post<PlanView>(`${base}/${path}`) : api.post<PlanView>(`${base}/${path}`, body), (r) => r),
       subject,
     )
     if (!next) return false
-    adopt(next)
     onbook(next.book)
-    void load(get(planSave.state) !== 'saved') // settle on what the server knows now (it cannot loop: a load never starts an action)
     return true
   }
 
@@ -223,7 +209,7 @@
   </header>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
-  {#if actionError}<div class="banner error" role="alert">{actionError}</div>{/if}
+  {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if view && view.out_of_date_pages.length > 0}
     <p class="banner warning" role="status" aria-label="Out of date text">
       The text on page {view.out_of_date_pages.map((id) => pageNumber(id)).filter((n) => n > 0).join(', ')} no longer matches the story, because the story's beats were replaced. Plan pages again to bring them in line.
@@ -245,7 +231,7 @@
       </FormField>
     </form>
     <div class="plan-button">
-      <button type="button" class="btn primary" disabled={locked || working || !hasStory} onclick={generate}>
+      <button type="button" class="btn primary" disabled={locked || act.working || !hasStory} onclick={generate}>
         {hasPlan ? 'Plan pages again' : 'Plan pages'}
       </button>
       {#if view && !hasStory}
@@ -268,7 +254,7 @@
       problems={allProblems}
       characters={book.spec.characters}
       {templates}
-      disabled={locked || working}
+      disabled={locked || act.working}
       onedit={() => planSave.schedule()}
       onmove={move}
       ontemplate={retemplate}
@@ -293,7 +279,7 @@
     <button
       type="button"
       class="btn primary"
-      disabled={locked || working || !hasPlan || allProblems.length > 0 || view?.approval.status === 'approved'}
+      disabled={locked || act.working || !hasPlan || allProblems.length > 0 || view?.approval.status === 'approved'}
       onclick={approve}
     >
       Approve pages
@@ -301,7 +287,7 @@
   </section>
 
   {#if view}
-    <RevisionHistory revisions={view.revisions} label="Plan history" disabled={locked || working} onrestore={restore} />
+    <RevisionHistory revisions={view.revisions} label="Plan history" disabled={locked || act.working} onrestore={restore} />
   {/if}
 </section>
 

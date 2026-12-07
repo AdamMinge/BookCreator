@@ -1,5 +1,6 @@
 <script lang="ts">
   import CharacterCard from '../../components/CharacterCard.svelte'
+  import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
   import type { BookPayload, JobRun } from '../../lib/types'
 
@@ -11,26 +12,16 @@
   }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void } = $props()
 
   let newName = $state('')
-  let error = $state<string | null>(null)
   let message = $state<string | null>(null)
-  let busy = $state(false)
+  const act = createAction()
   let fileInput: HTMLInputElement
 
   const readOnly = $derived(book.read_only)
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
 
-  async function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
-    error = null
+  function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
     message = null
-    busy = true
-    try {
-      return await work()
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'That did not work.'
-      return undefined
-    } finally {
-      busy = false
-    }
+    return act.run(work)
   }
 
   async function add(): Promise<void> {
@@ -68,12 +59,12 @@
   <div class="add card">
     <label for="new-character">New character</label>
     <input id="new-character" class="input" bind:value={newName} disabled={readOnly} placeholder="Name" onkeydown={(e) => e.key === 'Enter' && add()} />
-    <button type="button" class="btn primary" disabled={readOnly || busy || !newName.trim()} onclick={add}>Add character</button>
+    <button type="button" class="btn primary" disabled={readOnly || act.working || !newName.trim()} onclick={add}>Add character</button>
     <input bind:this={fileInput} type="file" accept=".zip,application/zip" class="visually-hidden" id="import-character" disabled={readOnly} onchange={importPackage} />
     <label class="btn" class:disabled={readOnly} for="import-character">Import…</label>
   </div>
 
-  {#if error}<div class="banner error" role="alert">{error}</div>{/if}
+  {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if message}<div class="banner" role="status">{message}</div>{/if}
 
   {#each book.spec.characters as character (character.id)}

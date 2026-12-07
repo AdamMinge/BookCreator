@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { createAction } from '../lib/action.svelte'
   import { api } from '../lib/api'
+  import { message } from '../lib/errors'
   import { isLive, runKey, runsFor } from '../lib/stepRuns'
   import type { BookPayload, CandidateList, Character, ItemStatus, JobRun, ViewRole } from '../lib/types'
+  import { createViewSync } from '../lib/viewSync'
   import CandidateGrid from './CandidateGrid.svelte'
 
   let {
@@ -11,6 +14,7 @@
     readOnly,
     runs,
     onbook,
+    flush,
   }: {
     bookId: string
     character: Character
@@ -18,6 +22,9 @@
     readOnly: boolean
     runs: JobRun[]
     onbook: (payload: BookPayload) => void
+    /** Wait for the card's saves (the description, outfits, photos) to land; throws if the last
+    one failed. Anything made or approved from the card waits for it. */
+    flush: () => Promise<void>
   } = $props()
 
   const VIEWS: { role: ViewRole; label: string }[] = [
@@ -35,11 +42,10 @@
     body: empty(`view/${character.id}/body`),
     three_quarter: empty(`view/${character.id}/three_quarter`),
   })
-  let error = $state<string | null>(null)
   let notice = $state<string | null>(null)
   // What the Undo button undoes: the last choice made in this card, named by its target.
   let undoTarget = $state<string | null>(null)
-  let working = $state(false)
+  const act = createAction()
 
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
   // The runs of this character, found by their target (never by their label: two characters can
@@ -60,77 +66,86 @@
       }),
     ) as Partial<Record<ViewRole, string>>,
   )
-  const canApprove = $derived(complete && Object.keys(mismatched).length === 0 && !readOnly && !working)
+  const canApprove = $derived(complete && Object.keys(mismatched).length === 0 && !readOnly && !act.working)
+
+  interface Pictures {
+    designs: CandidateList
+    views: Record<ViewRole, CandidateList>
+  }
 
   async function fetchList(target: string): Promise<CandidateList> {
     return api.get<CandidateList>(`${base}/candidates?target=${encodeURIComponent(target)}`)
   }
 
-  // The latest refresh wins: with pictures arriving, an older one may answer after a newer one.
-  let refreshSeq = 0
-
-  async function refresh(): Promise<void> {
-    const mine = ++refreshSeq
-    try {
+  // The latest refresh wins: with pictures arriving, an older one may answer after a newer one; and
+  // the answer to a choice wins over a refresh that started before it.
+  const pictures = createViewSync<Pictures>({
+    fetch: async () => {
       const [d, face, body, three] = await Promise.all([
         fetchList(`design/${character.id}`),
         ...VIEWS.map(({ role }) => fetchList(`view/${character.id}/${role}`)),
       ])
-      if (mine !== refreshSeq) return
-      designs = d
-      views = { face, body, three_quarter: three }
-    } catch (e) {
-      if (mine !== refreshSeq) return // an answer to an older request is not news
-      error = e instanceof Error ? e.message : 'Could not load the pictures.'
-    }
-  }
+      return { designs: d, views: { face, body, three_quarter: three } }
+    },
+    take: (next) => {
+      designs = next.designs
+      views = next.views
+    },
+    fail: (e) => (act.error = message(e, 'Could not load the pictures.')),
+  })
 
   $effect(() => {
     progress
     character.id
-    void refresh()
+    void pictures.load()
   })
 
-  async function attempt(work: () => Promise<void>): Promise<void> {
-    error = null
-    working = true
-    try {
-      await work()
-    } catch (e) {
-      error = e instanceof Error ? e.message : 'That did not work.'
-    } finally {
-      working = false
+  /** The lists as they are, with `id` chosen in the list of `target`. */
+  function chosen(target: string, id: string): Pictures {
+    const pick = (list: CandidateList) => (list.target === target ? { ...list, selected: id } : list)
+    return {
+      designs: pick(designs),
+      views: { face: pick(views.face), body: pick(views.body), three_quarter: pick(views.three_quarter) },
     }
   }
 
   const choose = (list: CandidateList, id: string, what: string) =>
-    attempt(async () => {
-      const payload = await api.post<BookPayload>(`${base}/select`, { target: list.target, candidate_id: id })
-      list.selected = id
+    act.run(async () => {
+      const target = list.target
+      const payload = await pictures.action(
+        api.post<BookPayload>(`${base}/select`, { target, candidate_id: id }),
+        () => chosen(target, id),
+      )
       onbook(payload)
       notice = `Chose ${what}.`
-      undoTarget = list.target
-      void refresh() // a refresh already on its way started before the choice: it is dropped, this one is not
+      undoTarget = target
     })
 
   const undo = (target: string) =>
-    attempt(async () => {
+    act.run(async () => {
       onbook(await api.post<BookPayload>(`${base}/undo-selection`, { target }))
+      pictures.answered() // a refresh that started before the undo is out of date
       notice = 'Choice undone.'
       undoTarget = null
-      await refresh()
+      await pictures.load()
     })
 
+  const mine = $derived(`${base}/characters/${encodeURIComponent(character.id)}`)
+
+  // Designs, views and approval are made from what the card has saved: an edit on its way (the
+  // description saved when its box lost the focus to this button) lands first.
   const makeDesigns = () =>
-    attempt(async () => {
-      await api.post(`${base}/characters/${encodeURIComponent(character.id)}/designs`, {})
+    act.run(async () => {
+      await flush()
+      await api.post(`${mine}/designs`, {})
       notice = 'Making designs. They appear here as they are done.'
       undoTarget = null
     })
 
   const makeViews = (roles?: ViewRole[]) =>
-    attempt(async () => {
-      const payload = await api.post<BookPayload>(`${base}/characters/${encodeURIComponent(character.id)}/views`, {
+    act.run(async () => {
+      await flush()
+      const payload = await api.post<BookPayload>(`${mine}/views`, {
         canonical_candidate_id: designs.selected,
         ...(roles ? { roles } : {}),
       })
@@ -140,17 +155,29 @@
     })
 
   const approve = () =>
-    attempt(async () => {
-      onbook(await api.post<BookPayload>(`${base}/characters/${encodeURIComponent(character.id)}/approve`))
+    act.run(async () => {
+      await flush()
+      onbook(await api.post<BookPayload>(`${mine}/approve`))
       notice = `${character.name}'s references are approved.`
       undoTarget = null
     })
 
-  const disabled = $derived(readOnly || working)
+  // "Accept as is" for the references: the look approved before stays, as things are now.
+  const keepOldLook = () =>
+    act.run(async () => {
+      await flush()
+      onbook(await api.post<BookPayload>(`${base}/accept-stale`, { target: `references/${character.id}` }))
+      pictures.answered()
+      notice = `${character.name}'s old look is kept as it is.`
+      undoTarget = null
+      void pictures.load()
+    })
+
+  const disabled = $derived(readOnly || act.working)
 </script>
 
 <section class="look" aria-label="How {character.name} looks">
-  {#if error}<div class="banner error" role="alert">{error}</div>{/if}
+  {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
 
   <div class="block">
     <div class="row">
@@ -206,7 +233,13 @@
       <button type="button" class="btn small primary" disabled={!canApprove} onclick={approve}>
         {status === 'fresh' || status === 'accepted' ? 'Approve again' : 'Approve references'}
       </button>
+      {#if status === 'stale'}
+        <button type="button" class="btn small" {disabled} onclick={keepOldLook}>Keep the old look</button>
+      {/if}
     </div>
+    {#if status === 'stale'}
+      <p class="muted">Keeping the old look accepts the references approved before as they are, as things are now. Approving new pictures replaces them.</p>
+    {/if}
     {#if !complete}
       <p class="muted">Choose a design and a picture for each of the three views to approve them.</p>
     {:else if Object.keys(mismatched).length > 0}

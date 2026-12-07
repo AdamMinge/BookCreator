@@ -7,13 +7,16 @@
   import PagePreview from '../../components/PagePreview.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import TextEditor from '../../components/TextEditor.svelte'
+  import { createAction } from '../../lib/action.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
+  import { message } from '../../lib/errors'
   import { fileUrl } from '../../lib/files'
   import { focusTarget } from '../../lib/focus'
   import { isLive, runKey, runsFor } from '../../lib/stepRuns'
   import { TEMPLATE_NAMES } from '../../lib/templates'
   import { UndoStack } from '../../lib/undo'
+  import { createViewSync, type SaveToken } from '../../lib/viewSync'
   import type { BeatText, BookPayload, Crop, JobRun, LayoutView, PagePlan, PlanBubble, PlanPanel, Sheet } from '../../lib/types'
 
   let {
@@ -57,9 +60,8 @@
   let selectedId = $state<string | null>(null)
   let previewVersion = $state(0)
   let loadError = $state<string | null>(null)
-  let actionError = $state<string | null>(null)
   let storyNote = $state(false)
-  let working = $state(false)
+  const act = createAction()
   let asking = $state<{ names: string[]; resolve: (go: boolean) => void } | null>(null)
   let canUndo = $state(false)
   let canRedo = $state(false)
@@ -74,16 +76,8 @@
   const sameCrop = (a: Crop, b: Crop) => a.focus_x === b.focus_x && a.focus_y === b.focus_y && a.zoom === b.zoom
   const DEFAULT_CROP: Crop = { focus_x: 0.5, focus_y: 0.5, zoom: 1 }
 
-  // `epoch` is bumped each time the screen takes a whole view from the server; the answer to a save
-  // that started before that is out of date and is ignored. A load is dropped when an answer to an
-  // action was taken since it started, or when a newer load was started (the latest load wins).
-  let epoch = 0
-  let actionEpoch = 0
-  let loadSeq = 0
-
-  function adopt(next: LayoutView, fromLoad = false): void {
-    epoch += 1
-    if (!fromLoad) actionEpoch += 1
+  /** Take the server's whole view: the plan, the text and what is saved. */
+  function adopt(next: LayoutView): void {
     view = next
     plan = next.plan ? clone(next.plan) : null
     texts = clone(next.beats)
@@ -107,20 +101,19 @@
 
   const unsaved = () => [cropSave, textSave, bubbleSave].some((save) => get(save.state) !== 'saved')
 
-  async function load(): Promise<void> {
-    const mine = ++loadSeq
-    const started = actionEpoch
-    try {
-      const next = await api.get<LayoutView>(`${base}/layout`)
-      if (mine !== loadSeq || started !== actionEpoch) return
-      if (unsaved()) view = next // an edit is waiting: what is on screen stays
-      else adopt(next, true)
-      loadError = null
-    } catch (e) {
-      if (mine !== loadSeq) return // an answer to an older request is not news
-      loadError = e instanceof Error ? e.message : 'Could not load the layout.'
-    }
-  }
+  // An edit waiting or being saved stays on screen: a load then takes only the labels and numbers,
+  // and the answer of a save that is out is still taken.
+  const server = createViewSync<LayoutView>({
+    fetch: () => api.get<LayoutView>(`${base}/layout`),
+    keep: unsaved,
+    take: (next, how) => {
+      if (how === 'load') loadError = null
+      if (how === 'load' && unsaved()) view = next
+      else adopt(next)
+    },
+    fail: (e) => (loadError = message(e, 'Could not load the layout.')),
+  })
+  const load = server.load
 
   const keyOf = (b: BookPayload, rs: JobRun[]) =>
     `${runKey([...runsFor(rs, 'story'), ...runsFor(rs, 'plan')])}|${b.state.current.story ?? ''}|${b.state.current.plan ?? ''}|` +
@@ -134,9 +127,9 @@
   })
 
   /** A save answered: take the labels and numbers, keep what is being edited, refresh the preview. */
-  function saved(next: LayoutView, started: number): boolean {
-    if (started !== epoch) return false
-    actionEpoch += 1 // loads that started before this answer are older than it
+  function saved(next: LayoutView, save: SaveToken): boolean {
+    if (!save.isCurrent()) return false // the screen has taken a newer whole view since
+    server.answered() // loads that started before this answer are older than it
     view = { ...next, plan: view?.plan ?? next.plan }
     seen = keyOf(next.book, runs)
     onbook(next.book)
@@ -159,9 +152,9 @@
       dirtyCrops.delete(panelId)
       return
     }
-    const started = epoch
+    const save = server.saving()
     const next = await api.put<LayoutView>(`${base}/layout/panels/${encodeURIComponent(panelId)}`, { crop: sent })
-    if (!saved(next, started)) return
+    if (!saved(next, save)) return
     savedCrops[panelId] = sent
     if (panel.crop && sameCrop(panel.crop, sent)) dirtyCrops.delete(panelId)
     else cropSave.schedule() // moved on while saving
@@ -181,19 +174,19 @@
       dirtyBubbles.delete(panelId)
       return
     }
-    const started = epoch
+    const save = server.saving()
     let next: LayoutView
     try {
       next = await api.put<LayoutView>(`${base}/layout/panels/${encodeURIComponent(panelId)}`, { bubbles: JSON.parse(sent) })
     } catch (e) {
-      if (started === epoch) {
+      if (save.isCurrent()) {
         // refused: the bubbles go back to where the server has them, and nothing is left to send
         panel.bubbles = JSON.parse(before)
         dirtyBubbles.delete(panelId)
       }
       throw e
     }
-    if (!saved(next, started)) return
+    if (!saved(next, save)) return
     savedBubbles[panelId] = sent
     if (JSON.stringify(panel.bubbles ?? []) === sent) dirtyBubbles.delete(panelId)
     else bubbleSave.schedule() // moved on while saving
@@ -224,10 +217,10 @@
       dirtyTexts.delete(panelId)
       return
     }
-    const started = epoch
+    const save = server.saving()
     const body = { beats: beats.map((b) => ({ id: b.id, narration: b.narration, lines: b.lines })) }
     const next = await api.put<LayoutView>(`${base}/layout/panels/${encodeURIComponent(panelId)}/text`, body)
-    if (!saved(next, started)) return
+    if (!saved(next, save)) return
     savedTexts[panelId] = sent
     takeBubbles(next, panelId)
     if (JSON.stringify(texts[panelId]) === sent) dirtyTexts.delete(panelId)
@@ -248,7 +241,7 @@
       try {
         await saveBubbles(id)
       } catch (e) {
-        actionError = detail(e) // the bubble is already back where the server has it
+        act.error = detail(e) // the bubble is already back where the server has it
       }
     }
   }, 400)
@@ -274,7 +267,7 @@
     for (const save of [cropSave, textSave, bubbleSave]) {
       await save.flush()
       if (get(save.state) === 'error') {
-        actionError = `Your last edit could not be saved: ${get(save.error) ?? 'unknown problem'}`
+        act.error = `Your last edit could not be saved: ${get(save.error) ?? 'unknown problem'}`
         return false
       }
     }
@@ -316,7 +309,7 @@
 
   const detail = (e: unknown): string => {
     if (e instanceof ApiError && e.detail?.length) return e.detail.map((d) => d.msg).join(' ')
-    return e instanceof Error ? e.message : 'That did not work.'
+    return message(e)
   }
 
   const nameOfIllustration = (id: string): string => {
@@ -340,32 +333,29 @@
 
   /** Change a page's template. Asks first when that makes pictures out of date. False if nothing changed. */
   async function setTemplate(pageId: string, template: string, record: boolean): Promise<boolean> {
-    actionError = null
+    act.error = null
     if (!(await flushAll())) return false
     const page = plan?.pages.find((p) => p.id === pageId)
     if (!page) return false
     const before = page.template
     if (before === template) return true
-    working = true
-    try {
-      const path = `${base}/layout/pages/${encodeURIComponent(pageId)}/template`
-      const asked = await api.put<LayoutView>(path, { template, dry_run: true })
-      if (asked.stales?.length && !(await ask(asked.stales.map(nameOfIllustration)))) return false
-      const next = await api.put<LayoutView>(path, { template, dry_run: false })
-      adopt(next)
-      seen = keyOf(next.book, runs)
-      void load() // settle on what the server knows now
-      onbook(next.book)
-      previewVersion += 1
-      if (record) history.push({ kind: 'template', pageId, before, after: template })
-      sync()
-      return true
-    } catch (e) {
-      actionError = detail(e)
-      return false
-    } finally {
-      working = false
-    }
+    const done = await act.run(async () => {
+      try {
+        const path = `${base}/layout/pages/${encodeURIComponent(pageId)}/template`
+        const asked = await api.put<LayoutView>(path, { template, dry_run: true })
+        if (asked.stales?.length && !(await ask(asked.stales.map(nameOfIllustration)))) return false
+        const next = await server.action(api.put<LayoutView>(path, { template, dry_run: false }), (r) => r)
+        seen = keyOf(next.book, runs)
+        onbook(next.book)
+        previewVersion += 1
+        if (record) history.push({ kind: 'template', pageId, before, after: template })
+        sync()
+        return true
+      } catch (e) {
+        throw new Error(detail(e))
+      }
+    })
+    return done ?? false
   }
 
   async function chooseTemplate(event: Event, pageId: string): Promise<void> {
@@ -401,7 +391,7 @@
       }
       return true
     } catch (e) {
-      actionError = detail(e)
+      act.error = detail(e)
       putBack(entry) // the server refused: the screen shows what the server has
       return false
     } finally {
@@ -426,8 +416,8 @@
   }
 
   async function step(direction: 'undo' | 'redo'): Promise<void> {
-    if (locked || working || asking) return
-    actionError = null
+    if (locked || act.working || asking) return
+    act.error = null
     if (!(await flushAll())) return
     const entry = direction === 'undo' ? history.undo() : history.redo()
     sync()
@@ -531,7 +521,7 @@
     <BubbleHandles
       bubbles={found.bubbles}
       label={where}
-      disabled={locked || working}
+      disabled={locked || act.working}
       onchange={(next) => bubbled(panelId, next)}
       oncommit={(now) => bubbleCommitted(panelId, now)}
     />
@@ -547,14 +537,14 @@
       </p>
     </div>
     <div class="head-tools">
-      <button type="button" class="btn small" disabled={locked || working || !canUndo} onclick={() => step('undo')}>Undo</button>
-      <button type="button" class="btn small" disabled={locked || working || !canRedo} onclick={() => step('redo')}>Redo</button>
+      <button type="button" class="btn small" disabled={locked || act.working || !canUndo} onclick={() => step('undo')}>Undo</button>
+      <button type="button" class="btn small" disabled={locked || act.working || !canRedo} onclick={() => step('redo')}>Redo</button>
       <SaveState state={readOnly ? 'saved' : overall} message={$cropError ?? $textError} />
     </div>
   </header>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
-  {#if actionError}<div class="banner error" role="alert">{actionError}</div>{/if}
+  {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if writing}
     <p class="banner" role="status" aria-label="Text is being written">The story or the pages are being written. Editing waits until that is done.</p>
   {/if}
@@ -611,7 +601,7 @@
               class="select"
               aria-label="Template, page {n}"
               value={selectedPage.template}
-              disabled={locked || working}
+              disabled={locked || act.working}
               onchange={(e) => chooseTemplate(e, selectedPage.id)}
             >
               {#each templates as t (t)}<option value={t}>{TEMPLATE_NAMES[t] ?? t}</option>{/each}
@@ -628,7 +618,7 @@
                   aspect={illustrationOf(panel)?.aspect_ratio ?? 1}
                   crop={panel.crop}
                   label={where}
-                  disabled={locked || working}
+                  disabled={locked || act.working}
                   onchange={(next) => cropped(panel.id, next)}
                   oncommit={(now) => committed(panel.id, now)}
                 />
@@ -644,7 +634,7 @@
                   bind:beats={texts[panel.id]}
                   characters={book.spec.characters}
                   language={book.spec.language}
-                  disabled={locked || working}
+                  disabled={locked || act.working}
                   onedit={() => typed(panel.id)}
                   onleave={() => void textSave.flush()}
                 />
