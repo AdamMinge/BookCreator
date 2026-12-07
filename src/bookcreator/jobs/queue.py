@@ -1288,14 +1288,15 @@ class JobQueue:
         work = run.text
         error: str | None = None
 
-        def report(part: int, parts: int) -> None:
+        def report(part: int, parts: int, phase: str | None = None) -> None:
             """Where text work written in parts may stop: before each part (and before a part
             is asked again). A run that was cancelled, paused or is quitting stops here, so no
-            further request is made for it."""
+            further request is made for it. A `phase` (the story's "language" check, after it
+            is written) is shown with the part."""
             with self._cond:
                 if self._closed or self._stopping or run.state not in LIVE_STATES:
                     raise _TextStopped
-                run.progress = {"part": part, "parts": parts}
+                run.progress = {"part": part, "parts": parts} | ({"phase": phase} if phase else {})
                 self._changed(run)
 
         try:

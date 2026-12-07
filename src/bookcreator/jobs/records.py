@@ -67,8 +67,9 @@ def new_run_id() -> str:
 class TextWork:
     """Text generation: `run()` makes the result (off the event loop), `commit(result)` stores it.
 
-    With `reports`, `run` takes one argument, `report(part, parts)`, to call as it moves on (a
-    story written in parts); the run's summary then shows `"progress": {"part", "parts"}`."""
+    With `reports`, `run` takes one argument, `report(part, parts, phase=None)`, to call as it
+    moves on (a story written in parts); the run's summary then shows `"progress": {"part",
+    "parts"}`, and `"phase"` when one is given (the story's "language" check)."""
 
     kind: str
     run: Callable[..., object]
@@ -142,8 +143,9 @@ class Run:
     check: bool | None = None
     phase: CheckPhase | None = None  # the check phase it is in, and its try
     phase_try: int = 0
-    # In memory only: how far a text run that reports its parts has got, {"part": n, "parts": m}.
-    progress: dict[str, int] | None = None
+    # In memory only: how far a text run that reports its parts has got, {"part": n, "parts": m},
+    # with "phase" when the run is in a later phase ("language": the story's language check).
+    progress: dict[str, Any] | None = None
     checker: Any = None  # in memory only: the picture checker of this run in this session
     check_started: bool = False  # in memory only: the checker was asked for in this session
     # In memory only: its pictures come from a paid provider (`paid`), so a failed check is

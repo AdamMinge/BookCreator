@@ -94,3 +94,24 @@ def test_a_picture_book_page_has_no_bubbles_and_a_missing_panel_is_refused():
     assert panel_bubble_budget(make_spec(), "image_above_text", 0) == (0, 0)
     with pytest.raises(IndexError):
         panel_bubble_budget(make_spec("a4-comic"), "comic_2", 2)
+
+
+def test_words_are_estimated_from_the_languages_average_word_length():
+    from bookcreator.story.capacity import DEFAULT_WORD_CHARS, WORD_CHARS, word_chars
+
+    assert WORD_CHARS["en"] == 6.0 and WORD_CHARS["pl"] == 7.0 and DEFAULT_WORD_CHARS == 6.5
+    assert word_chars("en") == 6.0 and word_chars("en-GB") == 6.0 and word_chars("pl_PL") == 7.0
+    assert word_chars("de") == 6.5 and word_chars("zz") == 6.5
+    spec = make_spec(body_pt=12)
+    typo = spec.format.typography
+    em = 12 * 25.4 / 72
+    width, height = 42 * em / 2 + 0.01, 5 * em * typo.line_height + 0.01  # 210 characters
+    assert words_in(width, height, typo) == 35 == words_in(width, height, typo, "en")
+    assert words_in(width, height, typo, "pl") == 30
+    assert words_in(width, height, typo, "de") == 32
+    polish = spec.model_copy(update={"language": "pl"})
+    assert page_word_capacity(polish, "image_above_text") < page_word_capacity(spec, "image_above_text")
+    comic = make_spec("a4-comic")
+    polish_comic = comic.model_copy(update={"language": "pl"})
+    assert panel_bubble_budget(polish_comic, "comic_4", 0)[1] < panel_bubble_budget(comic, "comic_4", 0)[1]
+    assert page_word_capacity(polish_comic, "comic_4", 0) < page_word_capacity(comic, "comic_4", 0)

@@ -907,6 +907,79 @@ def test_a_story_run_stopped_during_a_part_asks_for_no_further_part(client, ctx,
     assert item["state"] == ("cancelled" if how == "cancel" else "pending") and item["error"] is None
 
 
+class LanguagePartsLLM(PartsLLM):
+    """`PartsLLM` that also answers the language pass, with the text it is given ("word" made
+    "słowo"); with `gated`, it waits for the test before it answers the pass's first request."""
+
+    def __init__(self, ctx, book_id, gated=False):
+        super().__init__(ctx, book_id)
+        self.gated, self.started, self.proceed = gated, threading.Event(), threading.Event()
+
+    def complete(self, system, user):
+        if "Check the language" not in user:
+            return super().complete(system, user)
+        if self.gated and not self.started.is_set():
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+        self.calls.append((system, user))
+        runs = self.ctx.open_books[self.book_id].queue.snapshot()["runs"]
+        self.progress.append(next((r["progress"] for r in runs if r["target"] == "story" and r["state"] == "running"), None))
+        body = json.loads(user.split("The beats:\n")[1])
+        for beat in body["beats"]:
+            beat["narration"] = beat["narration"].replace("word", "słowo")
+        return json.dumps(body, ensure_ascii=False)
+
+
+def test_a_non_english_story_is_checked_for_language_after_it_is_written(client, ctx, book_id):
+    client.put(url(book_id, "settings"), json={"language": "pl"}).raise_for_status()
+    seed(ctx, book_id, story=draft(6), plan=False)  # written in parts of four and two, checked in the same
+    parts = LanguagePartsLLM(ctx, book_id)
+    ctx.text_factory = lambda spec, secrets: parts
+    started = client.post(url(book_id, "story/write")).json()
+    wait(ctx, book_id)
+    assert parts.progress == [
+        {"part": 1, "parts": 2}, {"part": 2, "parts": 2},
+        {"part": 1, "parts": 2, "phase": "language"}, {"part": 2, "parts": 2, "phase": "language"},
+    ]
+    assert "Polish (pl)" in parts.calls[2][1]
+    run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
+    assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2, "phase": "language"}
+    beats = client.get(url(book_id, "story")).json()["draft"]["beats"]
+    assert len(beats) == 6 and all(b["narration"] == " ".join(["słowo"] * 20) for b in beats)
+
+
+def test_an_english_story_skips_the_language_check(client, ctx, book_id):
+    seed(ctx, book_id, story=draft(6), plan=False)
+    parts = LanguagePartsLLM(ctx, book_id)
+    ctx.text_factory = lambda spec, secrets: parts
+    client.post(url(book_id, "story/write")).raise_for_status()
+    wait(ctx, book_id)
+    assert len(parts.calls) == 2 and all("Check the language" not in user for _system, user in parts.calls)
+    assert client.get(url(book_id, "story")).json()["draft"]["beats"][0]["narration"] == " ".join(["word"] * 20)
+
+
+@pytest.mark.parametrize("how", ["cancel", "quit"])
+def test_a_story_run_stopped_during_the_language_check_asks_for_no_further_part(client, ctx, book_id, how):
+    client.put(url(book_id, "settings"), json={"language": "pl"}).raise_for_status()
+    store = seed(ctx, book_id, story=draft(6), plan=False)
+    before = store.state.current["story"]
+    parts = LanguagePartsLLM(ctx, book_id, gated=True)
+    ctx.text_factory = lambda spec, secrets: parts
+    started = client.post(url(book_id, "story/write")).json()
+    assert parts.started.wait(WAIT)
+    queue = ctx.open_books[book_id].queue
+    if how == "cancel":
+        assert client.post(url(book_id, "jobs/cancel"), json={"run_id": started["run_id"]}).status_code == 200
+    else:
+        queue.stop("finish", timeout=0)
+    parts.proceed.set()
+    assert queue.wait_stopped(WAIT)
+    assert len(parts.calls) == 3  # two parts written, the first language part answered, the second never asked
+    assert store.state.current["story"] == before  # nothing was saved
+    [item] = queue.run_items(started["run_id"])
+    assert item["state"] == ("cancelled" if how == "cancel" else "pending") and item["error"] is None
+
+
 class PlanPartsLLM(ScriptedLLM):
     """Answers every part of a page plan as the fake providers do, and notes the plan run's
     progress as the job list shows it at each request; with `gated`, it waits for the test before

@@ -168,14 +168,23 @@ async def generate_outline(book: OpenBook) -> str:
 
 async def write_story(book: OpenBook) -> str:
     """Story job: one beat per beat of the current outline, written in parts; the run reports
-    the part it is writing (`{"part": n, "parts": m}`), which the Story step shows."""
+    the part it is writing (`{"part": n, "parts": m}`), which the Story step shows. A book not in
+    English then has its text checked for language by the same model, in parts too
+    (`planner.check_language`), reported with `"phase": "language"`. The run stops between parts
+    when it is cancelled, paused or the app quits."""
     draft = book.store.current_story()
     if draft is None or not draft.outline.beats:
         raise Conflict("no_outline", "Make an outline first, then write the story from it.")
     spec, outline = book.store.spec.model_copy(deep=True), draft.outline.model_copy(deep=True)
 
     def run(report) -> Any:
-        return _asking(lambda: planner.write_story_with_suggestions(spec, outline, _llm(book), progress=report))
+        llm = _llm(book)
+        result = _asking(lambda: planner.write_story_with_suggestions(spec, outline, llm, progress=report))
+        if planner.checks_language(spec):
+            checking = lambda part, parts: report(part, parts, phase="language")  # noqa: E731
+            beats = planner.check_language(spec, result.draft.beats, llm, progress=checking)
+            result.draft = result.draft.model_copy(update={"beats": beats})
+        return result
 
     def commit(result: Any) -> None:
         with book.write_lock:

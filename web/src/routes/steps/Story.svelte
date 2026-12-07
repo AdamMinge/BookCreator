@@ -29,6 +29,8 @@
   const generating = $derived(isLive(mine))
   // the part of the story the live run is writing, when it is written in parts
   const part = $derived(mine.findLast((r) => r.state === 'running' && r.progress)?.progress ?? null)
+  // a book not in English has its text checked for language once it is written
+  const checksLanguage = $derived(book.spec.language.toLowerCase().split(/[-_]/)[0] !== 'en')
   const failure = $derived(lastFailure(mine))
   const locked = $derived(readOnly || generating)
 
@@ -241,7 +243,7 @@
   {/if}
   {#if generating}
     <p class="banner" role="status" aria-label="Story progress">
-      {#if part}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
+      {#if part?.phase === 'language'}Checking the language, part {part.part} of {part.parts}…{:else if part}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
       You can keep looking around; the text appears when it is ready.
     </p>
   {/if}
@@ -281,6 +283,9 @@
 
   {#if hasOutline}
     <p class="muted note">Making a new outline or story starts a new draft; the current one stays in the history.</p>
+  {/if}
+  {#if checksLanguage}
+    <p class="muted note">The text is checked for language once it is written. A read-through is still a good idea.</p>
   {/if}
 
   {#if draft}

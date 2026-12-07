@@ -243,6 +243,32 @@ describe('Story', () => {
     expect(screen.getByRole('status', { name: 'Story progress' })).not.toHaveTextContent(/Working on the story/)
   })
 
+  it('says which part of the language check is running', async () => {
+    vi.mocked(api.get).mockResolvedValue(view())
+    const pl = makePayload({ spec: makeSpec({ characters: [max, zo], language: 'pl' }) })
+    const writing = run('running', { progress: { part: 2, parts: 2 } })
+    const { rerender } = render(Story, { bookId: 'moon-rabbit', book: pl, runs: [writing], onbook: vi.fn() })
+    const status = await screen.findByRole('status', { name: 'Story progress' })
+    expect(status).toHaveTextContent('Writing part 2 of 2…')
+    const checking = run('running', { progress: { part: 1, parts: 3, phase: 'language' } })
+    await rerender({ bookId: 'moon-rabbit', book: pl, runs: [checking], onbook: vi.fn() })
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Checking the language, part 1 of 3…')
+    expect(screen.getByRole('status', { name: 'Story progress' })).not.toHaveTextContent(/Writing part/)
+  })
+
+  it('tells the author of a book not in English that its text is checked for language', async () => {
+    const note = 'The text is checked for language once it is written. A read-through is still a good idea.'
+    vi.mocked(api.get).mockResolvedValue(view())
+    const pl = makePayload({ spec: makeSpec({ characters: [max, zo], language: 'pl' }) })
+    const shown = render(Story, { bookId: 'moon-rabbit', book: pl, runs: [], onbook: vi.fn() })
+    expect(await screen.findByText(note)).toBeInTheDocument()
+    shown.unmount()
+    const british = makePayload({ spec: makeSpec({ characters: [max, zo], language: 'en-GB' }) })
+    render(Story, { bookId: 'moon-rabbit', book: british, runs: [], onbook: vi.fn() })
+    await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+  })
+
   it('matches runs by target, not by label', async () => {
     show({ runs: [run('running', { label: 'Pages', target: 'plan' })] })
     expect(await screen.findByRole('textbox', { name: 'Narration, beat 1' })).toBeEnabled()

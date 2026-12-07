@@ -49,6 +49,8 @@ class FakeStoryLLM:
             return self._outline(user)
         if "of the story script for this book" in user:
             return self._story(user)
+        if "Check the language of part" in user:
+            return self._language(user)
         if "of the pages of this book" in user:
             return self._plan_part(user)
         if "Plan the covers of this book" in user:
@@ -88,14 +90,19 @@ class FakeStoryLLM:
             }
         )
 
+    @staticmethod
+    def _language(user: str) -> str:
+        """The language pass: the beats it was given, unchanged."""
+        return json.dumps(json.loads(user.split("The beats:\n", 1)[1]), ensure_ascii=False)
+
     def _story(self, user: str) -> str:
-        """The beats a part of the story asks for (`- b5, about 4–5 sentences (44–67 words): ...`,
-        `- b5, 2–4 lines, about 26–53 words in total: ...` or `- b5, no text: ...`). A picture
+        """The beats a part of the story asks for (`- b5, about 4–5 sentences (44–67 words).`,
+        `- b5, 2–4 lines, about 26–53 words in total.` or `- b5, no text.`). A picture
         book's narration is padded to the beat's lowest length, and a comic beat gets more lines
         of dialogue, so that neither is sent back for being short."""
         asked = user.split("Write these beats now, each")[-1].split("\n\n")[0]
         wanted = []
-        for beat_id, target in re.findall(r"^- ([a-z0-9-]+), ([^:]*): ", asked, re.M):
+        for beat_id, target in re.findall(r"^- ([a-z0-9-]+), (.*)\.$", asked, re.M):
             words = re.search(r"(\d+)(?:–\d+)? words", target)
             wanted.append((beat_id, words.group(1) if words else ""))
         comic = "(kind: comic)" in user

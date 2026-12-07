@@ -52,9 +52,12 @@ from bookcreator.story.capacity import (
     BUBBLE_ASPECT,
     BUBBLE_SHARE,
     MAX_BUBBLE_WORDS,
+    WORD_CHARS,
+    language_code,
     page_word_capacity,
     panel_bubble_budget,
     panel_shape,
+    word_chars,
 )
 from bookcreator.story.genres import audience_band, author_role, genre_label, readers, story_guide
 from bookcreator.text.base import TextBackend, TextError
@@ -163,7 +166,7 @@ _LANGUAGE_NAMES = {
 def _language_name(spec: BookSpec) -> str:
     """The language by name and code, e.g. "Polish (pl)"; just the code when the name is unknown."""
     code = spec.language
-    name = _LANGUAGE_NAMES.get(code.lower().split("-")[0].split("_")[0])
+    name = _LANGUAGE_NAMES.get(language_code(code))
     return f"{name} ({code})" if name else code
 
 
@@ -608,14 +611,19 @@ def _suggested(spec: BookSpec, raw: object) -> list[Character]:
 # ---------------------------------------------------------------- length targets
 
 CHUNK_BEATS = 4  # beats written in one request of a picture book
-COMIC_CHUNK_BEATS = 3  # and of a comic, whose beats carry more dialogue
+# and of a comic, whose beats carry more dialogue: in parts of two, Qwen3.5 hit the comic's word
+# targets in 10 of 12 beats against 4 of 12, with fuller conversations (the follow-up experiments)
+COMIC_CHUNK_BEATS = 2
 TARGET_LOW, TARGET_HIGH = 0.6, 0.9  # a picture-book beat's range, as shares of the words its text box holds
 # A comic beat's range, as shares of its panel's ceiling: every model in the story model spike
 # wrote about 28 words a beat against 40-59, and those lines read well.
 COMIC_TARGET_LOW, COMIC_TARGET_HIGH = 0.4, 0.8
 YOUNGEST_SHARE = 0.6  # the youngest readers ("2-4") get this share of the picture-book range
 SHORT_SHARE = 0.7  # a beat under this share of its low target is sent back
-SENTENCE_WORDS = 13  # a sentence of narration, about: the range is also given in sentences
+# A sentence, about, by language (the range is also given in sentences): Polish sentences are
+# shorter in words than English ones; any other language takes the default.
+SENTENCE_WORDS = {"en": 13, "pl": 9}
+DEFAULT_SENTENCE_WORDS = 11
 MIN_PAGE_WORDS = 15  # the least a picture-book page with a text box is asked for
 # A line of dialogue on a picture-book page starts a new paragraph with the speaker's name: it
 # costs about this many words of room. The range assumes a page may carry this many lines
@@ -630,6 +638,11 @@ def chunk_beats(spec: BookSpec) -> int:
     return COMIC_CHUNK_BEATS if spec.format.kind == "comic" else CHUNK_BEATS
 
 
+def sentence_words(language: str) -> int:
+    """The words of a sentence, about, in `language` (a code such as "pl" or "en-GB")."""
+    return SENTENCE_WORDS.get(language_code(language), DEFAULT_SENTENCE_WORDS)
+
+
 def _text_template(spec: BookSpec) -> str | None:
     """The picture-book template the targets are for: the format's first one (the one the page
     planner is shown first, so the most used), else None."""
@@ -637,14 +650,19 @@ def _text_template(spec: BookSpec) -> str | None:
     return templates[0] if templates else None
 
 
-AVERAGE_BUBBLE_WORDS = 15  # a comic beat is aimed at bubbles of this many words on average
+AVERAGE_BUBBLE_WORDS = 15  # a comic beat is aimed at bubbles of this many English words on average
+
+
+def _average_bubble_words(spec: BookSpec) -> int:
+    """`AVERAGE_BUBBLE_WORDS` in the book's language: a bubble holds fewer of its longer words."""
+    return round(AVERAGE_BUBBLE_WORDS * WORD_CHARS["en"] / word_chars(spec.language))
 
 
 @dataclass(frozen=True)
 class ComicBudget:
     """What one comic beat may hold: its panel's bubbles, the most words one bubble holds (never
     over `MAX_BUBBLE_WORDS`), and the most words in all: its bubbles at `AVERAGE_BUBBLE_WORDS`
-    each, capped by what the panel holds."""
+    each (fewer of a language with longer words), capped by what the panel holds."""
 
     template: str
     bubbles: int
@@ -663,10 +681,11 @@ def comic_budget(spec: BookSpec, beats: int) -> ComicBudget | None:
     except PlanningError:
         return None
     panels = []
+    average = _average_bubble_words(spec)
     for template in sorted({f"comic_{len(page)}" for page in groups}):
         for index in range(int(template.split("_")[1])):
             bubbles, words = panel_bubble_budget(spec, template, index)
-            ceiling = min(bubbles * AVERAGE_BUBBLE_WORDS, page_word_capacity(spec, template, index))
+            ceiling = min(bubbles * average, page_word_capacity(spec, template, index))
             panels.append(ComicBudget(template, bubbles, words, ceiling))
     return min(panels, key=lambda p: (p.ceiling, p.bubbles))
 
@@ -716,17 +735,27 @@ def _words(beat: Beat) -> int:
     return len(beat.narration.split()) + sum(len(line.text.split()) for line in beat.lines)
 
 
+# What a beat sent back for being short is asked to add, on top of the numbers: the numbers alone
+# barely moved the second answers (the story model spike's rerun).
+SHORT_ADDITIONS = "add 2–3 sentences: what they see, hear and feel"
+COMIC_SHORT_ADDITIONS = "add 1–2 lines: a reply, a question or a reaction"
+
+
 def _length_misses(spec: BookSpec, beats: list[Beat], limits: dict[str, tuple[int, int, int]]) -> list[str]:
-    """The beats to send back: under `SHORT_SHARE` of their low target, or over what their page
-    or panel holds (on a picture-book page, less the room each of its lines takes)."""
+    """The beats to send back: under `SHORT_SHARE` of their low target (with what to add), or over
+    what their page or panel holds (on a picture-book page, less the room each of its lines takes)."""
+    comic = spec.format.kind == "comic"
     misses = []
     for beat in beats:
         low, high, capacity = limits[beat.id]
         words = _words(beat)
         room = capacity
-        if spec.format.kind != "comic":
+        if not comic:
             room -= LINE_BREAK_WORDS * len(beat.lines)
-        if (low and words < low * SHORT_SHARE) or (capacity and words > room):
+        if low and words < low * SHORT_SHARE:
+            more = COMIC_SHORT_ADDITIONS if comic else SHORT_ADDITIONS
+            misses.append(f"beat {beat.id} is {words} words; aim for {low}–{high}: {more}")
+        elif capacity and words > room:
             misses.append(f"beat {beat.id} is {words} words; aim for {low}–{high}")
     return misses
 
@@ -760,7 +789,24 @@ def _format_note(spec: BookSpec, outline: Outline) -> str:
         f"`lines` ({many}a panel holds at most {bubbles} speech bubbles): "
         "turn-taking, questions and answers, short and long lines mixed, interruptions with \"—\", "
         f"reactions. A speech bubble holds at most {words} words: split a longer speech into "
-        "several lines."
+        "several lines." + _fewest_lines(spec, bubbles)
+    )
+
+
+FEWEST_LINES = 3  # a comic beat where two who can speak meet asks for this many lines, at least
+
+
+def _fewest_lines(spec: BookSpec, bubbles: int) -> str:
+    """The comic rule for a beat where two characters who can speak meet: at least
+    `FEWEST_LINES` lines, never more than its panel's bubbles. Nothing for a book with fewer than
+    two characters who can speak (real animals cannot)."""
+    if len(_talking_ids(spec)) < 2:
+        return ""
+    fewest = min(FEWEST_LINES, bubbles)
+    return (
+        f"\nWhen two or more characters who can speak are in a beat's cast, write at least {fewest} lines "
+        "for that beat. Real animals cannot speak and do not count. A beat with one character in its cast "
+        "may have fewer."
     )
 
 
@@ -819,10 +865,15 @@ def _count(low: int, high: int, unit: str) -> str:
     return f"{low}–{high} {unit}" if low < high else f"{low} {unit}"
 
 
-def _target(limits: dict[str, tuple[int, int, int]], beat_id: str, budget: ComicBudget | None) -> str:
+def _target(
+    limits: dict[str, tuple[int, int, int]],
+    beat_id: str,
+    budget: ComicBudget | None,
+    sentence_words: int = SENTENCE_WORDS["en"],
+) -> str:
     """A beat's length as the writer is asked for it: "about 4–5 sentences (44–67 words)" for a
-    picture-book page (`SENTENCE_WORDS` a sentence), "2–4 lines, about 26–53 words in total" for a
-    comic panel of `budget`, or "no text"."""
+    picture-book page (`sentence_words` a sentence: `SENTENCE_WORDS` of the book's language),
+    "2–4 lines, about 26–53 words in total" for a comic panel of `budget`, or "no text"."""
     low, high, capacity = limits[beat_id]
     if not capacity:
         return "no text"
@@ -830,9 +881,15 @@ def _target(limits: dict[str, tuple[int, int, int]], beat_id: str, budget: Comic
     if budget is not None:
         most = max(budget.bubbles, 1)
         return f"{_count(min(2, most), most, 'lines' if most > 1 else 'line')}, about {words} in total"
-    most = max(1, high // SENTENCE_WORDS)  # never more sentences than `high` words hold
-    fewest = min(max(1, math.ceil(low / SENTENCE_WORDS)), most)
+    most = max(1, high // sentence_words)  # never more sentences than `high` words hold
+    fewest = min(max(1, math.ceil(low / sentence_words)), most)
     return f"about {_count(fewest, most, 'sentences' if most > 1 else 'sentence')} ({words})"
+
+
+# Each beat's outline summary is shown under this label: without it the writer copied the
+# summaries into the narration (the story model spike); with it, half as often.
+SCENE_LABEL = "What happens (do not copy these words; write the scene: what they see, do, say and feel)"
+NO_META_RULE = "Never mention beats, ids or the outline in the text."
 
 
 def _chunk_prompt(
@@ -858,8 +915,9 @@ def _chunk_prompt(
         to_come = "Still to come after this part:\n" + "\n".join(f"- {b.id}: {b.summary}" for b in later)
     budget = comic_budget(spec, len(outline.beats)) if spec.format.kind == "comic" else None
     turns = arc_turns(outline)
+    per_sentence = sentence_words(spec.language)
     now = "\n".join(
-        f"- {beat_id}, {_target(limits, beat_id, budget)}: {summaries[beat_id]}"
+        f"- {beat_id}, {_target(limits, beat_id, budget, per_sentence)}.\n  {SCENE_LABEL}: {summaries[beat_id]}"
         + (f" (a turning point: {turns[beat_id]})" if beat_id in turns else "")
         for beat_id in chunk
     )
@@ -894,6 +952,7 @@ Write these beats now, each with its length (narration and dialogue together):
 
 {start} {_format_note(spec, outline)}
 {_natural_language(spec)}
+{NO_META_RULE}
 When a character speaks, they sound like their `voice` line above: their own voice, the way real people talk. Show feelings through what the characters do and say.{animals}
 Only the declared characters speak. Anyone else may be mentioned in the narration, but has no lines.
 For each beat give:
@@ -936,10 +995,12 @@ def write_story_with_suggestions(
 
     Each request carries the book, its genre and audience guide, the characters and how they
     talk, the outline's shape, the story so far in short and the last written beat in full. A
-    chunk that breaks a rule (ids, cast, speakers in the picture, places) is re-asked by
-    `ask_json`, alone. If its last try breaks only the rule that just the declared characters
-    speak, it is kept without those lines (`_without_undeclared_speakers`) and each such speaker
-    is suggested as a new character. A chunk whose beats miss their length (`_length_misses`) is sent back once
+    chunk that breaks a rule (ids, cast, speakers in the picture, places, a mention of a beat or
+    its id, a real animal's English sound in a book not in English) is re-asked by `ask_json`,
+    alone. If its last try breaks only the rule that just the declared characters speak, it is
+    kept without those lines (`_without_undeclared_speakers`) and each such speaker is suggested
+    as a new character; a last try whose only other fault is an English animal sound is kept as
+    it is. A chunk whose beats miss their length (`_length_misses`) is sent back once
     with what was wrong; its second answer is kept whatever its length, and if that request fails
     the first answer is kept: the length never blocks the story. `progress(part, parts)` is
     called before each chunk."""
@@ -951,22 +1012,26 @@ def write_story_with_suggestions(
     written: list[Beat] = []
     suggested: list[Character] = []
 
-    def parse_for(wanted: list[str]) -> Callable[[object], tuple[list[Beat], list[Character]]]:
+    def parse_for(wanted: list[str], sounds: bool = True) -> Callable[[object], tuple[list[Beat], list[Character]]]:
         def parse(data: object) -> tuple[list[Beat], list[Character]]:
             body = _obj(data, "the answer")
             beats = [_story_beat(spec, b) for b in _list(body.get("beats"), "beats")]
             got = [b.id for b in beats]
             if got != wanted:
                 raise ValueError(f"the beats must have exactly the ids {wanted} in this order, got {got}")
-            _reject(story_problems(spec, beats) + _speakers_outside_the_cast(spec, beats))
+            errors = story_problems(spec, beats) + _speakers_outside_the_cast(spec, beats) + _meta_mentions(beats)
+            _reject(errors + (_english_sounds(spec, beats) if sounds else []))
             return beats, _suggested(spec, body.get("new_characters"))
 
         return parse
 
     def rescue_for(wanted: list[str]) -> Callable[[object], tuple[list[Beat], list[Character]]]:
         def rescue(data: object) -> tuple[list[Beat], list[Character]]:
-            kept, dropped = _without_undeclared_speakers(spec, data)
-            beats, proposals = parse_for(wanted)(kept)
+            try:
+                kept, dropped = _without_undeclared_speakers(spec, data)
+            except ValueError:  # nobody to leave out: an English sound may still be all that is wrong
+                kept, dropped = data, {}
+            beats, proposals = parse_for(wanted, sounds=False)(kept)
             return beats, proposals + _speakers_as_characters(spec, dropped)
 
         return rescue
@@ -1122,6 +1187,185 @@ def _speakers_outside_the_cast(spec: BookSpec, beats: list[Beat]) -> list[str]:
 def write_story(spec: BookSpec, outline: Outline, llm: TextBackend) -> StoryDraft:
     """The story script: one beat per outline beat (see `write_story_with_suggestions` for new characters)."""
     return write_story_with_suggestions(spec, outline, llm).draft
+
+
+# ----------------------------------------------------------------- the text checks in code
+
+# A planning word in the story text: a beat id ("b3") or "beat" in any form ("beats", "beatcie").
+_META_WORDS = re.compile(r"\bb\d+\b|\bbeat\w*", re.IGNORECASE)
+# English animal sounds, which a real animal in a book in another language must not make.
+_ENGLISH_SOUNDS = re.compile(r"\b(?:woof|bark|growl|grumble|meow|purr|whine)\w*", re.IGNORECASE)
+
+
+def _texts(beat: Beat) -> list[str]:
+    return [beat.narration, *(line.text for line in beat.lines)]
+
+
+def _quoted(words: list[str]) -> str:
+    return ", ".join(f'"{w}"' for w in dict.fromkeys(words))
+
+
+def _meta_mentions(beats: list[Beat]) -> list[str]:
+    """A beat whose narration or lines mention a beat or a beat id, with the words that do."""
+    errors = []
+    for beat in beats:
+        found = [m.group() for text in _texts(beat) for m in _META_WORDS.finditer(text)]
+        if found:
+            errors.append(f"beat {beat.id}: the text mentions {_quoted(found)}. {NO_META_RULE}")
+    return errors
+
+
+def checks_language(spec: BookSpec) -> bool:
+    """Whether the book's text gets the language pass and the English-sound check: any book not in English."""
+    return language_code(spec.language) != "en"
+
+
+def _english_sounds(spec: BookSpec, beats: list[Beat]) -> list[str]:
+    """In a book not in English, a real animal's line that holds an English sound ("woof")."""
+    if not checks_language(spec):
+        return []
+    animals = {c.id for c in spec.characters if _real_animal(c)}
+    errors = []
+    for beat in beats:
+        for line in beat.lines:
+            found = [m.group() for m in _ENGLISH_SOUNDS.finditer(line.text)] if line.speaker in animals else []
+            if found:
+                errors.append(
+                    f"beat {beat.id}: {line.speaker} is a real animal, and {_quoted(found)} is English: "
+                    f"write its sounds as {_language_name(spec)} writes them"
+                )
+    return errors
+
+
+# ----------------------------------------------------------------- the language pass
+
+LANGUAGE_CHUNK_BEATS = 4  # beats the language pass rereads in one request
+LANGUAGE_LENGTH_SHARE = 0.15  # a part's words may change this much, at most
+
+
+def _cast_list(spec: BookSpec) -> str:
+    """Who is in the book, for the editor: names, what they are, and how a real animal sounds."""
+    rows = []
+    for c in spec.characters:
+        parts = [f"- `{c.id}`: {c.name}, {c.kind}"]
+        if c.description:
+            parts.append(c.description)
+        if _real_animal(c):
+            parts.append(_animal_sounds(c))
+        rows.append("; ".join(parts))
+    return "Characters:\n" + "\n".join(rows) if rows else ""
+
+
+def _language_prompt(spec: BookSpec, chunk: list[Beat], part: int, parts: int) -> str:
+    language = _language_name(spec)
+    name = language.split(" (")[0]
+    kind = "comic" if spec.format.kind == "comic" else "picture book"
+    animals = (
+        f"\n- a real animal's lines as its own sounds only, written as {name} writes them: never words, "
+        "and never English sounds such as \"woof\" or \"meow\";"
+        if any(_real_animal(c) for c in spec.characters)
+        else ""
+    )
+    shown = {"beats": [b.model_dump(mode="json", include={"id", "narration", "lines"}) for b in chunk]}
+    return f"""\
+Check the language of part {part} of {parts} of this book's story: {len(chunk)} beats of a {kind} in {language}, \
+written for {readers(audience_band(spec))}, as JSON.
+
+{_cast_list(spec)}
+
+Fix the {name} in each beat's `narration` and in every line's `text`: grammar, spelling, case and \
+gender agreement, words that do not exist in {name}, calques from English, and unnatural or nonsensical \
+phrasing. Write natural, idiomatic {name}, as a good native author would.
+{NO_META_RULE} Remove any such mention.
+
+Keep:
+- the meaning, what happens, the names and the speakers;
+- the same beats, with the same number of lines in each beat, in the same order, with the same speakers;
+- about the same length: within 15% of the words;{animals}
+- the tone: do not add morals, lessons or explanations of feelings.
+A beat that needs no change is given back as it is.
+
+Answer with this JSON shape and nothing else:
+{{"beats": [{{"id": "...", "narration": "...", "lines": [{{"speaker": "...", "text": "..."}}]}}]}}
+
+The beats:
+{json.dumps(shown, ensure_ascii=False, indent=1)}"""
+
+
+def _fixed_part(spec: BookSpec, chunk: list[Beat]) -> Callable[[object], list[Beat]]:
+    """Parses the language pass's answer for `chunk`: the same beats with their text fixed. It is
+    refused unless it has the same ids, the same speakers in each beat (so the same number of
+    lines), words within `LANGUAGE_LENGTH_SHARE` of the part's, and passes the text checks."""
+    wanted = [b.id for b in chunk]
+    names = _character_names(spec)
+
+    def parse(data: object) -> list[Beat]:
+        raw = _list(_obj(data, "the answer").get("beats"), "beats")
+        got = [b.get("id") if isinstance(b, dict) else None for b in raw]
+        if got != wanted:
+            raise ValueError(f"the beats must have exactly the ids {wanted} in this order, got {got}")
+        fixed = []
+        for old, new in zip(chunk, raw):
+            narration = new.get("narration") or ""
+            lines = _list(new.get("lines") or [], f"beat {old.id}.lines")
+            speakers = [_by_id(names, x.get("speaker")) if isinstance(x, dict) else None for x in lines]
+            keep = [x.speaker for x in old.lines]
+            if speakers != keep:
+                raise ValueError(f"beat {old.id}: keep its {len(keep)} lines with the speakers {keep} in this order")
+            texts = [x.get("text") for x in lines]
+            if not isinstance(narration, str) or not all(isinstance(t, str) for t in texts):
+                raise ValueError(f"beat {old.id}: `narration` and every line's `text` are text")
+            fixed.append(
+                old.model_copy(
+                    update={
+                        "narration": narration.strip(),
+                        "lines": [x.model_copy(update={"text": t.strip()}) for x, t in zip(old.lines, texts)],
+                    }
+                )
+            )
+        before, after = sum(_words(b) for b in chunk), sum(_words(b) for b in fixed)
+        if abs(after - before) > LANGUAGE_LENGTH_SHARE * before:
+            raise ValueError(f"the text is {after} words; keep it within 15% of its {before} words")
+        _reject(_meta_mentions(fixed) + _english_sounds(spec, fixed))
+        return fixed
+
+    return parse
+
+
+def check_language(
+    spec: BookSpec,
+    beats: list[Beat],
+    llm: TextBackend,
+    progress: Callable[[int, int], None] | None = None,
+) -> list[Beat]:
+    """The story's text with its language fixed by the story model, for a book not in English
+    (`checks_language`); an English book's beats are returned as they are, with no request.
+
+    The beats are reread `LANGUAGE_CHUNK_BEATS` at a time. Only their narration and lines change,
+    and a part is kept only when its answer keeps the ids, the speakers and the number of lines of
+    each beat, and the part's words within 15%, and passes the text checks (`_fixed_part`). Else,
+    and when the request fails (after `ask_json`'s own tries), the part stays as it was written:
+    this pass never fails the story. A part with no words is not sent. `progress(part, parts)` is
+    called before each part, so a stopped run asks nothing more."""
+    if not checks_language(spec):
+        return beats
+    system = (
+        f"You are a careful native {_language_name(spec).split(' (')[0]} editor, working in a book-making app "
+        "that produces illustrated books. Answer with one JSON object and nothing else."
+    )
+    chunks = [beats[i : i + LANGUAGE_CHUNK_BEATS] for i in range(0, len(beats), LANGUAGE_CHUNK_BEATS)]
+    out: list[Beat] = []
+    for part, chunk in enumerate(chunks, start=1):
+        if progress is not None:
+            progress(part, len(chunks))
+        if not sum(_words(b) for b in chunk):
+            out += chunk
+            continue
+        try:
+            out += ask_json(llm, system, _language_prompt(spec, chunk, part, len(chunks)), _fixed_part(spec, chunk))
+        except (PlanningError, TextError):
+            out += chunk  # the part as it was written
+    return out
 
 
 # ------------------------------------------------------------------------------ pages
