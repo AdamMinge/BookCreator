@@ -1,141 +1,314 @@
+<div align="center">
+
+<img src="packaging/bookcreator.svg" width="112" alt="BookCreator icon: an open book">
+
 # BookCreator
 
-A desktop app for making picture books and comics with AI. You describe the characters, the app
-writes the story and the pages, makes the pictures, lays out the text and exports a PDF.
+**Make picture books and comics with AI, from a desktop app on your own computer.**
 
-It runs on your computer in its own window. Pictures are made either with OpenAI (paid, needs a
-key) or by a local GPU engine (free, nothing leaves your computer). The story is written by
-Anthropic, OpenAI, a logged-in Codex CLI or a local Ollama model.
+You create the characters. BookCreator writes the story, plans the pages, draws every picture in
+the art style you chose, lays out the text and exports a print-ready PDF. You stay in charge the
+whole way: nothing is chosen for you, and every step can be changed and redone.
 
-## Install
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688?logo=fastapi&logoColor=white)
+![Svelte 5](https://img.shields.io/badge/Svelte_5-interface-FF3E00?logo=svelte&logoColor=white)
+![Desktop](https://img.shields.io/badge/desktop-pywebview_%2B_Qt-41CD52?logo=qt&logoColor=white)
+![Local GPU](https://img.shields.io/badge/local_GPU-FLUX.2_klein_4B-76B900?logo=nvidia&logoColor=white)
 
-You need:
+[Highlights](#-highlights) ·
+[Art styles](#-art-styles) ·
+[How it works](#-how-it-works) ·
+[Quick start](#-quick-start) ·
+[AI providers](#-ai-providers) ·
+[Privacy](#-your-data-and-privacy) ·
+[Development](#-development)
 
-- [uv](https://docs.astral.sh/uv/) (it installs the pinned Python 3.12 by itself)
-- [Node.js](https://nodejs.org/) 20 or newer, to build the interface once
-- the WeasyPrint system libraries (Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0`)
-- for the local image engine only: an NVIDIA GPU with 8 GB or more of memory
+</div>
+
+---
+
+## ✨ Highlights
+
+- **A whole book, step by step.** It goes from an idea to an outline, the story, the pages, the
+  pictures, the layout and finally the PDF. The sidebar shows how far each step is.
+- **Characters that stay recognisable.** Each character gets an approved look and a set of
+  reference pictures (such as face and body) that go with every picture they appear in.
+- **Places and things too.** Grandma's garden or a yellow toy sailboat can have their own approved
+  look. They can start from your own photos, redrawn in the book's style.
+- **Many versions to choose from.** Every picture is made in several versions, and you pick the
+  one you like. A small *pilot* comes first, so you can check the look before the whole book is
+  drawn.
+- **Going back is safe.** Every story and plan is kept as a version. When something changes, the
+  app marks exactly which pictures it affects, and you can **Redraw** them, **Keep all as they
+  are**, or review them one by one.
+- **Picture books and comics.** Choose an A4 picture book, a 21 × 21 cm square picture book, or
+  an A4 comic with one to four panels per page and speech bubbles you can drag.
+- **Styles and formats you can extend.** Five built-in art styles and three formats. Duplicate
+  any of them and edit it into your own.
+- **Paid or free pictures.** Use OpenAI, or the **local GPU engine**, which is free and where
+  nothing leaves your computer.
+- **Clear activity.** A side panel lists everything that runs, with a timeline and a per-picture
+  result, so you always know what is being made, what it costs, and what needs you.
+- **26 story languages**, including English and Polski.
+
+## 🎨 Art styles
+
+Each built-in style comes with a sample made on the local engine. These are the samples the app
+shows when you choose a style.
+
+<table>
+  <tr>
+    <td align="center" width="20%"><img src="src/bookcreator/presets/builtin/samples/storybook.png" width="150" alt="Classic storybook sample"><br><b>Classic storybook</b><br><sub>Warm gouache and coloured pencil</sub></td>
+    <td align="center" width="20%"><img src="src/bookcreator/presets/builtin/samples/watercolor.png" width="150" alt="Watercolor sample"><br><b>Watercolor</b><br><sub>Soft washes, visible paper</sub></td>
+    <td align="center" width="20%"><img src="src/bookcreator/presets/builtin/samples/anime-film.png" width="150" alt="Anime film sample"><br><b>Anime film</b><br><sub>Lush painted backgrounds</sub></td>
+    <td align="center" width="20%"><img src="src/bookcreator/presets/builtin/samples/flat-vector.png" width="150" alt="Flat vector sample"><br><b>Flat vector</b><br><sub>Clean shapes, no outlines</sub></td>
+    <td align="center" width="20%"><img src="src/bookcreator/presets/builtin/samples/ink-comic.png" width="150" alt="Ink comic sample"><br><b>Ink comic</b><br><sub>Bold ink, made for comics</sub></td>
+  </tr>
+</table>
+
+## 🧭 How it works
+
+```mermaid
+flowchart LR
+    A["⚙️ Book settings"] --> B["🧒 Characters"]
+    B --> C["🏡 Places & things"]
+    C --> D["✍️ Story"]
+    D --> E["📄 Pages"]
+    E --> F["🎨 Illustrations"]
+    F --> G["📐 Layout"]
+    G --> H["🖨️ Export PDF"]
+```
+
+| Step | What you do |
+|---|---|
+| **Book settings** | Title, audience, language, format and art style. |
+| **Characters** | Describe each character. Optionally add photos. Generate looks, choose one and approve it. |
+| **Places & things** | Optional. Do the same for places and objects that come back on many pages. |
+| **Story** | Give the idea and the tone. The AI writes an outline, then the story. You edit it and approve it. |
+| **Pages** | The story is spread over the number of pages you chose. Split, merge or reword any page. |
+| **Illustrations** | Make a pilot, then every picture, each in several versions. Choose the one you like. |
+| **Layout** | Place the text and the speech bubbles. Crop and zoom the pictures. |
+| **Export** | A PDF for printing at home or at a print shop, with checks for resolution and missing pieces. |
+
+## 🚀 Quick start
+
+### What you need
+
+| | |
+|---|---|
+| 🐍 **[uv](https://docs.astral.sh/uv/)** | Installs the pinned Python 3.12 by itself. |
+| 🟩 **[Node.js](https://nodejs.org/) 20+** | Builds the interface once. |
+| 📄 **WeasyPrint libraries** | Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0` |
+| 🎮 **NVIDIA GPU, 8 GB+** | Only for the optional local image engine. |
+
+### Install and run
 
 ```bash
-uv sync                        # add --extra local for the local GPU engine (see below)
+uv sync                        # add --extra local for the local GPU engine
 npm --prefix web ci            # the interface's dependencies
 npm --prefix web run build     # builds the interface into src/bookcreator/web_dist
+
+uv run bookcreator             # add --debug to log what the app does
 ```
 
-## Run
+### Add it to the application menu
 
 ```bash
-uv run bookcreator             # add --debug to log what the app does, including window closing
+packaging/install-desktop-entry.sh
 ```
 
-To start it from the application menu, run `packaging/install-desktop-entry.sh` once (after
-`uv sync`). It writes `~/.local/share/applications/bookcreator.desktop`, pointing at this
-checkout's `.venv/bin/bookcreator`, and installs an icon. Nothing is installed system-wide.
+The script writes `~/.local/share/applications/bookcreator.desktop`, pointing at this checkout's
+`.venv/bin/bookcreator`, and installs an icon. Nothing is installed system-wide. Run `uv sync`
+first, and run the script again if you move the checkout.
 
-## Settings and keys
+## 🤖 AI providers
 
-Open Settings in the app. There you choose the folder for your books, the language and defaults,
-which text and image providers to use, and the keys.
+Choose the providers in **Settings**. Each book keeps its own copy of the settings it uses.
 
-- **Keys** are kept in the operating system's keyring and are never shown again or written to a
-  file. Environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) win over the keyring. On a
-  computer without a working keyring the app says so and offers to keep the key for this session
-  only: it is forgotten when the app closes.
-- **Codex CLI** needs no key if `codex` is installed and logged in.
-- **Your data**: books are folders in the books folder (default `~/Documents/BookCreator`), made
-  of plain files. Preferences and your own style and format presets are in
-  `~/.config/bookcreator`. Photos stay on this computer unless you tick "Use photos with OpenAI"
-  for a character.
+| | Provider | Cost | Where your data goes |
+|---|---|---|---|
+| ✍️ Text | **Anthropic** | Paid, needs a key | Anthropic |
+| ✍️ Text | **OpenAI** | Paid, needs a key | OpenAI |
+| ✍️ Text | **Codex CLI** | Your Codex login, no key | OpenAI, through `codex` |
+| ✍️ Text | **Ollama** | Free | Stays on this computer |
+| 🎨 Pictures | **OpenAI** | Paid, needs a key | OpenAI |
+| 🎨 Pictures | **Local GPU engine** | Free | Stays on this computer |
 
-Style and format presets can be duplicated, edited and deleted under Presets. The built-in ones
-are read-only. A book keeps its own copy of its presets, so editing a preset changes nothing in
-an existing book until you choose "Update from preset" in the book's settings, which says which
-pictures that makes out of date.
+Every paid batch is announced before it starts, with the number of requests it will make. A run
+stops at your request limit (100 by default).
 
-## Local GPU engine (optional)
+### 🖥️ The local GPU engine (optional)
 
 ```bash
-uv sync --extra local          # torch with CUDA, diffusers, bitsandbytes ... (large)
+uv sync --extra local          # torch with CUDA, diffusers, bitsandbytes … (large)
 uv run --extra local bookcreator
 ```
 
-A plain `uv sync` removes the extra again, so keep passing `--extra local`.
+> [!NOTE]
+> A plain `uv sync` removes the extra again, so keep passing `--extra local`.
 
-Settings > Image AI > Local GPU engine shows what is ready and what is missing: the GPU, the
-installed packages and the model. The model (FLUX.2 klein 4B, about 16 GB) is never downloaded
-by itself: press Download, which can be cancelled and continued later.
+- **Settings → Image AI → Local GPU engine** shows what is ready and what is missing: the GPU,
+  the packages and the model.
+- **The model** (FLUX.2 klein 4B, about 16 GB) is never downloaded by itself. Press
+  **Download**. You can cancel it and continue later.
+- **Quality** is *Fast*, *Balanced* or *Best*. More detail takes more time and memory. A picture
+  takes about 12–30 s on an RTX 4060 Laptop (8 GB).
+- **At most 3 characters** fit in one picture. Four fit in memory but came out wrong in every
+  try on an 8 GB card, so the app refuses them and says why.
+- **No silent fallback.** A book that uses the local engine never switches to OpenAI. If
+  something is missing, the app says what.
 
-- **Quality** is Fast, Balanced or Best: more detail takes more time and memory.
-- **Characters**: at most 3 characters in one picture. Four fit in memory but came out wrong in
-  every try on an 8 GB card, so the app refuses them and says so.
-- A book that uses the local engine never falls back to OpenAI: if something is missing, it says what.
+## 🏡 Places & things
 
-## Places & things
+Besides characters, a book can have **places** (Grandma's garden, a kitchen) and **things** (a
+red bike, a toy sailboat) that come back on many pages.
 
-Besides characters, a book can have **places** (Grandma's garden, a kitchen) and **things** (a red
-bike, a toy sailboat) that come back on many pages. Add them under Places & things: a name, a
-kind (place or thing), a description and, if you like, photos. The app makes a few looks in the
-book's style from the description (and the photos, if they may be used); you choose one and
-approve it. That approved look is the place's or thing's one reference picture. A photo helps,
-but a description is enough.
+1. **Add one.** Give it a name, a kind (place or thing), a description and, if you like, photos.
+   A description is enough.
+2. **Approve a look.** The app draws a few looks in the book's style, and you choose and approve
+   one. It is redrawn in the book's style: the real photo is never pasted into a picture.
+3. **Use it in scenes.** Tick the pictures it appears in, or set it in a picture's own editor.
+   The story writer and the page planner may tag places too, but only the ones you declared.
 
-- **In pictures.** Tick the pictures a place or thing is in (Use in scenes), or set it on a
-  picture's own editor. The story writer and the page planner may tag them too, using only the
-  ones you declared. Each picture then carries the approved look of every place and thing in it,
-  after its characters' pictures, and the prompt says the setting or object must match it. The
-  place is redrawn in the book's style; the real photo is never pasted into the picture.
-- **Out of date.** Changing a description, kind, the photos in use or the art style marks the look
-  "Out of date", and every picture that uses it too. As for characters, you can make a new look
-  or keep the old one ("Accept as is").
-- **Photos and privacy.** Photos stay on this computer. They go to OpenAI only for a place or
-  thing whose own "Use photos with OpenAI" switch is ticked (off by default, one switch per place
-  or thing); the local engine never sends anything anywhere. Photos are saved without their
-  metadata (EXIF, GPS).
-- **Reference budget.** An engine takes only so many reference images in one picture, and the app
-  never drops one quietly: a picture that needs more is refused with words, naming the picture,
-  and nothing is started. Each character brings several images (3 with OpenAI, 2 with the local
-  engine) and each place or thing one. The local engine takes 6 at 512 px or less (Fast, Balanced
-  and Best all use 512 px or less) and 4 at 768 px; 768 px only comes from a custom reference
-  size. The picture's editor shows how many it needs and how many the engine takes; for a picture
-  over the limit you can choose "Use one image per character for this picture" (lighter mode: a
-  little less faithful characters, but three characters and a place fit on the local engine).
-  Otherwise take a character or a place out of the picture.
-- **Checked on the local GPU.** `scripts/check_places_local.py` is a manual script (pytest does not
-  collect it; it needs the `local` extra and the model, and makes no paid request). It makes the
-  looks of three characters, a cottage and a toy sailboat on the local engine, then three
-  pictures and one refusal, through the app's own prompt builder and services. Measured on an
-  RTX 4060 Laptop (8 GB), klein-4B NF4, Balanced (1024 px, 4 steps, 512 px references, limit 6;
-  time includes loading the model; memory is the whole board, peak sampled with nvidia-smi):
+**The reference budget.** An image engine takes only so many reference images per picture, and
+BookCreator never drops one quietly.
+- Each character brings 3 images with OpenAI and 2 with the local engine. Each place or thing
+  brings 1.
+- The local engine takes 6 (at 512 px or less: Fast, Balanced and Best) or 4 (at a custom 768
+  px).
+- A picture over the limit is refused before anything starts, and the refusal names the picture.
+- One click, **Use one image per character for this picture**, makes it fit. The characters come
+  out a little less faithful.
 
-  | Picture | Needed / limit | Time | Peak memory |
-  |---|---|---|---|
-  | 2 characters + a place | 5 / 6 | 28.6 s | 5008 MiB |
-  | 1 character + a place + a thing | 4 / 6 | 17.3 s | 3904 MiB |
-  | 3 characters + a place, lighter mode | 4 / 6 | 16.7 s | 3924 MiB |
-  | 3 characters + a place, full | 7 / 6 | refused with words, no picture made | none |
+<details>
+<summary><b>Measured on the local GPU</b> (RTX 4060 Laptop, 8 GB, klein-4B NF4, Balanced)</summary>
 
-  The place never took over the picture or was pasted in; the characters stayed distinct.
+<br>
 
-## Limits
+`scripts/check_places_local.py` is a manual check. Pytest does not collect it, and it makes no
+paid request. It works through the app's own prompt builder and services: it makes the looks of
+three characters, a cottage and a toy sailboat, then three pictures and one refusal. The times
+include loading the model. The memory is the whole board's peak.
 
-- Reference pictures reduce inconsistency between pages, but they do not guarantee that a
-  character looks the same everywhere. Look at every picture and choose; nothing is chosen for you.
-- The PDF is for printing at home or at a print shop that accepts RGB PDFs. There is no PDF/X and
-  no CMYK conversion.
+| Picture | Needed / limit | Time | Peak memory |
+|---|---|---|---|
+| 2 characters + a place | 5 / 6 | 28.6 s | 5008 MiB |
+| 1 character + a place + a thing | 4 / 6 | 17.3 s | 3904 MiB |
+| 3 characters + a place, lighter mode | 4 / 6 | 16.7 s | 3924 MiB |
+| 3 characters + a place, full | 7 / 6 | refused, no picture made | — |
 
-## Development
+The place never took over a picture or got pasted in, and the characters stayed distinct.
+
+</details>
+
+## ↩️ Going back and changing your mind
+
+- **Nothing is lost.** Every outline, story and page plan is saved as a version, and you can
+  restore an older one.
+- **"Out of date", precisely.** Changing a character, a place, the art style or a scene marks
+  only the pictures that used it. A banner then offers **Redraw N pictures…**, **Keep all as they
+  are**, or **Review one by one**.
+- **Keep the old look.** When you change a description, you can keep the look you already
+  approved instead of making a new one.
+- **Presets are copied into each book.** Editing a style or format preset changes nothing in an
+  existing book until you choose **Update from preset**. The app first tells you which pictures
+  that would make out of date.
+
+## 📊 Activity
+
+The **Activity** button in a book's header opens a side panel that you can hide. The button's
+count shows how many runs are going or need you.
+
+- **Filters:** *Running*, *Needs you*, *Finished* and *All*.
+- **Each run** shows its start time, its duration, its progress and its actions: **Pause**,
+  **Resume**, **Cancel** and **Try again**.
+- **The details** show a timeline (started, paused by you, resumed, cancelled, finished) and
+  every picture's result. Pictures that were made have an **Open** button that goes straight to
+  them.
+- **A request that may have been paid twice is never retried silently.** "Try again" says that
+  it may be charged again.
+
+The bottom bar stays a one-line summary and briefly says when a run ends.
+
+## 🔒 Your data and privacy
+
+- **Keys** are kept in the operating system's keyring. They are never shown again and never
+  written to a file.
+  - Environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) take priority over the keyring.
+  - On a computer without a working keyring, the app offers to keep a key for this session only.
+- **Photos stay on this computer.**
+  - They go to OpenAI only for the character, place or thing whose own **Use photos with
+    OpenAI** switch you ticked. It is off by default, and each one has its own switch.
+  - The local engine never sends anything anywhere.
+  - Photos are saved without their metadata (EXIF, GPS).
+- **Books are plain folders** in your books folder (default `~/Documents/BookCreator`): YAML,
+  JSON and images that you can back up, copy or move.
+- **Preferences and your own presets** live in `~/.config/bookcreator`.
+
+## ⚠️ Limits
+
+- Reference pictures make characters much more consistent from page to page, but they do not
+  guarantee it. Look at every picture and choose: nothing is chosen for you.
+- The PDF is RGB, for printing at home or at a print shop that accepts RGB PDFs. There is no
+  PDF/X and no CMYK conversion.
+
+## 🛠️ Development
 
 ```bash
-uv run pytest -q                           # backend tests; no keys, no GPU, nothing paid
-npm --prefix web test                      # interface tests
-npm --prefix web run check                 # types
-npx --prefix web playwright test           # end to end: two whole books in a real browser
+uv run pytest -q                   # backend tests: no keys, no GPU, nothing paid
+npm --prefix web test              # interface tests (Vitest)
+npm --prefix web run check         # type checks (svelte-check)
+npx --prefix web playwright test   # end to end: whole books in a real browser
 ```
 
 The end-to-end tests start `bookcreator.testing.serve` with fake providers and a temporary data
-folder; install the browser once with `npx --prefix web playwright install chromium`.
+folder. Install the browser once with `npx --prefix web playwright install chromium`.
 
-`BOOKCREATOR_FAKE_PROVIDERS=1 uv run bookcreator` starts the desktop app with fake text and image
-providers (no keys, no GPU, no cost) and a "Test mode" banner; books made in it are marked
-"Made in test mode". **Development only**: it is read in one place (`context.default_context`),
-exactly `1` switches it on, and it is off by default.
+> [!TIP]
+> `BOOKCREATOR_FAKE_PROVIDERS=1 uv run bookcreator` starts the desktop app with fake text and
+> image providers: no keys, no GPU, no cost. A **Test mode** banner shows, and books made in it
+> are marked *Made in test mode*. It is for development only: it is read in one place
+> (`context.default_context`), only the exact value `1` switches it on, and it is off by default.
+
+<details>
+<summary><b>Project layout</b></summary>
+
+```text
+src/bookcreator/
+├── app.py          desktop window (pywebview + Qt) and launcher
+├── api/            FastAPI routes the interface talks to
+├── core/           the book model, storage, validation, "out of date" tracking
+├── services/       story, plan, characters, places, illustrations, layout, export
+├── story/          the story writer and the page planner
+├── text/           text AI providers: Anthropic, OpenAI, Codex CLI, Ollama
+├── images/         prompts, the reference budget, OpenAI and local GPU engines
+├── jobs/           the run queue, its logs, pause / resume / cancel
+├── render/         HTML → PDF (WeasyPrint) and the print checks
+├── presets/        built-in styles, formats and their sample pictures
+├── settings/       preferences and keys (keyring)
+└── testing/        fake providers and the test server
+web/                the interface: Svelte 5 + TypeScript (Vite, Vitest, Playwright)
+scripts/            one-off GPU scripts: style samples, the places check
+packaging/          desktop entry and icon
+docs/superpowers/   design documents and implementation plans
+```
+
+</details>
+
+<details>
+<summary><b>Useful scripts</b></summary>
+
+| Script | What it does |
+|---|---|
+| `scripts/generate_style_samples.py` | Makes the built-in styles' sample pictures on the local GPU. |
+| `scripts/check_places_local.py` | Checks places and things on the local GPU and measures time and memory. |
+| `packaging/install-desktop-entry.sh` | Adds BookCreator to your application menu. |
+
+</details>
+
+---
+
+<div align="center">
+<sub>Made for bedtime stories, birthday gifts and comics drawn with your kids. 📚</sub>
+</div>
