@@ -75,6 +75,7 @@
   // An issue link names a picture ("illustration/ill-2"): open it in the review.
   let focused: string | null = null
   $effect(() => {
+    if (!focus) focused = null // the address let go of it: a link may ask for it again
     if (!focus || !view || focus === focused) return
     const id = focus.startsWith('illustration/') ? focus.slice('illustration/'.length) : null
     focused = focus

@@ -578,6 +578,17 @@ describe('A picture in detail', () => {
     expect(drawer.contains(document.activeElement)).toBe(true)
   })
 
+  it('opens the same picture again when a link asks for it again after the review was closed', async () => {
+    const { rerender } = show({ view: stale(), lists: lists(), focus: 'illustration/ill-1-1' })
+    const drawer = await screen.findByRole('dialog', { name: 'Review pictures' })
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(drawer).not.toBeInTheDocument())
+    // the address left the picture, then named it again (the activity drawer's "Open")
+    await rerender({ bookId: 'moon-rabbit', book: book(false, 'openai'), runs: [], onbook: vi.fn(), focus: null })
+    await rerender({ bookId: 'moon-rabbit', book: book(false, 'openai'), runs: [], onbook: vi.fn(), focus: 'illustration/ill-1-1' })
+    expect(await screen.findByRole('dialog', { name: 'Review pictures' })).toBeInTheDocument()
+  })
+
   it('shows that more versions are being made for this picture', async () => {
     show({ view: stale(), lists: lists(), runs: [run({ target: 'illustration:ill-1-1', total: 3, done: 1 })] })
     await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))

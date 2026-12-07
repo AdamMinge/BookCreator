@@ -27,6 +27,7 @@
 
   let focused: string | null = null
   $effect(() => {
+    if (!focus) focused = null // the address let go of it: a link may ask for it again
     if (!focus || focus === focused) return
     focused = focus
     void tick().then(() => focusTarget(focus))

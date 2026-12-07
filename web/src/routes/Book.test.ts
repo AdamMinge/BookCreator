@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { JobRun } from '../lib/types'
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -29,6 +30,7 @@ function serve(payload = makePayload(), stepStatus: unknown = { layout: { status
 
 beforeEach(() => {
   vi.resetAllMocks()
+  window.localStorage.clear()
 })
 
 describe('Book', () => {
@@ -259,5 +261,88 @@ describe('Book, answers that steps hand up', () => {
     const padding = /scroll-padding-bottom:\s*([\d.]+)rem/.exec(main)
     expect(padding).not.toBeNull()
     expect(Number(padding?.[1])).toBeGreaterThanOrEqual(5)
+  })
+
+  describe('activity drawer', () => {
+    const live: JobRun = { run_id: 'r1', label: 'Illustrations', state: 'running', done: 1, total: 4, current: null, error: null, created_at: new Date().toISOString(), ended_at: null }
+    const showRuns = (runs: JobRun[]) => vi.mocked(watchJobs).mockImplementation((_id, onRuns) => {
+      onRuns(runs)
+      return () => {}
+    })
+
+    it('drawer is hidden by default and remembers open state', async () => {
+      serve()
+      const { unmount } = render(Book, { id: 'moon-rabbit', step: 'settings' })
+      const button = await screen.findByRole('button', { name: 'Activity' })
+      expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
+      expect(button).toHaveAttribute('aria-expanded', 'false')
+      await userEvent.click(button)
+      expect(screen.getByRole('complementary', { name: 'Activity' })).toBeInTheDocument()
+      expect(button).toHaveAttribute('aria-expanded', 'true')
+      expect(window.localStorage.getItem('bookcreator.activity.open')).toBe('true')
+      unmount()
+
+      render(Book, { id: 'moon-rabbit', step: 'settings' }) // next visit: as it was left
+      expect(await screen.findByRole('complementary', { name: 'Activity' })).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Close activity' }))
+      expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
+      expect(window.localStorage.getItem('bookcreator.activity.open')).toBe('false')
+      expect(screen.getByRole('button', { name: 'Activity' })).toHaveFocus() // back to what opened it
+    })
+
+    it('the drawer sits beside the step, not over a dialog', async () => {
+      serve()
+      window.localStorage.setItem('bookcreator.activity.open', 'true')
+      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      const drawer = await screen.findByRole('complementary', { name: 'Activity' })
+      const main = screen.getByRole('main')
+      expect(main.contains(drawer)).toBe(false)
+      expect(drawer.closest('.workspace')).toBe(main.closest('.workspace'))
+    })
+
+    it('counts the runs that go and the runs that need the author on the header button', async () => {
+      serve()
+      showRuns([live, { ...live, run_id: 'r2', state: 'failed', error: 'No key' }, { ...live, run_id: 'r3', state: 'complete' }])
+      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      const button = await screen.findByRole('button', { name: /^Activity/ })
+      expect(button).toHaveTextContent('2')
+      expect(button).toHaveAccessibleName('Activity 2')
+    })
+
+    it('has no count when there is nothing to do', async () => {
+      serve()
+      showRuns([{ ...live, state: 'complete' }])
+      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      expect(await screen.findByRole('button', { name: 'Activity' })).toBeInTheDocument()
+    })
+
+    it('the bar\'s "Show all activity" opens the same drawer', async () => {
+      serve()
+      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      await userEvent.click(await screen.findByRole('button', { name: 'Show all activity' }))
+      expect(screen.getByRole('complementary', { name: 'Activity' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Hide activity' })).toHaveAttribute('aria-expanded', 'true')
+      await userEvent.click(screen.getByRole('button', { name: 'Hide activity' }))
+      expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
+    })
+
+    it('does not open the drawer by itself when a run fails', async () => {
+      serve()
+      vi.mocked(watchJobs).mockImplementation((_id, onRuns, onEvent) => {
+        onRuns([live])
+        queueMicrotask(() => onEvent?.({ ...live, state: 'failed' }))
+        return () => {}
+      })
+      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      await screen.findByRole('button', { name: /^Activity/ })
+      await new Promise((r) => setTimeout(r, 20))
+      expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
+    })
+
+    it('leaves the bar to its own component, and holds the same gutter above and below the step', () => {
+      const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
+      expect(source).not.toMatch(/:global\(\.(bar|runs-wrap)/)
+      expect(/\.main\s*\{([^}]*)\}/.exec(source)?.[1]).toMatch(/scrollbar-gutter:\s*stable/)
+    })
   })
 })

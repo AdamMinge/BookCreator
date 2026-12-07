@@ -266,8 +266,37 @@ export interface JobRun {
   failed?: number
   /** Items whose outcome is unknown: retried only when the author asks. */
   unknown?: number
+  /** When the run was made (ISO, UTC). */
+  created_at?: string
+  /** When it reached its final state; null while it goes on (and for a log without times). */
+  ended_at?: string | null
   /** Bumped on every change; a higher one is newer news. */
   seq?: number
+}
+
+export type ItemState = 'pending' | 'running' | 'complete' | 'failed' | 'unknown' | 'cancelled'
+
+/** One line of a run's history. `at` is null for a log written before events had times. */
+export interface TimelineEntry {
+  at: string | null
+  kind: 'started' | 'paused' | 'resumed' | 'cancelled' | 'finished' | 'failed' | 'unknown'
+  text: string
+}
+
+/** One item of a run: "Page 3, version 2", with its outcome and where to open its picture. */
+export interface RunItem {
+  index: number
+  label: string
+  state: ItemState
+  error: string | null
+  open: { step: 'illustrations' | 'characters' | 'places'; id: string } | null
+}
+
+/** `GET /api/books/{id}/jobs/{run_id}`. */
+export interface RunDetails {
+  run: JobRun & { created_at: string; ended_at: string | null }
+  timeline: TimelineEntry[]
+  items: RunItem[]
 }
 
 export type JobAction = 'pause' | 'resume' | 'cancel' | 'retry-unknown'

@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
+  import ActivityDrawer from '../components/ActivityDrawer.svelte'
   import ActivityPanel from '../components/ActivityPanel.svelte'
   import Sidebar from '../components/Sidebar.svelte'
+  import { attentionCount, readOpen, writeOpen } from '../lib/activity'
   import { api, ApiError } from '../lib/api'
   import { message } from '../lib/errors'
   import { jobRequest, watchJobs } from '../lib/jobs'
@@ -23,7 +25,21 @@
   let loadError = $state<string | null>(null)
   let runs = $state<JobRun[]>([])
   let jobError = $state<string | null>(null)
-  let activityOpen = $state(false)
+  // The activity drawer: hidden until asked for; what the author chose is kept for next time.
+  let activityOpen = $state(readOpen())
+  const attention = $derived(attentionCount(runs))
+  let activityButton = $state<HTMLButtonElement | undefined>()
+  function showActivity(open: boolean): void {
+    activityOpen = open
+    writeOpen(open)
+  }
+  /** Closing hands the focus back to what opened the drawer; when that is gone (the drawer was
+   * left open last time), to the header button. */
+  async function closeActivity(): Promise<void> {
+    showActivity(false)
+    await tick()
+    if (!document.activeElement || document.activeElement === document.body) activityButton?.focus()
+  }
 
   const current = $derived<Step>(step ?? book?.progress.step ?? 'settings')
   // Steps that are boards of cards use the wide column; forms and reading steps the narrow one.
@@ -102,7 +118,6 @@
       },
       (run) => {
         if (['complete', 'failed', 'cancelled', 'unknown'].includes(run.state)) void load()
-        if (run.state === 'failed') activityOpen = true
       },
     ),
   )
@@ -118,7 +133,7 @@
   }
 </script>
 
-<div class="workspace">
+<div class="workspace" class:with-activity={activityOpen && book !== null}>
   {#if loadError}
     <main class="center">
       <div class="banner error" role="alert">{loadError}</div>
@@ -138,6 +153,17 @@
         {#if book.state.test_mode}
           <span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span>
         {/if}
+        <button
+          type="button"
+          bind:this={activityButton}
+          class="btn small activity-button"
+          aria-expanded={activityOpen}
+          aria-controls="activity-drawer"
+          onclick={() => showActivity(!activityOpen)}
+        >
+          Activity
+          {#if attention > 0}<span class="badge count" title="{attention} running or needing you">{attention}</span>{/if}
+        </button>
       </nav>
     </div>
     <main class="main">
@@ -213,9 +239,14 @@
     </main>
     <div class="bottom">
       <div class="step-column" class:wide>
-        <ActivityPanel {runs} onaction={jobAction} error={jobError} bind:open={activityOpen} />
+        <ActivityPanel {runs} onaction={jobAction} error={jobError} open={activityOpen} ontoggle={() => showActivity(!activityOpen)} />
       </div>
     </div>
+    {#if activityOpen}
+      <div class="drawer-slot" id="activity-drawer">
+        <ActivityDrawer bookId={id} {runs} onaction={jobAction} onclose={closeActivity} />
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -223,10 +254,29 @@
   .workspace {
     display: grid;
     --gutter: 2rem;
+    --drawer-w: 26rem;
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;
     height: 100%;
     min-height: 0;
+    position: relative;
+  }
+  /* The activity drawer sits beside the step, the full height of the window. */
+  .workspace.with-activity {
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--drawer-w);
+  }
+  .drawer-slot {
+    grid-column: 3;
+    grid-row: 1 / span 3;
+    min-height: 0;
+    min-width: 0;
+  }
+  .activity-button {
+    margin-left: auto;
+  }
+  .count {
+    background: var(--attention-soft);
+    color: var(--attention);
   }
   .side {
     grid-row: 1 / span 3;
@@ -266,6 +316,9 @@
   }
   .main {
     overflow-y: auto;
+    /* A classic scrollbar takes its width from the column, and the breadcrumb and the bar share it
+       (they hold the same gutter), so that the three stay in line. */
+    scrollbar-gutter: stable;
     /* The step's footer is sticky at the bottom: a control that takes the focus is scrolled clear
        of it, not left under it (WCAG 2.4.11). A little more than the footer's height. */
     scroll-padding-bottom: 7rem;
@@ -280,11 +333,6 @@
     border-top: 1px solid var(--line);
     background: var(--surface);
     padding-inline: var(--gutter);
-  }
-  /* the bar's own side padding is the gutter above, so its text starts where the column does */
-  .bottom :global(.bar),
-  .bottom :global(.runs-wrap) {
-    padding-inline: 0;
   }
   .center {
     grid-column: 1 / -1;
@@ -302,6 +350,15 @@
     }
     .crumbs-row {
       padding-top: 0.6rem;
+    }
+    /* Too narrow for both: the drawer covers the step, the sidebar stays. */
+    .workspace.with-activity {
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    }
+    .drawer-slot {
+      position: absolute;
+      inset: 0 0 0 var(--sidebar-w);
+      z-index: 5;
     }
     .main {
       padding-top: 0.75rem;

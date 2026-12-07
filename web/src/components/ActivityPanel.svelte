@@ -1,58 +1,61 @@
 <script lang="ts">
-  import { SvelteSet } from 'svelte/reactivity'
+  import { onDestroy } from 'svelte'
+  import { endNotice, hasUnclear, isGoing, RUN_WORDS } from '../lib/activity'
   import type { JobAction, JobRun } from '../lib/types'
 
+  // The one-line bar under every step: what runs now and how far it is, and, for a few seconds when a
+  // run ends, a word about it. The runs' history is in the activity drawer, which the button opens.
   let {
     runs,
     onaction,
     error = null,
-    open = $bindable(false),
+    open = false,
+    ontoggle,
   }: {
     runs: JobRun[]
     onaction: (action: JobAction, runId: string) => void
     error?: string | null
-    /** The list of runs is shown under the one-line bar. */
+    /** The drawer is open (the button then hides it). */
     open?: boolean
+    ontoggle?: () => void
   } = $props()
 
+  const NOTICE_MS = 6000
+
   const live = (run: JobRun) => run.state === 'running' || run.state === 'pending'
-  const going = (run: JobRun) => live(run) || run.state === 'paused'
-  const unclear = (run: JobRun) => (run.unknown ?? 0) > 0 && !live(run)
-  const ended = (run: JobRun) => run.state === 'complete' || run.state === 'cancelled'
-  const STATE_WORDS: Record<string, string> = {
-    pending: 'Waiting',
-    running: 'Running',
-    paused: 'Paused',
-    cancelled: 'Cancelled',
-    complete: 'Finished',
-    failed: 'Failed',
-    unknown: 'Needs your review',
-  }
 
-  // Runs seen going while this book is open. One of them that finishes stays in view; a run that
-  // had finished before (in another step, an hour ago) waits behind the "N finished" toggle.
-  const seen = new SvelteSet<string>()
-  $effect.pre(() => {
-    for (const run of runs) if (going(run)) seen.add(run.run_id)
+  // A run that was going and has ended is told once, here. Runs already over when the bar appears
+  // are not news.
+  let notice = $state<string | null>(null)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const before = new Map<string, boolean>()
+  $effect(() => {
+    for (const run of runs) {
+      const was = before.get(run.run_id)
+      before.set(run.run_id, isGoing(run))
+      const text = was && !isGoing(run) ? endNotice(run) : null
+      if (text) {
+        notice = text
+        clearTimeout(timer)
+        timer = setTimeout(() => (notice = null), NOTICE_MS)
+      }
+    }
   })
-  let showFinished = $state(false)
+  onDestroy(() => clearTimeout(timer))
 
-  const older = $derived(runs.filter((r) => ended(r) && !seen.has(r.run_id) && !unclear(r)))
-  const shown = $derived(runs.filter((r) => !older.includes(r)))
-  // What the bar is about: what runs now, else what is waiting for the author, else what just ended.
+  // What the bar is about: what runs now, else what is waiting for the author.
   const lead = $derived(
     runs.find((r) => r.state === 'running') ??
       runs.find((r) => r.state === 'pending') ??
       runs.find((r) => r.state === 'paused') ??
-      runs.findLast((r) => r.state === 'failed' || r.state === 'unknown' || unclear(r)) ??
-      runs.findLast((r) => ended(r) && seen.has(r.run_id)) ??
+      runs.findLast((r) => r.state === 'failed' || r.state === 'unknown' || hasUnclear(r)) ??
       null,
   )
-  const others = $derived(runs.filter((r) => r !== lead && (going(r) || r.state === 'failed' || unclear(r))).length)
+  const others = $derived(runs.filter((r) => r !== lead && (isGoing(r) || r.state === 'failed' || hasUnclear(r))).length)
 </script>
 
 {#snippet buttons(run: JobRun)}
-  {#if going(run)}
+  {#if isGoing(run)}
     {#if run.state === 'paused'}
       <button type="button" class="btn small" onclick={() => onaction('resume', run.run_id)}>Resume</button>
     {:else}
@@ -60,68 +63,35 @@
     {/if}
     <button type="button" class="btn small danger" onclick={() => onaction('cancel', run.run_id)}>Cancel</button>
   {/if}
-  {#if unclear(run)}
+  {#if hasUnclear(run)}
     <button type="button" class="btn small" onclick={() => onaction('retry-unknown', run.run_id)}>Try again</button>
   {/if}
 {/snippet}
 
-{#snippet row(run: JobRun)}
-  <li class="row" class:failed={run.state === 'failed'}>
-    <strong class="label" title={run.label}>{run.label}</strong>
-    <span class="badge" class:attention={run.state === 'failed' || run.state === 'unknown'}>{STATE_WORDS[run.state] ?? run.state}</span>
-    <span class="progress">
-      <progress max={Math.max(run.total, 1)} value={run.done} aria-label="{run.label} progress"></progress>
-      <span>{run.done} of {run.total} done</span>
-    </span>
-    <span class="tools">{@render buttons(run)}</span>
-    {#if run.current && going(run)}<span class="muted more">{run.current}</span>{/if}
-    {#if run.error}<p class="error more">{run.error}</p>{/if}
-    {#if unclear(run)}
-      <p class="muted more">{run.unknown} may or may not have been made. Trying again may be charged again.</p>
-    {/if}
-  </li>
-{/snippet}
-
-<section class="activity" aria-label="Activity">
-  <h2 class="visually-hidden">Activity</h2>
+<section class="activity" aria-label="Activity summary">
   <div class="bar">
+    <p class="notice" aria-live="polite" data-testid="activity-notice">{#if notice}{notice}{/if}</p>
     <p class="line" aria-live="polite">
       {#if lead}
         <strong>{lead.label}</strong>
-        {#if going(lead)}
+        {#if isGoing(lead)}
           <span>{lead.done} of {lead.total} done</span>
           {#if lead.state === 'paused'}<span class="badge">Paused</span>{/if}
-          {#if lead.current}<span class="muted current">{lead.current}</span>{/if}
+          {#if lead.current && live(lead)}<span class="muted current">{lead.current}</span>{/if}
         {:else}
-          <span class="badge" class:attention={lead.state === 'failed' || lead.state === 'unknown'}>{STATE_WORDS[lead.state] ?? lead.state}</span>
+          <span class="badge" class:attention={lead.state === 'failed' || lead.state === 'unknown'}>{RUN_WORDS[lead.state] ?? lead.state}</span>
           {#if lead.error}<span class="error current">{lead.error}</span>{/if}
         {/if}
         {#if others > 0}<span class="muted">{' · '}{others} more</span>{/if}
-      {:else}
+      {:else if !notice}
         <span class="muted">Nothing is running.</span>
       {/if}
     </p>
-    {#if lead && !open}<span class="tools">{@render buttons(lead)}</span>{/if}
-    <button type="button" class="btn small quiet toggle" aria-expanded={open} onclick={() => (open = !open)}>
+    {#if lead}<span class="tools">{@render buttons(lead)}</span>{/if}
+    <button type="button" class="btn small quiet toggle" aria-expanded={open} onclick={() => ontoggle?.()}>
       {open ? 'Hide activity' : 'Show all activity'}
     </button>
   </div>
-  {#if open}
-    <div class="runs-wrap">
-      <ul class="runs" aria-label="Runs">
-        {#each shown as run (run.run_id)}{@render row(run)}{/each}
-        {#if showFinished}
-          {#each older as run (run.run_id)}{@render row(run)}{/each}
-        {/if}
-      </ul>
-      {#if shown.length === 0 && !showFinished}<p class="muted empty">Nothing is running.</p>{/if}
-      {#if older.length > 0}
-        <button type="button" class="btn small quiet" aria-expanded={showFinished} onclick={() => (showFinished = !showFinished)}>
-          {older.length} finished
-        </button>
-      {/if}
-    </div>
-  {/if}
   {#if error}<p class="error alert" role="alert">{error}</p>{/if}
 </section>
 
@@ -129,13 +99,24 @@
   .activity {
     display: grid;
   }
+  /* The column that holds the bar gives it its sides: its text starts and its last button ends at
+     the column's edges, like the step above. */
   .bar {
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    padding: 0.35rem 1.25rem;
+    padding-block: 0.35rem;
     min-height: 2.6rem;
     min-width: 0;
+  }
+  .notice {
+    margin: 0;
+    font-size: 0.9rem;
+    font-weight: 650;
+    color: var(--ink);
+  }
+  .notice:empty {
+    display: none;
   }
   .line {
     flex: 1;
@@ -157,63 +138,12 @@
     display: flex;
     gap: 0.4rem;
   }
-  .runs-wrap {
-    border-top: 1px solid var(--line);
-    padding: 0.4rem 1.25rem 0.6rem;
-    display: grid;
-    gap: 0.4rem;
-    justify-items: start;
-  }
-  .runs {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    width: 100%;
-    max-height: 30vh;
-    overflow-y: auto;
-    display: grid;
-    gap: 0.35rem;
-  }
-  /* Fixed columns: the label, the state, the progress and the buttons line up from row to row. */
-  .row {
-    display: grid;
-    grid-template-columns: minmax(8rem, 16rem) 8.5rem minmax(10rem, 15rem) auto;
-    gap: 0.25rem 1rem;
-    align-items: center;
-    font-size: 0.9rem;
-  }
-  .label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .badge {
-    justify-self: start;
-  }
-  .progress {
-    display: flex;
-    gap: 0.6rem;
-    align-items: center;
-  }
-  progress {
-    width: 6rem;
-    accent-color: var(--accent);
-  }
-  .more {
-    grid-column: 1 / -1;
-    margin: 0;
-    font-size: 0.85rem;
-  }
-  .empty {
-    margin: 0;
-    font-size: 0.9rem;
-  }
   .error {
     color: var(--danger);
   }
   .alert {
     margin: 0;
-    padding: 0 1.25rem 0.5rem;
+    padding-bottom: 0.5rem;
     font-size: 0.9rem;
   }
 </style>
