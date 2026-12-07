@@ -811,3 +811,122 @@ describe('One primary action', () => {
     expect(window.location.hash).toBe('#/book/moon-rabbit/layout')
   })
 })
+
+describe('Places and things in a picture', () => {
+  const garden = { id: 'garden', name: 'Garden', kind: 'place' as const, description: 'A garden', photos: [] as string[], use_photos_with_openai: false }
+  const teddy = { ...garden, id: 'teddy', name: 'Teddy', kind: 'thing' as const }
+  const withPlaces = (): BookPayload => {
+    const payload = book()
+    payload.spec.places = [garden, teddy]
+    return payload
+  }
+  const one = (over: Partial<IllustrationInfo> = {}) =>
+    view({
+      illustrations: [ill('ill-1-1', 'Page 1', { status: 'fresh', selected: chosen('a'), candidate_count: 1, places: [], reference_detail: 'full', needed: 2, limit: 6, ...over })],
+    })
+  const lists = () => ({ 'illustration/ill-1-1': candidates('illustration/ill-1-1', ['a'], 'a') })
+
+  function open(current: IllustrationsView) {
+    serve(current, lists())
+    const onbook = vi.fn()
+    render(Illustrations, { bookId: 'moon-rabbit', book: withPlaces(), runs: [], onbook })
+    return onbook
+  }
+  const detail = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    return screen.findByRole('region', { name: 'Page 1 in detail' })
+  }
+
+  it('toggles a place on a picture', async () => {
+    open(one({ places: ['teddy'] }))
+    const where = await detail()
+    const chips = within(where).getByRole('group', { name: 'Who and what is in it' })
+    expect(within(chips).getByRole('button', { name: 'Garden' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(chips).getByRole('button', { name: 'Teddy' })).toHaveAttribute('aria-pressed', 'true')
+    vi.mocked(api.put).mockResolvedValue(one({ places: ['teddy', 'garden'] }))
+    await userEvent.click(within(chips).getByRole('button', { name: 'Garden' }))
+    expect(within(chips).getByRole('button', { name: 'Garden' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(within(where).getByRole('button', { name: 'Generate more' })) // saves the edit first
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/ill-1-1', { places: ['teddy', 'garden'] })
+    // and off again
+    await userEvent.click(within(chips).getByRole('button', { name: 'Teddy' }))
+    expect(within(chips).getByRole('button', { name: 'Teddy' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('names the cast and the places in one group, with the cast first', async () => {
+    open(one())
+    const where = await detail()
+    const group = within(where).getByRole('group', { name: 'Who and what is in it' })
+    expect(within(group).getByRole('combobox', { name: 'Outfit of Max' })).toBeInTheDocument()
+    expect(within(group).getAllByRole('button', { name: /^(Garden|Teddy)$/ })).toHaveLength(2)
+  })
+
+  it('shows how many reference images a picture uses against what the engine takes', async () => {
+    open(one({ needed: 5, limit: 6 }))
+    const where = await detail()
+    expect(within(where).getByText('Uses 5 of 6 reference images')).toBeInTheDocument()
+    expect(within(where).queryByRole('alert')).not.toBeInTheDocument()
+    expect(within(where).queryByRole('button', { name: /one image per character/ })).not.toBeInTheDocument()
+  })
+
+  it('shows Uses 7 of 6 as a warning with a one-click lighter mode that saves reference_detail light', async () => {
+    open(one({ needed: 7, limit: 6, cast: [{ character_id: 'max', outfit: 'everyday' }] }))
+    const where = await detail()
+    const warning = within(where).getByRole('alert')
+    expect(warning).toHaveTextContent('Uses 7 of 6 reference images')
+    vi.mocked(api.put).mockResolvedValue(one({ needed: 3, limit: 6, reference_detail: 'light' }))
+    await userEvent.click(within(warning).getByRole('button', { name: 'Use one image per character for this picture' }))
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/ill-1-1', { reference_detail: 'light' })
+    expect(await within(where).findByText('Uses 3 of 6 reference images')).toBeInTheDocument()
+    expect(within(where).queryByRole('alert')).not.toBeInTheDocument()
+    // and a way back to the full set
+    expect(within(where).getByText(/one image per character/)).toBeInTheDocument()
+    vi.mocked(api.put).mockResolvedValue(one({ needed: 5, limit: 6, reference_detail: 'full' }))
+    await userEvent.click(within(where).getByRole('button', { name: 'Use all the images of each character again' }))
+    expect(api.put).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/ill-1-1', { reference_detail: 'full' })
+  })
+
+  it('says what is left to do when the lighter mode is already on and it is still too much', async () => {
+    open(one({ needed: 8, limit: 6, reference_detail: 'light' }))
+    const where = await detail()
+    const warning = within(where).getByRole('alert')
+    expect(warning).toHaveTextContent('Uses 8 of 6 reference images')
+    expect(warning).toHaveTextContent('Take a character, place or thing out of this picture')
+    expect(within(warning).queryByRole('button', { name: 'Use one image per character for this picture' })).not.toBeInTheDocument()
+  })
+
+  it('does not warn when the engine cannot be read, and does not say "of"', async () => {
+    open(one({ needed: 9, limit: null }))
+    const where = await detail()
+    expect(within(where).getByText('Uses 9 reference images')).toBeInTheDocument()
+    expect(within(where).queryByRole('alert')).not.toBeInTheDocument()
+    expect(within(where).queryByRole('button', { name: /one image per character/ })).not.toBeInTheDocument()
+  })
+
+  it('names a place or thing in the going-back banner', async () => {
+    const stale = view({
+      illustrations: [ill('ill-1-1', 'Page 1', { status: 'stale', selected: chosen('a'), candidate_count: 1, stale_reason: 'The look of Garden changed after this picture was made.' })],
+      stale_by: { garden: ['ill-1-1'] },
+    })
+    serve(stale, lists())
+    render(Illustrations, { bookId: 'moon-rabbit', book: withPlaces(), runs: [], onbook: vi.fn() })
+    expect(await screen.findByRole('region', { name: 'Out of date pictures' })).toHaveTextContent("1 picture was drawn with Garden's old look.")
+  })
+
+  it('lists the pictures that are over budget before a batch, and does not offer to make them', async () => {
+    const current = view({
+      illustrations: [
+        ill('ill-1-1', 'Page 1', { needed: 7, limit: 6 }),
+        ill('ill-2-1', 'Page 2', { needed: 3, limit: 6 }),
+      ],
+    })
+    serve(current)
+    render(Illustrations, { bookId: 'moon-rabbit', book: withPlaces(), runs: [], onbook: vi.fn() })
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1', 'ill-2-1'], scenes: 2, requests: 6, over_budget: ['ill-1-1'] }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Page 1')
+    expect(within(dialog).queryByText('Page 2', { selector: 'li' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Make 6 images' })).toBeDisabled()
+  })
+})

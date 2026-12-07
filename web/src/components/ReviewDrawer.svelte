@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import type { BookPayload, Character, IllustrationInfo, IllustrationsView, JobRun } from '../lib/types'
+  import type { BookPayload, Character, IllustrationInfo, IllustrationsView, JobRun, Place } from '../lib/types'
   import IllustrationDetail from './IllustrationDetail.svelte'
 
   // Going through the pictures one by one: the picture's versions with the words printed with it,
@@ -12,6 +12,7 @@
     items,
     openId = $bindable(),
     characters,
+    places = [],
     readOnly,
     runs,
     onbook,
@@ -26,6 +27,8 @@
     /** The picture shown. */
     openId: string | null
     characters: Character[]
+    /** The book's places and things. */
+    places?: Place[]
     readOnly: boolean
     runs: JobRun[]
     onbook: (payload: BookPayload) => void
@@ -180,6 +183,7 @@
         {bookId}
         info={current}
         {characters}
+        {places}
         {readOnly}
         {runs}
         {onbook}

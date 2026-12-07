@@ -15,6 +15,7 @@
     IllustrationInfo,
     IllustrationsView,
     JobRun,
+    Place,
   } from '../lib/types'
   import CandidateGrid from './CandidateGrid.svelte'
 
@@ -22,6 +23,7 @@
     bookId,
     info,
     characters,
+    places = [],
     readOnly,
     runs,
     onbook,
@@ -34,6 +36,8 @@
     bookId: string
     info: IllustrationInfo
     characters: Character[]
+    /** The places and things the book declares: any of them can be put in the picture. */
+    places?: Place[]
     readOnly: boolean
     runs: JobRun[]
     onbook: (payload: BookPayload) => void
@@ -69,21 +73,27 @@
   // svelte-ignore state_referenced_locally
   let cast = $state<CastMember[]>(info.cast.map((m) => ({ ...m })))
   // svelte-ignore state_referenced_locally
+  let placeIds = $state<string[]>([...(info.places ?? [])])
+  // svelte-ignore state_referenced_locally
   let savedDescription = info.description
   // svelte-ignore state_referenced_locally
   let savedCast = JSON.stringify(info.cast)
+  // svelte-ignore state_referenced_locally
+  let savedPlaces = JSON.stringify(info.places ?? [])
 
   const descriptionMissing = $derived(description.trim() === '')
 
   const edits = createAutosave(async () => {
     if (description.trim() === '') return false // stays on screen until there is something to save
-    const body: { description?: string; cast?: CastMember[] } = {}
+    const body: { description?: string; cast?: CastMember[]; places?: string[] } = {}
     if (description !== savedDescription) body.description = description
     if (JSON.stringify(cast) !== savedCast) body.cast = cast
+    if (JSON.stringify(placeIds) !== savedPlaces) body.places = placeIds
     if (Object.keys(body).length === 0) return
     const next = await api.put<IllustrationsView>(`${base}/illustrations/${encodeURIComponent(info.id)}`, body)
     savedDescription = description
     savedCast = JSON.stringify(cast)
+    savedPlaces = JSON.stringify(body.places ?? placeIds)
     onview(next)
     if (next.book) onbook(next.book)
   })
@@ -92,13 +102,15 @@
 
   // The server's version arrives (after a reload, a replan): take it unless an edit is waiting.
   $effect(() => {
-    const incoming = { description: info.description, cast: JSON.stringify(info.cast) }
+    const incoming = { description: info.description, cast: JSON.stringify(info.cast), places: JSON.stringify(info.places ?? []) }
     if (get(edits.state) !== 'saved') return
-    if (incoming.description !== savedDescription || incoming.cast !== savedCast) {
+    if (incoming.description !== savedDescription || incoming.cast !== savedCast || incoming.places !== savedPlaces) {
       description = incoming.description
       cast = info.cast.map((m) => ({ ...m }))
+      placeIds = [...(info.places ?? [])]
       savedDescription = incoming.description
       savedCast = incoming.cast
+      savedPlaces = incoming.places
     }
   })
 
@@ -205,6 +217,25 @@
     edits.schedule()
   }
 
+  function togglePlace(id: string): void {
+    placeIds = placeIds.includes(id) ? placeIds.filter((p) => p !== id) : [...placeIds, id]
+    edits.schedule()
+  }
+
+  // The reference budget: how many pictures the engine is given for this one. "light" sends one
+  // image per character. It is saved at once (the edits waiting go first), not with the typing.
+  const needed = $derived(info.needed ?? null)
+  const limit = $derived(info.limit ?? null)
+  const light = $derived(info.reference_detail === 'light')
+  const overBudget = $derived(needed !== null && limit !== null && needed > limit)
+  const setDetail = (detail: 'full' | 'light') =>
+    act.run(async () => {
+      if (!(await flush())) return
+      const next = await api.put<IllustrationsView>(`${base}/illustrations/${encodeURIComponent(info.id)}`, { reference_detail: detail })
+      onview(next)
+      if (next.book) onbook(next.book)
+    })
+
   const nameOf = (id: string) => characters.find((c) => c.id === id)?.name ?? id
   const outfitsOf = (id: string) => Object.keys(characters.find((c) => c.id === id)?.outfits ?? {})
   const absent = $derived(characters.filter((c) => !cast.some((m) => m.character_id === c.id)))
@@ -278,7 +309,7 @@
       <p class="muted hint">In English. Changing this makes this picture out of date, and only this one.</p>
     </div>
     <fieldset class="cast" disabled={readOnly}>
-      <legend>Who is in it</legend>
+      <legend>Who and what is in it</legend>
       {#each cast as member, i (member.character_id + i)}
         <div class="member">
           <strong>{nameOf(member.character_id)}</strong>
@@ -304,7 +335,46 @@
           </select>
         </div>
       {/if}
+      {#if places.length > 0}
+        <div class="things" role="group" aria-label="Places and things">
+          {#each places as place (place.id)}
+            <button type="button" class="chip" aria-pressed={placeIds.includes(place.id)} onclick={() => togglePlace(place.id)}>
+              {place.name}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </fieldset>
+    {#if needed !== null}
+      {#if overBudget}
+        <div class="banner warning budget" role="alert">
+          <strong>Uses {needed} of {limit} reference images</strong>
+          <span>
+            The picture engine takes {limit}, so this picture cannot be made as it is.
+            {#if light}
+              Take a character, place or thing out of this picture.
+            {:else if cast.length > 0}
+              Use one image per character, or take a character, place or thing out of this picture.
+            {:else}
+              Take a place or thing out of this picture.
+            {/if}
+          </span>
+          {#if !light && cast.length > 0}
+            <button type="button" class="btn small" {disabled} onclick={() => setDetail('light')}>Use one image per character for this picture</button>
+          {/if}
+        </div>
+      {:else}
+        <p class="muted budget-line">
+          <span>{limit === null ? `Uses ${needed} reference images` : `Uses ${needed} of ${limit} reference images`}</span>
+          {#if light}<span>Using one image per character for this picture.</span>{/if}
+        </p>
+      {/if}
+      {#if light}
+        <p class="budget-line">
+          <button type="button" class="btn small quiet" {disabled} onclick={() => setDetail('full')}>Use all the images of each character again</button>
+        </p>
+      {/if}
+    {/if}
   </div>
 </section>
 
@@ -378,6 +448,43 @@
     grid-template-columns: 8rem minmax(0, 14rem) auto;
     gap: 0.6rem;
     align-items: center;
+  }
+  .things {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding-top: var(--space-1);
+  }
+  .chip {
+    padding: 0.3rem 0.8rem;
+    border-radius: 999px;
+    border: 1px solid var(--input-border);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .chip[aria-pressed='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .chip:disabled {
+    cursor: not-allowed;
+  }
+  .budget {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+  }
+  .budget-line {
+    margin: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    font-size: 0.9rem;
   }
   .member.add {
     grid-template-columns: minmax(0, 14rem);

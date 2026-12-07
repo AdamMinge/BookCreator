@@ -12,6 +12,7 @@
   import { message } from '../../lib/errors'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
+  import { findSubject } from '../../lib/subjects'
   import { createViewSync, settleLater } from '../../lib/viewSync'
   import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
 
@@ -146,7 +147,7 @@
       await load()
     })
 
-  const nameOf = (id: string) => book.spec.characters.find((c) => c.id === id)?.name ?? id
+  const nameOf = (id: string) => findSubject(book, id)?.name ?? id
 
   const scenes = $derived((view?.illustrations ?? []).filter((i) => i.kind === 'scene'))
   const pilotMade = $derived((view?.pilot.ids.length ?? 0) > 0)
@@ -170,6 +171,12 @@
   const namedCount = $derived(staleIds.filter((id) => subjects.some((s) => staleBy?.[s]?.includes(id))).length)
 
   const all = $derived(view?.illustrations ?? [])
+  // What the batch dialog needs to name the pictures that are over the reference budget, and to
+  // know whether the engine's limit could be read at all (it is never said to fit when it could not).
+  const names = $derived(Object.fromEntries(all.map((i) => [i.id, i.name])))
+  const budgetKnown = $derived(
+    !confirm || all.filter((i) => confirm?.estimate.ids.includes(i.id)).some((i) => i.limit !== null && i.limit !== undefined),
+  )
   const chosenCount = $derived(all.filter((i) => i.status === 'fresh' || i.status === 'accepted').length)
   const needing = $derived(all.filter((i) => (i.status === 'missing' && i.candidate_count > 0) || i.status === 'stale').map((i) => i.id))
   const pilotNeeding = $derived(needing.filter((id) => view?.pilot.ids.includes(id)))
@@ -261,6 +268,7 @@
         {bookId}
         items={view.illustrations}
         characters={book.spec.characters}
+        places={book.spec.places}
         {readOnly}
         {runs}
         {onbook}
@@ -280,7 +288,7 @@
 </section>
 
 {#if confirm}
-  <BatchConfirm estimate={confirm.estimate} skipPilot={confirm.skipPilot} onchoose={decided} />
+  <BatchConfirm estimate={confirm.estimate} skipPilot={confirm.skipPilot} {names} {budgetKnown} onchoose={decided} />
 {/if}
 
 <style>
