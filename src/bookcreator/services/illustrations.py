@@ -14,7 +14,7 @@ mark holds only while the pilot scenes and their characters are as they were.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -32,6 +32,7 @@ from bookcreator.core.validate import validate_plan
 from bookcreator.images import prompts
 from bookcreator.images.base import Capabilities, GenerationError, ImageRequest
 from bookcreator.images.budget import reference_budget
+from bookcreator.images.checker import cast_entries
 from bookcreator.images.engine_options import declared_capabilities
 from bookcreator.jobs.queue import ImageWork, JobError, JobRunning
 from bookcreator.services import Conflict, NotFound, OpenBook, locked
@@ -363,8 +364,9 @@ def _build_requests(
     book: OpenBook, chosen: list[Illustration], plan: PagePlan
 ) -> tuple[list[ImageRequest], Capabilities]:
     """Every picture's request, built before any is queued, with what the image engine takes.
-    Blocking (it reads the plan, photos and reference images), so callers run it off the event
-    loop."""
+    Each carries its illustration id and, for the picture checker, its cast
+    (`options["check_cast"]`: `CastEntry` fields). Blocking (it reads the plan, photos and
+    reference images), so callers run it off the event loop."""
     queue = book.require_queue()
     try:
         capabilities = queue.capabilities()
@@ -375,13 +377,14 @@ def _build_requests(
     requests = []
     for illustration in chosen:  # all of them, before any is queued
         try:
-            requests.append(
-                prompts.scene_request(
-                    store.spec, store, illustration.id, capabilities=capabilities, view=view
-                )
+            request = prompts.scene_request(
+                store.spec, store, illustration.id, capabilities=capabilities, view=view
             )
         except BookError as exc:
             raise BookError(f"{_label(plan, illustration)}: {exc}") from None
+        request.options["illustration_id"] = illustration.id
+        request.options["check_cast"] = [asdict(e) for e in cast_entries(store.spec, illustration)]
+        requests.append(request)
     return requests, capabilities
 
 

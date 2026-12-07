@@ -1112,3 +1112,43 @@ def test_the_list_carries_versions_page_text_and_what_is_being_made(book):
         gated.proceed.set()
         wait(book)
     assert {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}["ill-3-1"]["making"] is False
+
+
+# ------------------------------------------------------------------ the picture check
+
+
+def test_batch_requests_carry_the_illustration_and_its_cast_for_the_checker(book, provider):
+    from bookcreator.images.checker import CastEntry, cast_entries
+
+    run(illustrations.generate(book, ["ill-2-1", "back-cover"], 1))
+    wait(book)
+    by_id = {r.options["illustration_id"]: r for r in provider.requests}
+    plan = book.store.current_plan()
+    scene = next(i for i in plan.illustrations if i.id == "ill-2-1")
+    expected = [e.__dict__ for e in cast_entries(book.store.spec, scene)]
+    assert by_id["ill-2-1"].options["check_cast"] == expected
+    assert [CastEntry(**e).name for e in expected] == ["Max", "Zoe", "Rosa"]
+    assert all(CastEntry(**e).kind == "human" for e in expected)
+    assert by_id["back-cover"].options["check_cast"] == []  # the back cover is checked too (nobody in it)
+
+
+def test_a_batch_is_checked_by_the_fake_checker_when_the_engine_is_ready(book, provider):
+    from bookcreator.testing.fake_providers import FakeLocalEngine, fake_checker
+
+    checker = fake_checker({"ill-1-1": [{"status": "failed", "problems": ["1 extra person"]},
+                                        {"status": "passed", "problems": []}]})  # fmt: skip
+    book.ctx.engine = FakeLocalEngine(installed=True)
+    book.ctx.checker_factory = lambda: checker
+    run_id = run(illustrations.generate(book, ["ill-1-1", "ill-2-1"], 1))
+    wait(book)
+    assert provider.calls == 3  # one remake
+    for iid, tries in (("ill-1-1", 2), ("ill-2-1", 1)):
+        [kept] = book.store.candidates(f"illustration/{iid}")
+        assert kept.metadata["check"] == {"status": "passed", "problems": [], "tries": tries}
+    assert book.queue.details(run_id)["run"]["state"] == "complete"
+
+    book.ctx.prefs.check_pictures = False  # turned off: the next batch behaves as before
+    run(illustrations.generate(book, ["ill-3-1"], 1))
+    wait(book)
+    [made] = book.store.candidates("illustration/ill-3-1")
+    assert "check" not in made.metadata

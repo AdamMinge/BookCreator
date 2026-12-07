@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from bookcreator.jobs.records import FINAL_STATES, Item, Run
+from bookcreator.jobs.records import FINAL_STATES, MAX_TRIES, Item, Run
 
-TimelineKind = Literal["started", "paused", "resumed", "cancelled", "finished", "failed", "unknown"]
+TimelineKind = Literal["started", "phase", "paused", "resumed", "cancelled", "finished", "failed", "unknown"]
 
 # The words the queue starts the error of a run that hit its request limit with.
 LIMIT_STOP = "Stopped: this run reached its limit"
@@ -24,11 +24,17 @@ _VIEWS = {"face": "Face", "body": "Full body", "three_quarter": "Three-quarter v
 def timeline(
     events: list[dict[str, Any]], kind: str, count: int, created_at: str
 ) -> list[dict[str, Any]]:
-    """The run's history, oldest first: started, paused, resumed, and how it ended."""
-    started = "Started" if kind == "text" else f"Started ({count} {'picture' if count == 1 else 'pictures'})"
+    """The run's history, oldest first: started, paused, resumed, and how it ended; for a run
+    whose pictures are checked, its phases too ("Making 12 pictures", "Checking 12 pictures",
+    "Remaking 3, try 2 of 3"), as `{"kind": "phase", "phase", "try", "text"}`."""
+    started = "Started" if kind == "text" else f"Started ({count} {_pictures(count)})"
     entries: list[dict[str, Any]] = [{"at": created_at, "kind": "started", "text": started}]
     state = "pending"
     for event in events[1:]:
+        if event.get("event") == "phase":
+            at = event.get("at")
+            entries.append({"at": at if isinstance(at, str) else None, **_phase(event, count)})
+            continue
         if event.get("event") != "run":
             continue
         new, error, at = event.get("state"), event.get("error"), event.get("at")
@@ -37,6 +43,24 @@ def timeline(
         if entry is not None:
             entries.append({"at": at if isinstance(at, str) else None, **entry})
     return entries
+
+
+def _pictures(n: int) -> str:
+    return "picture" if n == 1 else "pictures"
+
+
+def _phase(event: dict[str, Any], count: int) -> dict[str, Any]:
+    phase, tries = str(event.get("phase")), int(event.get("try") or 1)
+    n = int(event.get("count") or count)
+    if phase == "making":
+        text = f"Making {n} {_pictures(n)}"
+    elif phase == "remaking":
+        text = f"Remaking {n}, try {tries} of {MAX_TRIES}"
+    elif tries > 1:
+        text = f"Checking {n}, try {tries} of {MAX_TRIES}"
+    else:
+        text = f"Checking {n} {_pictures(n)}"
+    return {"kind": "phase", "phase": phase, "try": tries, "text": text}
 
 
 def _entry(state: object, error: object, before: str) -> dict[str, str] | None:
@@ -68,7 +92,18 @@ def item_view(run: Run, item: Item) -> dict[str, Any]:
         "state": item.state,
         "error": item.error,
         "open": _open(run, item),
+        "check": _check(run, item),
     }
+
+
+def _check(run: Run, item: Item) -> dict[str, Any] | None:
+    """The picture check of the item's kept try: its result, "not_checked" for a picture of a
+    checked run that was made but not (yet) checked, None when there is nothing to check."""
+    if item.check is not None:
+        return dict(item.check)
+    if run.check and item.checkable and item.state == "complete":
+        return {"status": "not_checked", "problems": [], "tries": max(item.tries, 1)}
+    return None
 
 
 def _subject_step(run: Run) -> Literal["characters", "places"] | None:

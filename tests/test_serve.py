@@ -72,3 +72,23 @@ def test_the_fake_pictures_take_as_long_as_the_delay_file_says(tmp_path):
     delay_file.unlink()
     assert provider.delay == 0.0
     assert ctx.image_factory(None, None) is provider  # numbering of versions never repeats
+
+
+def test_the_e2e_server_checks_pictures_with_the_fake_checker_and_its_answers_file(tmp_path):
+    import json
+
+    from bookcreator.images.checker import CheckResult
+    from bookcreator.testing.fake_providers import CHECK_ANSWERS_FILE, FakePictureChecker
+
+    ctx = serve.build_context(tmp_path)
+    try:
+        assert ctx.picture_checker() is None  # the fake engine is not installed yet
+        ctx.engine.install()
+        checker = ctx.picture_checker()
+        assert isinstance(checker, FakePictureChecker) and ctx.picture_checker() is checker
+        picture = tmp_path / "images" / "ill-1" / "c1.png"
+        assert checker.check(picture, []) == CheckResult("passed", [])
+        (tmp_path / CHECK_ANSWERS_FILE).write_text(json.dumps({"ill-1": {"status": "failed", "problems": ["x"]}}))
+        assert checker.check(picture, []) == CheckResult("failed", ["x"])
+    finally:
+        ctx.shutdown()

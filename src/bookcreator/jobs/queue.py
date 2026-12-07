@@ -12,6 +12,22 @@ Money and the author's choices come first:
     automatically, only by `retry_unknown`;
   * results become candidates and are never selected; a result whose inputs changed while it was
     being made is still kept (it simply reads as stale).
+
+The picture check. When the run starts, `checker_factory` says whether its new scene and cover
+pictures are checked (None: not, and the run behaves as before). If they are, a batch goes in
+phases, one model on the graphics card at a time:
+
+  1. making: every item is made, as before; each picture is stored at once, marked "not_checked";
+  2. checking: the picture provider is released, then each new picture is checked, one at a time;
+  3. remaking: the checker is released, and each version that failed is made again (a new seed;
+     a remake is a request like any other, under the run's limit); then 2 runs on those. A
+     version has at most `MAX_TRIES` tries. It keeps the try with the fewest problems (passed and
+     "unsure" before failed; on a tie, the latest) and the others are deleted, except one the
+     author chose meanwhile, which stays, marked with its own result.
+
+Pause stops before the next check or remake, and resume goes on from there. Cancel leaves the
+versions not checked yet "not_checked", and never keeps two tries of a version: a remake that is
+back but not checked is deleted. A check never resumes after the app closed.
 """
 
 from __future__ import annotations
@@ -30,11 +46,14 @@ from typing import Any, Literal, Protocol
 from bookcreator.core.models import Target
 from bookcreator.core.store import BookError, BookStore, atomic_write
 from bookcreator.images.base import GenerationError, ImageProvider, ImageRequest, ImageResult
+from bookcreator.images.checker import CastEntry
 from bookcreator.jobs.details import LIMIT_STOP, item_view, timeline
 from bookcreator.jobs.records import (
     FINAL_STATES,
     JOBS_DIR,
     LIVE_STATES,
+    MAX_TRIES,
+    CheckPhase,
     Item,
     JobState,
     Run,
@@ -63,7 +82,11 @@ UNKNOWN_KEPT = (
     "Not tried again because the run stopped first. It may or may not have been made earlier."
 )
 
+CHECK_FAILED = "The picture could not be checked"
+NOT_CHECKED: dict[str, Any] = {"status": "not_checked", "problems": []}
+
 IntSetting = int | Callable[[], int]
+Action = Literal["make", "check", "remake"]  # what a worker does with an item
 _KEEP: Any = object()  # "leave the run's error as it is"
 
 
@@ -100,6 +123,18 @@ def _release(provider: Any) -> None:
         provider.release()
     except Exception:
         log.warning("Releasing the image provider failed", exc_info=True)
+
+
+def _release_checker(checker: Any) -> None:
+    try:
+        checker.release()
+    except Exception:
+        log.warning("Releasing the picture checker failed", exc_info=True)
+
+
+def _rank(check: dict[str, Any]) -> tuple[int, int]:
+    """Lower is better: a passed or unsure try before a failed one, then fewer problems."""
+    return (1 if check["status"] == "failed" else 0, len(check["problems"]))
 
 
 def _result_metadata(result: ImageResult, request: ImageRequest) -> dict[str, Any]:
@@ -141,10 +176,15 @@ class JobQueue:
         *,
         backoff: tuple[float, ...] = RETRY_BACKOFF,
         before_local_gpu: Callable[[], None] | None = None,
+        checker_factory: Callable[[], Any] | None = None,
     ):
         """`before_local_gpu` is called once per batch, before the first request to a provider
         that runs on this computer's graphics card (`local_gpu`), so the local AI engine can let
-        go of the card first."""
+        go of the card first (and again after the picture checker had it).
+
+        `checker_factory` is asked once when a picture run with scene or cover pictures starts:
+        the picture checker for its new pictures (`check(png, cast, illustration_id=)` and
+        `release()`, see `images.checker.PictureChecker`), or None when they are not checked."""
         self.store = store
         self._factory = provider_factory
         self._hub = hub
@@ -158,6 +198,8 @@ class JobQueue:
         self._provider: Any = None
         self._before_local_gpu = before_local_gpu
         self._gpu_handed_over = False  # `before_local_gpu` was called for this provider
+        self._checker_factory = checker_factory
+        self._checker: Any = None  # the picture checker that may hold the graphics card
         self._releasing = False
         self._stopping = False  # quitting: nothing new starts
         self._interrupted = False  # quitting with "cancel" killed the (local) work in flight
@@ -402,8 +444,11 @@ class JobQueue:
                 return
             self._closed = self._stopping = True
             provider, self._provider = self._provider, None
+            checker, self._checker = self._checker, None
             thread = self._thread
             self._cond.notify_all()
+        if checker is not None:
+            _release_checker(checker)
         if provider is not None:
             interrupt = getattr(provider, "interrupt", None)
             if callable(interrupt):
@@ -448,7 +493,7 @@ class JobQueue:
                     {"run_id": r.run_id, "label": item.label}
                     for r in shown
                     for item in r.items
-                    if item.state == "running"
+                    if item.state == "running" or item.busy
                 ],
                 "errors": [
                     {"run_id": r.run_id, "label": r.label, "error": r.error}
@@ -500,7 +545,12 @@ class JobQueue:
             return False
         if self._closed:
             return True
-        return not self._busy_locked() and self._provider is None and not self._releasing
+        return (
+            not self._busy_locked()
+            and self._provider is None
+            and self._checker is None
+            and not self._releasing
+        )
 
     # ------------------------------------------------------- state and events
 
@@ -520,6 +570,8 @@ class JobQueue:
             run.error = error
         at = self._record(run, {"event": "run", "state": state, "error": run.error})
         run.ended_at = at if state in FINAL_STATES else None
+        if state in FINAL_STATES:
+            self._end_checks_locked(run)
         self._changed(run)
 
     def _set_item_locked(
@@ -566,8 +618,8 @@ class JobQueue:
         """Give a run whose items are all finished its final state."""
         if run.state not in LIVE_STATES and run.state != "paused":
             return
-        if any(item.state in ("pending", "running") for item in run.items):
-            return
+        if any(item.state in ("pending", "running") or item.stage or item.busy for item in run.items):
+            return  # still to make, or to check or remake
         failed = [item for item in run.items if item.state == "failed"]
         if run.count("unknown"):
             self._set_run_locked(run, "unknown", UNKNOWN_RUN)
@@ -592,81 +644,274 @@ class JobQueue:
 
     def _loop(self) -> None:
         while True:
-            idle_provider = None
+            idle_provider = idle_checker = None
             with self._cond:
                 if self._closed:
                     return
                 task = self._next_locked()
                 if task is None:
-                    if self._inflight or self._provider is None or self._busy_locked():
+                    if (
+                        self._inflight
+                        or (self._provider is None and self._checker is None)
+                        or self._busy_locked()
+                    ):
                         self._cond.wait()
                         continue
                     idle_provider, self._provider = self._provider, None
+                    idle_checker, self._checker = self._checker, None
+                    if idle_checker is not None:
+                        self._gpu_handed_over = False
                     self._releasing = True
                 else:
                     self._inflight += 1
-            if idle_provider is not None:
-                _release(idle_provider)  # the batch is over: free the GPU worker or HTTP client
+            if task is None:
+                # the batch is over (or paused): free the GPU worker or HTTP client, and the checker
+                if idle_checker is not None:
+                    _release_checker(idle_checker)
+                if idle_provider is not None:
+                    _release(idle_provider)
                 with self._cond:
                     self._releasing = False
                     self._cond.notify_all()
                 continue
-            run, item = task
+            run, item, action = task
             threading.Thread(
-                target=self._work, args=(run, item), name="bookcreator-job-item", daemon=True
+                target=self._work, args=(run, item, action), name="bookcreator-job-item", daemon=True
             ).start()
 
-    def _next_locked(self) -> tuple[Run, Item] | None:
-        """The next item to start, if any may start now. Runs go strictly one after another."""
+    def _next_locked(self) -> tuple[Run, Item, Action] | None:
+        """The next item to start, and what to do with it, if any may start now. Runs go strictly
+        one after another; a run's checks and remakes come after all its items are made, one at
+        a time."""
         if self._stopping:
             return None
         for run in self._runs.values():
             if run.state not in LIVE_STATES:
                 continue
-            running = run.count("running")
+            running = run.count("running") + sum(i.busy for i in run.items)
             item = next((i for i in run.items if i.state == "pending"), None)
+            action: Action = "make"
             if item is None:
                 if running:
                     return None
-                self._settle_locked(run)
-                continue
+                found = self._next_check_locked(run)
+                if found is None:
+                    self._settle_locked(run)
+                    continue
+                item, action = found
             if run.kind == "images":
-                if self._provider is None:
-                    self._gpu_handed_over = False
-                    try:
-                        self._provider = self._factory()
-                    except GenerationError as exc:
-                        self._stop_run_locked(run, exc.message)
-                        continue
-                    except Exception as exc:
-                        log.exception("The image provider could not be created")
-                        self._stop_run_locked(
-                            run, f"The image engine could not start ({type(exc).__name__})."
-                        )
-                        continue
+                self._start_checks_locked(run)
+                if action != "check" and not self._ensure_provider_locked(run):
+                    continue
                 serial = getattr(self._provider, "serial", False)
-                if running >= (1 if serial else _value(self._concurrency)):
+                if action == "make" and running >= (1 if serial else _value(self._concurrency)):
                     return None
             elif running:
                 return None
-            item.state = "running"  # written down as such with the request, right before it
+            if action == "make":
+                item.state = "running"  # written down as such with the request, right before it
+            else:
+                item.busy = True
             if run.state != "running":
                 self._set_run_locked(run, "running", None)
             else:
                 self._changed(run)
-            return run, item
+            return run, item, action
         return None
 
-    def _work(self, run: Run, item: Item) -> None:
+    def _ensure_provider_locked(self, run: Run) -> bool:
+        """Make the image provider if there is none. False (and the run failed) if it cannot be."""
+        if self._provider is not None:
+            return True
+        self._gpu_handed_over = False
+        try:
+            self._provider = self._factory()
+        except GenerationError as exc:
+            self._stop_run_locked(run, exc.message)
+            return False
+        except Exception as exc:
+            log.exception("The image provider could not be created")
+            self._stop_run_locked(run, f"The image engine could not start ({type(exc).__name__}).")
+            return False
+        return True
+
+    # ------------------------------------------------------------ the picture check
+
+    def _start_checks_locked(self, run: Run) -> None:
+        """The first time a picture run starts in this session: ask for its picture checker (the
+        setting is read once, here). A run that started checked says so in its log ("making")."""
+        if run.check_started:
+            return
+        run.check_started = True
+        if run.check is False or self._checker_factory is None or not any(i.checkable for i in run.items):
+            run.check = bool(run.check)
+            return
+        try:
+            run.checker = self._checker_factory()
+        except Exception:
+            log.warning("The picture checker could not be made; pictures are not checked", exc_info=True)
+            run.checker = None
+        if run.check is None:  # a new run (one resumed after a restart keeps what it was)
+            run.check = run.checker is not None
+            if run.check:
+                self._phase_locked(run, "making", 1, len(run.items))
+
+    def _phase_locked(self, run: Run, phase: CheckPhase, tries: int, count: int) -> None:
+        run.phase, run.phase_try = phase, tries
+        self._record(run, {"event": "phase", "phase": phase, "try": tries, "count": count})
+
+    def _next_check_locked(self, run: Run) -> tuple[Item, Action] | None:
+        """The next check or remake of a run whose items are all made. The remakes of a round
+        are all made before their checks start, so the graphics card changes hands once each way."""
+        if run.checker is None:
+            for item in run.items:
+                item.stage = None
+            return None
+        checks = [i for i in run.items if i.stage == "check"]
+        remakes = [i for i in run.items if i.stage == "remake"]
+        if remakes and (run.phase == "remaking" or not checks):
+            tries = min(i.tries for i in remakes) + 1
+            if (run.phase, run.phase_try) != ("remaking", tries):
+                self._phase_locked(run, "remaking", tries, len(remakes))
+            return remakes[0], "remake"
+        if checks:
+            tries = max(i.tries for i in checks)
+            if (run.phase, run.phase_try) != ("checking", tries):
+                self._phase_locked(run, "checking", tries, len(checks))
+            return checks[0], "check"
+        return None
+
+    def _do_check(self, run: Run, item: Item) -> None:
+        """Check the item's newest try (the picture model lets go of the card first)."""
+        with self._cond:
+            if self._closed:
+                return
+            tried = item.trial or item.candidate or ""
+            checker = run.checker
+            provider, self._provider = self._provider, None
+            self._checker = checker
+        if provider is not None:
+            _release(provider)
+        found = self._candidate(item, tried)
+        if found is None:  # deleted meanwhile: nothing to check
+            with self._cond:
+                item.stage = None
+                if item.trial == tried:
+                    item.trial = None
+            return
+        options = (item.request or {}).get("options") or {}
+        illustration_id = options.get("illustration_id") or (item.target or "").partition("/")[2]
+        try:
+            cast = [CastEntry(**entry) for entry in options.get("check_cast") or []]
+            result = checker.check(self.store.path(found.path), cast, illustration_id=illustration_id)
+            check = {"status": result.status, "problems": [str(p) for p in result.problems]}
+            if check["status"] not in ("passed", "failed", "unsure"):
+                raise ValueError(f"unknown check status {check['status']!r}")
+        except GenerationError as exc:
+            check = {"status": "unsure", "problems": [f"{CHECK_FAILED}: {exc.message}"]}
+        except Exception as exc:
+            log.exception("The picture checker failed unexpectedly")
+            check = {"status": "unsure", "problems": [f"{CHECK_FAILED}: {str(exc) or type(exc).__name__}"]}
+        with self._cond:
+            if self._closed:
+                return  # not recorded: it reads "not_checked" on reopen
+            self._record_check_locked(run, item, tried, check)
+
+    def _candidate(self, item: Item, candidate_id: str) -> Any:
+        try:
+            return next((c for c in self.store.candidates(item.target or "") if c.id == candidate_id), None)
+        except BookError:
+            return None
+
+    def _record_check_locked(self, run: Run, item: Item, tried: str, check: dict[str, Any]) -> None:
+        """Keep the better of the kept try and the one just checked; delete the other."""
+        tries = item.tries
+        own = {**check, "tries": tries}
+        loser: tuple[str, dict[str, Any]] | None = None
+        if item.trial != tried or item.check is None or not item.candidate:
+            kept, kept_check, kept_try = tried, own, tries  # the version's first check
+        else:
+            before = {**item.check, "tries": item.kept_try}
+            if _rank(own) <= _rank(before):  # on a tie the latest stays
+                kept, kept_check, kept_try, loser = tried, own, tries, (item.candidate, before)
+            else:
+                kept, kept_check, kept_try, loser = item.candidate, before, item.kept_try, (tried, own)
+        result = {"status": kept_check["status"], "problems": list(kept_check["problems"]), "tries": tries}
+        # written down first: what the log says is kept is what a reopen keeps
+        self._record(run, {"event": "check", "item": item.index, **result, "candidate": kept})
+        item.check, item.candidate, item.kept_try, item.trial = result, kept, kept_try, None
+        self._set_check_locked(item, kept, result)
+        if loser is not None:
+            self._discard_locked(item, loser[0], loser[1])
+        live = run.state in LIVE_STATES or run.state == "paused"
+        item.stage = "remake" if result["status"] == "failed" and tries < MAX_TRIES and live else None
+        self._changed(run)
+
+    def _set_check_locked(self, item: Item, candidate_id: str, check: dict[str, Any]) -> None:
+        try:
+            self.store.update_candidate_metadata(item.target or "", candidate_id, {"check": check})
+        except BookError as exc:
+            log.warning("Cannot save the check of %s: %s", item.label, exc)
+
+    def _discard_locked(self, item: Item, candidate_id: str, own: dict[str, Any] | None = None) -> None:
+        """Delete a try that is not kept. One the author chose stays, marked with its own result
+        (`own`; an unchecked one stays "not_checked")."""
+        try:
+            self.store.delete_candidate(item.target or "", candidate_id)
+        except BookError as exc:
+            log.info("Keeping try %s of %s: %s", candidate_id, item.label, exc)
+            if own is not None:
+                self._set_check_locked(item, candidate_id, own)
+
+    def _end_checks_locked(self, run: Run) -> None:
+        """The run ended (cancelled, failed or done): no more checks or remakes. A remake that is
+        back but not checked goes, so a version never keeps two tries. An item whose check or
+        remake is in flight is settled when that is back."""
+        for item in run.items:
+            if item.busy:
+                continue
+            item.stage = None
+            if item.trial is not None and not self._closed:
+                self._discard_locked(item, item.trial)
+            item.trial = None
+
+    def _recover_checks_locked(self, run: Run) -> None:
+        """After a restart: a version of a checked run keeps one try, the one its log names, with
+        the check its log says (nothing is checked now: an unchecked one stays "not_checked")."""
+        for item in run.items:
+            if not item.checkable or not item.candidate:
+                continue
+            try:
+                stored = self.store.candidates(item.target or "")
+            except BookError:
+                continue
+            for candidate in stored:
+                meta = candidate.metadata
+                if (
+                    candidate.id != item.candidate
+                    and meta.get("run_id") == run.run_id
+                    and meta.get("item") == item.index
+                    and isinstance(meta.get("check"), dict)
+                ):
+                    self._discard_locked(item, candidate.id)
+            kept = next((c for c in stored if c.id == item.candidate), None)
+            if item.check is not None and kept is not None and kept.metadata.get("check") != item.check:
+                self._set_check_locked(item, kept.id, item.check)
+
+    def _work(self, run: Run, item: Item, action: Action = "make") -> None:
         try:
             if run.kind == "text":
                 self._do_text(run, item)
+            elif action == "check":
+                self._do_check(run, item)
             else:
-                self._do_image(run, item)
+                self._do_image(run, item, remake=action == "remake")
         except Exception:
             log.exception("A job item failed unexpectedly")
             with self._cond:
-                if not self._closed and item.state == "running":
+                if action != "make":
+                    item.stage = None  # this version is not checked or remade any further
+                elif not self._closed and item.state == "running":
                     try:
                         self._set_item_locked(
                             run,
@@ -679,6 +924,9 @@ class JobQueue:
                         log.exception("Cannot write the job record")
         finally:
             with self._cond:
+                item.busy = False
+                if action != "make" and run.state in FINAL_STATES:
+                    item.stage = None
                 self._inflight -= 1
                 if not self._closed:
                     try:
@@ -688,15 +936,27 @@ class JobQueue:
                     self._unstage_locked(run)
                 self._cond.notify_all()
 
-    def _may_call_locked(self, run: Run, item: Item, attempt: int) -> bool:
-        """Count and write down the next call, or settle the item and say no."""
+    def _may_call_locked(self, run: Run, item: Item, attempt: int, tries: int = 1) -> bool:
+        """Count and write down the next call, or settle the item and say no. `tries` > 1: a
+        remake of an item that is made (it stays made whatever happens here)."""
+        remake = tries > 1
         if self._closed:
             return False
         if run.state not in LIVE_STATES and run.state != "paused":
-            self._drop_locked(run, item)  # the run was cancelled or stopped
+            if remake:
+                item.stage = None
+            else:
+                self._drop_locked(run, item)  # the run was cancelled or stopped
             return False
         if run.state == "paused" or self._stopping:
-            item.state = "pending"  # not called yet (or only failed transiently): it simply waits
+            if not remake:  # not called yet (or only failed transiently): it simply waits
+                item.state = "pending"
+            self._changed(run)
+            return False
+        if run.requests >= run.limit and remake:
+            for other in run.items:  # no remake left: each failed version keeps its best try
+                if other.stage == "remake":
+                    other.stage = None
             self._changed(run)
             return False
         if run.requests >= run.limit:
@@ -707,26 +967,39 @@ class JobQueue:
                 message += f" {left} not made; start them again as a new run if you want them."
             self._stop_run_locked(run, message)
             return False
+        event: dict[str, Any] = {"event": "request", "item": item.index, "attempt": attempt}
+        if remake:
+            event["try"] = tries
         try:  # written down first: a call that cannot be counted is not made
-            self._record(run, {"event": "request", "item": item.index, "attempt": attempt})
+            self._record(run, event)
         except OSError as exc:
             log.exception("Cannot write the job record")
-            item.state = "pending"
+            if remake:
+                item.stage = None
+            else:
+                item.state = "pending"
             self._stop_run_locked(run, f"Cannot write to the book's jobs folder: {exc.strerror}.")
             return False
         run.requests += 1
         self._changed(run)
         return True
 
-    def _do_image(self, run: Run, item: Item) -> None:
+    def _do_image(self, run: Run, item: Item, remake: bool = False) -> None:
+        """Make the item's picture, or (`remake`) make it again with a new seed."""
         assert item.request is not None and item.target is not None
         request = self._request(item.request)
+        tries = item.tries + 1 if remake else 1
+        if remake:
+            request.seed = None  # the provider picks a new one
         attempt = 0
         while True:
             with self._cond:
-                if not self._may_call_locked(run, item, attempt + 1):
+                if not self._may_call_locked(run, item, attempt + 1, tries):
                     return
                 attempt += 1
+                checker, self._checker = self._checker, None  # the checker lets go of the card first
+                if checker is not None:
+                    self._gpu_handed_over = False
                 provider = self._provider
                 hand_over = (
                     self._before_local_gpu is not None
@@ -735,6 +1008,8 @@ class JobQueue:
                 )
                 if hand_over:
                     self._gpu_handed_over = True
+            if checker is not None:
+                _release_checker(checker)
             if hand_over:
                 self._hand_over_gpu()
             try:
@@ -749,10 +1024,14 @@ class JobQueue:
                     "unknown",
                 )
             else:
-                self._commit(run, item, request, result)
+                self._commit(run, item, request, result, tries)
                 return
             with self._cond:
                 if self._closed:
+                    return
+                if remake:
+                    if self._remake_failed_locked(run, item, error, attempt):
+                        continue
                     return
                 if self._interrupted and run.state == "cancelled":
                     self._set_item_locked(run, item, "cancelled")  # we stopped it ourselves
@@ -776,6 +1055,26 @@ class JobQueue:
                     self._stop_run_locked(run, error.message)
                 return
 
+    def _remake_failed_locked(self, run: Run, item: Item, error: GenerationError, attempt: int) -> bool:
+        """A remake did not come back. True to try it again (a transient error, after the backoff);
+        otherwise the version keeps its best try, and an error that no request can get past
+        (auth, invalid) stops the run."""
+        if self._interrupted and run.state == "cancelled":
+            item.stage = None
+            return False
+        if error.kind == "transient" and attempt <= len(self._backoff):
+            self._record(run, {"event": "retry", "item": item.index, "error": error.message, "try": item.tries + 1})
+            self._changed(run)
+            self._cond.wait_for(
+                lambda: self._stopping or run.state in ("cancelled", "paused"), self._backoff[attempt - 1]
+            )
+            return True
+        item.stage = None
+        self._set_item_locked(run, item, "complete", f"It could not be made again: {error.message}")
+        if error.kind in ("auth", "invalid"):
+            self._stop_run_locked(run, error.message)
+        return False
+
     def _hand_over_gpu(self) -> None:
         """Let the local AI engine free the graphics card before the picture worker loads."""
         assert self._before_local_gpu is not None
@@ -784,15 +1083,20 @@ class JobQueue:
         except Exception:  # the pictures matter more than the hand-off
             log.warning("Could not free the graphics card for the picture worker", exc_info=True)
 
-    def _commit(self, run: Run, item: Item, request: ImageRequest, result: ImageResult) -> None:
-        """Stage the result, then store it as a candidate (never selected)."""
+    def _commit(
+        self, run: Run, item: Item, request: ImageRequest, result: ImageResult, tries: int = 1
+    ) -> None:
+        """Stage the result, then store it as a candidate (never selected). In a checked run it
+        is stored "not_checked" and waits for its check; `tries` > 1: it is a remake."""
         staging = self._log.staging(run.run_id)
         png, meta = staging / f"{item.index}.png", staging / f"{item.index}.json"
+        checked = run.checker is not None and item.checkable
         metadata = {
             **_result_metadata(result, request),
             "fingerprint": item.fingerprint,
             "run_id": run.run_id,
             "item": item.index,
+            **({"check": {**NOT_CHECKED, "tries": tries}} if checked else {}),
         }
         try:
             atomic_write(meta, json.dumps(metadata, ensure_ascii=False))
@@ -800,19 +1104,25 @@ class JobQueue:
         except OSError as exc:
             with self._cond:
                 if not self._closed:
-                    self._set_item_locked(
-                        run, item, "failed", f"The picture came back but could not be saved: {exc}"
-                    )
+                    if tries > 1:
+                        self._remake_lost_locked(run, item, f"it could not be saved: {exc}")
+                    else:
+                        self._set_item_locked(
+                            run, item, "failed", f"The picture came back but could not be saved: {exc}"
+                        )
             return
         with self._cond:
             if self._closed:
-                return  # staged: the next reconcile stores it
+                return  # staged: the next reconcile stores it (a remake: deletes it)
         try:
             candidate = self.store.add_candidate(Target.parse(item.target or ""), png, metadata)
         except (BookError, OSError, ValueError) as exc:
             with self._cond:
                 if self._closed:
                     return  # still staged: the next reconcile stores it
+                if tries > 1:
+                    self._remake_lost_locked(run, item, f"it could not be saved ({exc})")
+                    return
                 self._set_item_locked(
                     run,
                     item,
@@ -822,13 +1132,30 @@ class JobQueue:
                 )
             return
         with self._cond:
-            self._set_item_locked(run, item, "complete", candidate=candidate.id)
+            if tries == 1:
+                self._set_item_locked(run, item, "complete", candidate=candidate.id)
+                item.tries = item.kept_try = 1
+                if checked:
+                    item.stage = "check"
+            elif self._closed:
+                pass  # a reopen deletes it: it was never checked
+            elif run.state not in LIVE_STATES and run.state != "paused":
+                item.stage = None  # the run ended while it was made: the checked try stays
+                self._discard_locked(item, candidate.id)
+            else:
+                item.trial, item.tries, item.stage = candidate.id, tries, "check"
+                self._changed(run)
         png.unlink(missing_ok=True)
         meta.unlink(missing_ok=True)
 
+    def _remake_lost_locked(self, run: Run, item: Item, why: str) -> None:
+        item.stage = None
+        self._set_item_locked(run, item, "complete", f"It was made again, but {why}.")
+
     def _unstage_locked(self, run: Run) -> None:
-        """Delete the staged files of stored results; a result not yet stored stays staged."""
-        if any(item.state == "running" for item in run.items):
+        """Delete the staged files of stored results; a result not yet stored stays staged (a
+        remake's is deleted with the rest: its item is made)."""
+        if any(item.state == "running" or item.busy for item in run.items):
             return  # an item may be writing into the folder right now
         staging = self._log.staging(run.run_id)
         if not staging.is_dir():
@@ -917,6 +1244,8 @@ class JobQueue:
                     self._set_run_locked(run, "paused", INTERRUPTED_RUN)
             else:
                 self._settle_locked(run)
+        if run.check:
+            self._recover_checks_locked(run)
         self._unstage_locked(run)
 
     def _recover_item_locked(self, run: Run, item: Item) -> None:

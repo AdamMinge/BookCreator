@@ -301,6 +301,9 @@ class FakeLocalEngine:
     def unload_all(self) -> None:
         self.unloads += 1
 
+    def wait_unloaded(self, model: str | None = None, timeout: float | None = None) -> bool:
+        return True  # nothing is ever loaded
+
     def stop(self) -> None:
         pass
 

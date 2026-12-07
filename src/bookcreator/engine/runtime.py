@@ -71,6 +71,10 @@ _UNPACK_PREFIX = ".unpack-"
 
 START_TIMEOUT = 60.0  # seconds `ollama serve` gets to answer (it answers within a second or two)
 STOP_TIMEOUT = 15.0
+# The longest the app waits for the engine to let go of its models (`/api/ps` lists none) before
+# the picture worker loads; a model usually leaves the card within a second.
+UNLOAD_TIMEOUT = 10.0
+_UNLOAD_POLL = 0.1
 _PROBE_TIMEOUT = 0.5  # asking whether an Ollama answers on 127.0.0.1
 _EMIT_EVERY = 0.5  # seconds between progress events
 _CHUNK = 1 << 20
@@ -211,6 +215,7 @@ class LocalEngine:
         self._spawner = spawner or _spawn
         self.system_url = system_url
         self.start_timeout = start_timeout
+        self.unload_timeout = UNLOAD_TIMEOUT
         self._lock = threading.RLock()
         self._start_lock = threading.Lock()  # one start at a time
         self._installing = False
@@ -561,21 +566,58 @@ class LocalEngine:
 
     def unload_all(self) -> None:
         """Ask a running engine to let go of every loaded model (`keep_alive: 0`), so the picture
-        worker has the GPU. Does nothing when no engine runs. Never raises."""
+        worker has the GPU, and wait until it lists none (at most `unload_timeout` seconds: an
+        unload answers before the model has left the card). Does nothing when no engine runs.
+        Never raises."""
         url = self.running_url()
         if url is None:
             return
         try:
             with httpx.Client(base_url=url, timeout=30.0) as client:
-                response = client.get("/api/ps")
-                response.raise_for_status()
-                loaded = response.json().get("models") or []
-                for model in loaded:
-                    name = model.get("model") or model.get("name")
-                    if name:
-                        client.post("/api/generate", json={"model": name, "keep_alive": 0})
+                loaded = _loaded(client)
+                for name in loaded:
+                    client.post("/api/generate", json={"model": name, "keep_alive": 0})
         except (httpx.HTTPError, ValueError, AttributeError):
             log.warning("Could not unload the local AI engine's models", exc_info=True)
+            return
+        if loaded:
+            self.wait_unloaded()
+
+    def wait_unloaded(self, model: str | None = None, timeout: float | None = None) -> bool:
+        """Wait until the engine lists no loaded model (or not `model`), for at most `timeout`
+        seconds (`unload_timeout` if None). True once it is so, or when no engine runs; False
+        when the time ran out or the engine could not be asked. Never raises."""
+        url = self.running_url()
+        if url is None:
+            return True
+        deadline = time.monotonic() + (self.unload_timeout if timeout is None else timeout)
+        try:
+            with httpx.Client(base_url=url, timeout=5.0) as client:
+                while True:
+                    loaded = _loaded(client)
+                    gone = model not in loaded if model is not None else not loaded
+                    if gone:
+                        return True
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(_UNLOAD_POLL)
+        except (httpx.HTTPError, ValueError, AttributeError):
+            log.warning("Could not ask the local AI engine what it has loaded", exc_info=True)
+            return False
+        log.warning("The local AI engine still holds %s after %.0f s", model or "models", self.unload_timeout)
+        return False
+
+
+def _loaded(client: httpx.Client) -> list[str]:
+    """The names of the models the engine has loaded now (`/api/ps`)."""
+    response = client.get("/api/ps")
+    response.raise_for_status()
+    names = []
+    for model in response.json().get("models") or []:
+        name = model.get("model") or model.get("name")
+        if name:
+            names.append(str(name))
+    return names
 
 
 def _answers(base_url: str, timeout: float) -> bool:
@@ -599,14 +641,29 @@ def _die_with_parent() -> None:
         pass
 
 
+def _end_group(pgid: int) -> None:
+    """Kill what is left of the child's process group (the model runners `ollama serve` started:
+    they would hold the graphics card if serve died before them)."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def supervise(argv: list[str]) -> int:
     """Run `argv` (`ollama serve`) and stop it when our stdin closes (the app is gone or asked)
     or when we get SIGTERM or SIGINT. If we are killed outright, the kernel stops it too.
 
+    The child runs in its own process group (with its own children, the model runners): once it
+    has ended, whatever is left of the group is killed, so no runner outlives a serve that was
+    killed or crashed.
+
     Only the main thread ever waits on the child, and only with `poll()`: the signal handler and
     the stdin watcher just raise a flag (a handler that waited on the child would deadlock with
     a main thread already blocked in `wait()`)."""
-    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent)  # noqa: PLW1509
+    child = subprocess.Popen(  # noqa: PLW1509
+        argv, stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent, start_new_session=True
+    )
     stop = threading.Event()
 
     def on_signal(signum: int, frame: Any) -> None:
@@ -626,14 +683,16 @@ def supervise(argv: list[str]) -> int:
     while child.poll() is None and not stop.is_set():
         stop.wait(0.2)
     if child.poll() is not None:
+        _end_group(child.pid)
         return int(child.returncode)
-    child.terminate()
+    child.terminate()  # serve alone: it stops its runners itself
     deadline = time.monotonic() + 10
     while child.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
     if child.poll() is None:
         child.kill()
         child.wait()
+    _end_group(child.pid)
     return 0
 
 

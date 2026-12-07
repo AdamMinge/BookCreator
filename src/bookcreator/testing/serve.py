@@ -26,10 +26,14 @@ from bookcreator.context import AppContext, use_fake_providers
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
 from bookcreator.settings.secrets import Secrets
+from bookcreator.testing.fake_providers import CHECK_ANSWERS_FILE, fake_checker
 from bookcreator.testing.fakes import VaryingImageProvider
 
 HOST = "127.0.0.1"
 IMAGE_DELAY_FILE = "image-delay"  # in the data folder: seconds each fake picture takes (see below)
+# CHECK_ANSWERS_FILE, in the data folder: what the fake picture checker answers, per illustration
+# (see `FakePictureChecker`); read at every check, so a test can write it while the server runs.
+# Pictures are checked once the (fake) local AI engine is installed and "Check pictures" is on.
 
 
 class DelayedImageProvider(VaryingImageProvider):
@@ -72,6 +76,8 @@ def build_context(data_dir: Path) -> AppContext:
     use_fake_providers(ctx)
     images = DelayedImageProvider(data_dir / IMAGE_DELAY_FILE)
     ctx.image_factory = lambda spec, secrets: images
+    checker = fake_checker(answers_file=data_dir / CHECK_ANSWERS_FILE)
+    ctx.checker_factory = lambda: checker
     return ctx
 
 

@@ -5,10 +5,21 @@ item's request snapshot, then records what happened, in order:
 
     {"event": "created", "run_id", "label", "kind", "target", "limit", "created_at", "items": [...]}
     {"event": "request", "item": i, "attempt": n}      before every provider call (the count)
+    {"event": "request", "item": i, "attempt": n, "try": k}   the same for a remake (k > 1)
     {"event": "retry", "item": i, "error": "..."}      a transient failure; the item waits again
+                                                       (with "try": k for a remake)
     {"event": "item", "item": i, "state": "...", "error": ..., "candidate": ...,
      "retrying_unknown": true}                         (only on an unknown item queued again)
     {"event": "run", "state": "...", "error": ...}
+
+A picture run whose new pictures are checked (see `queue.py`, "the picture check") also writes:
+
+    {"event": "phase", "phase": "making"|"checking"|"remaking", "try": k, "count": n}
+    {"event": "check", "item": i, "status", "problems", "tries", "candidate"}
+                                                       the version's kept try after a check
+
+The first `phase` ("making") is written before the run's first request: a run that has one is
+checked, one without is not. An item of a checked run without a `check` event was not checked.
 
 Every event the app writes carries `"at"`, an ISO time in UTC (a log written before that has none:
 it still loads, and its history shows no times). A run is paused by `run` `"paused"` and resumed
@@ -38,7 +49,11 @@ JobState = Literal["pending", "running", "paused", "cancelled", "complete", "fai
 ItemState = Literal["pending", "running", "complete", "failed", "unknown", "cancelled"]
 RunKind = Literal["images", "text"]
 
+CheckPhase = Literal["making", "checking", "remaking"]
+CheckStage = Literal["check", "remake"]
+
 FINAL_STATES: frozenset[str] = frozenset({"cancelled", "complete", "failed", "unknown"})
+MAX_TRIES = 3  # tries of a version whose check fails: the first and two remakes
 LIVE_STATES: frozenset[str] = frozenset({"pending", "running"})
 JOBS_DIR = "jobs"
 RUN_ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
@@ -70,6 +85,24 @@ class Item:
     # Waiting to be tried again after an unknown outcome: if it is dropped before it gets a new
     # outcome, it goes back to "unknown" (it may still have been made), never to "cancelled".
     retrying_unknown: bool = False
+    # The picture check of the version's kept try (`candidate`): {"status", "problems", "tries"}
+    # once it was checked, else None. `tries`: how many times this version was made.
+    check: dict[str, Any] | None = None
+    tries: int = 0
+    # In memory only (a check never resumes after a restart): what the check phase does next with
+    # this item ("check" its newest try, "remake" it), that newest try while it is not the kept one,
+    # which try the kept one is, and whether a check or a remake of it is in flight.
+    stage: CheckStage | None = None
+    trial: str | None = None
+    kept_try: int = 0
+    busy: bool = False
+
+    @property
+    def checkable(self) -> bool:
+        """A scene or cover picture whose request carries its cast for the checker (designs and
+        views never are)."""
+        options = (self.request or {}).get("options") or {}
+        return (self.target or "").startswith("illustration/") and isinstance(options.get("check_cast"), list)
 
     def record(self) -> dict[str, Any]:
         return {
@@ -101,13 +134,19 @@ class Run:
     # When the run reached a final state (`FINAL_STATES`); None while it goes on, and for a log
     # written before events had times.
     ended_at: str | None = None
+    # Whether its new pictures are checked: None until it starts (the setting is read then).
+    check: bool | None = None
+    phase: CheckPhase | None = None  # the check phase it is in, and its try
+    phase_try: int = 0
+    checker: Any = None  # in memory only: the picture checker of this run in this session
+    check_started: bool = False  # in memory only: the checker was asked for in this session
 
     def count(self, state: str) -> int:
         return sum(item.state == state for item in self.items)
 
     def summary(self) -> dict[str, Any]:
         """What the UI shows (also the body of a `job` event). Honest: counts, never estimates."""
-        running = [item.label for item in self.items if item.state == "running"]
+        running = [item.label for item in self.items if item.state == "running" or item.busy]
         return {
             "run_id": self.run_id,
             "label": self.label,
@@ -124,6 +163,8 @@ class Run:
             "unknown": self.count("unknown"),
             "created_at": self.created_at,
             "ended_at": self.ended_at,
+            "phase": self.phase,  # None for a run whose pictures are not checked
+            "try": self.phase_try,
             "seq": self.seq,
         }
 
@@ -235,10 +276,23 @@ class RunLog:
             kind = event.get("event")
             if kind == "request":
                 run.requests += 1
-                run.items[event["item"]].state = "running"
-            elif kind == "retry":
+                if int(event.get("try") or 1) == 1:  # a remake leaves its made item as it is
+                    run.items[event["item"]].state = "running"
+            elif kind == "phase":
+                run.check, run.phase, run.phase_try = True, event["phase"], int(event.get("try") or 1)
+            elif kind == "check":
                 item = run.items[event["item"]]
-                item.state, item.error = "pending", event.get("error")
+                item.check = {
+                    "status": event["status"],
+                    "problems": list(event.get("problems") or []),
+                    "tries": int(event.get("tries") or 1),
+                }
+                item.tries = item.check["tries"]
+                item.candidate = event.get("candidate") or item.candidate
+            elif kind == "retry":
+                if int(event.get("try") or 1) == 1:  # a remake's leaves its made item as it is
+                    item = run.items[event["item"]]
+                    item.state, item.error = "pending", event.get("error")
             elif kind == "item":
                 item = run.items[event["item"]]
                 item.state = event["state"]
@@ -250,4 +304,6 @@ class RunLog:
                 run.error = event.get("error")
                 at = event.get("at")
                 run.ended_at = at if run.state in FINAL_STATES and isinstance(at, str) else None
+        if run.check is None and run.requests:
+            run.check = False  # it started without the check
         return run

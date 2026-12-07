@@ -19,6 +19,7 @@ is only a pointer; stored paths are relative and stay inside the book.
 
 from __future__ import annotations
 
+import copy
 import fcntl
 import hashlib
 import io
@@ -515,6 +516,29 @@ class BookStore:
         """Candidates for a target, oldest first."""
         with self._mutex:
             return list(self._candidates.get(self._parse_target(target_key).key, []))
+
+    def update_candidate_metadata(self, target_key: str, candidate_id: str, changes: dict[str, Any]) -> Candidate:
+        """Set top-level keys of a candidate's metadata (e.g. its picture check) and rewrite its
+        sidecar. The image, its id and its fingerprint stay as they are (metadata never enters a
+        fingerprint). `BookError` if there is no such candidate or the metadata cannot be saved."""
+        with self._mutex:
+            self.require_writable()
+            key = self._parse_target(target_key).key
+            group = self._candidates.get(key, [])
+            found = next((c for c in group if c.id == candidate_id), None)
+            if found is None:
+                raise BookError(f"No candidate {candidate_id} for {key}")
+            updated = found.model_copy(update={"metadata": {**found.metadata, **copy.deepcopy(changes)}})
+            try:
+                sidecar = updated.model_dump_json(indent=2)
+            except (ValueError, TypeError) as exc:
+                raise BookError(f"Candidate metadata cannot be saved: {exc}") from exc
+            try:
+                atomic_write(self.path(found.path).with_suffix(".json"), sidecar)
+            except OSError as exc:
+                raise BookError(f"Cannot save {found.path}'s details: {exc.strerror}") from exc
+            self._candidates[key] = [updated if c.id == candidate_id else c for c in group]
+            return updated
 
     def delete_candidate(self, target_key: str, candidate_id: str) -> bool:
         """Delete one candidate that is not chosen and was never chosen (undo must keep working).

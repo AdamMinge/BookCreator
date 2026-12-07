@@ -376,6 +376,10 @@ class StubEngine:
     def running_url(self) -> str | None:
         return self.url
 
+    def wait_unloaded(self, model=None, timeout=None) -> bool:
+        self.waited = [*getattr(self, "waited", []), model]
+        return True
+
 
 @pytest.fixture
 def ollama():
@@ -462,6 +466,15 @@ def test_release_unloads_the_checker(ollama):
     assert ollama.requests == [("/api/generate", {"model": "qwen3-vl:4b-instruct", "keep_alive": 0})]
     PictureChecker(StubEngine(None)).release()  # no engine running: nothing to do, no error
     PictureChecker(StubEngine("http://127.0.0.1:9")).release()  # never raises
+
+
+def test_release_waits_until_the_checker_has_left_the_card(ollama):
+    engine = StubEngine(ollama.url)
+    PictureChecker(engine).release()
+    assert engine.waited == ["qwen3-vl:4b-instruct"]  # the picture model loads next
+    gone = StubEngine("http://127.0.0.1:9")
+    PictureChecker(gone).release()  # the unload could not be asked: nothing to wait for
+    assert not hasattr(gone, "waited")
 
 
 # ------------------------------------------------------------------ the fake checker

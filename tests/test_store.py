@@ -131,6 +131,7 @@ def test_read_only_blocks_every_mutation(tmp_path, store):
             lambda: other.restore_revision("story", rev),
             lambda: other.add_candidate(ILLUSTRATION, staged_png(tmp_path), {}),
             lambda: other.select(ILLUSTRATION.key, cand.id),
+            lambda: other.update_candidate_metadata(ILLUSTRATION.key, cand.id, {"k": 1}),
             lambda: other.undo_selection(),
             lambda: other.import_photo("max", photo),
         ]
@@ -302,6 +303,33 @@ def test_add_candidate_rejects_non_image(tmp_path, store):
         store.add_candidate(ILLUSTRATION, tmp_path / "missing.png", {})
     assert not (store.root / "images").exists() or not list((store.root / "images").rglob("*.*"))
     assert store.candidates(ILLUSTRATION.key) == []
+
+
+def test_update_candidate_metadata_rewrites_the_sidecar_only(tmp_path, store):
+    cand = store.add_candidate(ILLUSTRATION, staged_png(tmp_path), {"seed": 1, "check": {"status": "not_checked"}})
+    image = (store.root / cand.path).read_bytes()
+    check = {"status": "failed", "problems": ["Ruby is missing"], "tries": 2}
+    updated = store.update_candidate_metadata(ILLUSTRATION.key, cand.id, {"check": check})
+    assert updated.metadata == {"seed": 1, "check": check}
+    assert (updated.id, updated.path, updated.fingerprint, updated.created_at) == (
+        cand.id, cand.path, cand.fingerprint, cand.created_at,
+    )  # fmt: skip
+    assert store.candidates(ILLUSTRATION.key) == [updated]
+    assert (store.root / cand.path).read_bytes() == image
+    sidecar = json.loads((store.root / cand.path).with_suffix(".json").read_text())
+    assert sidecar["metadata"]["check"] == check
+    root = store.root
+    store.close()
+    again = BookStore.open(root)
+    try:
+        assert again.candidates(ILLUSTRATION.key)[0].metadata["check"] == check
+        with pytest.raises(BookError):
+            again.update_candidate_metadata(ILLUSTRATION.key, "cmissing", {"check": check})
+        with pytest.raises(BookError):
+            again.update_candidate_metadata(ILLUSTRATION.key, cand.id, {"x": object()})
+        assert again.candidates(ILLUSTRATION.key)[0].metadata["check"] == check
+    finally:
+        again.close()
 
 
 def test_add_candidate_rejects_bad_metadata(tmp_path, store):

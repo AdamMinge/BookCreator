@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.models import BookSpec
+from bookcreator.engine import checker_ready
 from bookcreator.engine.runtime import LocalEngine
 from bookcreator.images.local_setup import ModelDownload
 from bookcreator.jobs.queue import FINISH_TIMEOUT
@@ -87,6 +88,9 @@ class AppContext:
     local_download: ModelDownload = None  # type: ignore[assignment]
     # The local AI engine (Ollama, run by the app; only the Install button installs it).
     engine: LocalEngine = None  # type: ignore[assignment]
+    # Makes the picture checker of a batch (None: the real one, on this context's engine). Only
+    # called when pictures are to be checked (`picture_checker`).
+    checker_factory: Callable[[], Any] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.image_factory is None:
@@ -98,6 +102,8 @@ class AppContext:
                 lambda: Path(self.prefs.cache_dir).expanduser(),
                 publish=lambda event: self.publish(None, event),
             )
+        if self.checker_factory is None:
+            self.checker_factory = self.default_checker
 
     @property
     def models_dir(self) -> Path:
@@ -107,6 +113,25 @@ class AppContext:
     def default_image_provider(self, spec: BookSpec, secrets: Secrets) -> Any:
         """The real image provider for a book (its own settings choose which)."""
         return _image_provider(spec, secrets, self.models_dir)
+
+    def default_checker(self) -> Any:
+        """The real picture checker, on this context's local AI engine."""
+        from bookcreator.images.checker import PictureChecker
+
+        return PictureChecker(self.engine)
+
+    def picture_checker(self) -> Any | None:
+        """The picture checker for a batch that starts now, or None when its pictures are not
+        checked: "Check pictures" is off in Settings, or the local AI engine or its checker model
+        is not there. Each book's job queue asks once per batch."""
+        if not self.prefs.check_pictures:
+            return None
+        try:
+            ready = checker_ready(self)
+        except Exception:
+            log.warning("Cannot tell whether the picture checker is ready", exc_info=True)
+            return None
+        return self.checker_factory() if ready else None
 
     def has_active_jobs(self) -> bool:
         with self.books_lock:
@@ -168,14 +193,15 @@ def default_context(config_dir: Path | None = None) -> AppContext:
 
 
 def use_fake_providers(ctx: AppContext) -> AppContext:
-    """Swap in the fake text and image providers and the fake local AI engine (no keys, no GPU,
-    no downloads, no cost) and mark the context as in test mode, so that the UI says so and the
+    """Swap in the fake text and image providers, the fake local AI engine and the fake picture
+    checker (no keys, no GPU, no downloads, no cost) and mark the context as in test mode, so that the UI says so and the
     books made in it are marked.
 
     Development only. The environment switch is read in `default_context` and nowhere else; the
     end-to-end server (`bookcreator.testing.serve`) calls this itself."""
     from bookcreator.testing.fake_providers import (
         FakeLocalEngine,
+        fake_checker,
         fake_image_provider,
         fake_text_backend,
     )
@@ -183,5 +209,7 @@ def use_fake_providers(ctx: AppContext) -> AppContext:
     ctx.text_factory = fake_text_backend
     ctx.image_factory = fake_image_provider
     ctx.engine = FakeLocalEngine(publish=lambda event: ctx.publish(None, event))  # type: ignore[assignment]
+    checker = fake_checker()  # one for the session: it counts the tries of each picture
+    ctx.checker_factory = lambda: checker
     ctx.fake_providers = True
     return ctx

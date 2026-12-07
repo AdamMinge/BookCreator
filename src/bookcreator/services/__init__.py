@@ -67,6 +67,8 @@ class OpenBook:
                 concurrency=lambda: ctx.prefs.openai_concurrency,
                 # The local AI engine lets go of the graphics card before the picture worker.
                 before_local_gpu=lambda: before_pictures(ctx.engine),
+                # Whether a batch's new pictures are checked (the setting, read at its start).
+                checker_factory=ctx.picture_checker,
             )
             book.queue.reconcile_now()
         return book

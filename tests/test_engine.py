@@ -395,20 +395,82 @@ def test_unload_all_sets_keep_alive_zero_for_every_loaded_model(tmp_path, http):
     assert spawner.started == []
     engine.ensure_running()
     ollama = spawner.started[0].server
-    ollama.routes[("GET", "/api/ps")] = lambda body: (
-        200, {"models": [{"name": "qwen3-vl:4b-instruct", "model": "qwen3-vl:4b-instruct"}]}
-    )
-    ollama.routes[("POST", "/api/generate")] = lambda body: (200, {"done": True})
+    loaded_models(ollama, ["qwen3-vl:4b-instruct"])
     engine.unload_all()
     assert ("POST", "/api/generate", {"model": "qwen3-vl:4b-instruct", "keep_alive": 0}) in ollama.requests
+    engine.stop()
+
+
+def loaded_models(server, names, lingers=0):
+    """`/api/ps` lists `names` until each is unloaded (`keep_alive: 0`), and then still for
+    `lingers` more asks (a model takes a moment to leave the card)."""
+    loaded = {name: None for name in names}
+    left = {"asks": lingers}
+
+    def ps(body):
+        listed = [{"name": n, "model": n} for n, gone in loaded.items() if gone is None or gone > 0]
+        for n, gone in loaded.items():
+            if gone is not None and gone > 0:
+                loaded[n] = gone - 1
+        return 200, {"models": listed}
+
+    def generate(body):
+        if body.get("keep_alive") == 0 and body.get("model") in loaded:
+            loaded[body["model"]] = left["asks"]
+        return 200, {"done": True}
+
+    server.routes[("GET", "/api/ps")] = ps
+    server.routes[("POST", "/api/generate")] = generate
+
+
+def ps_asks(server) -> int:
+    return sum(1 for method, path, _ in server.requests if (method, path) == ("GET", "/api/ps"))
+
+
+def test_unload_all_waits_until_the_engine_lists_no_models(tmp_path, http):
+    engine, spawner = installed_engine(tmp_path, http)
+    engine.ensure_running()
+    ollama = spawner.started[0].server
+    loaded_models(ollama, ["qwen3-vl:4b-instruct", "llama3:8b"], lingers=3)
+    engine.unload_all()
+    assert ps_asks(ollama) >= 5  # the first look, three while they linger, one that is empty
+    assert ollama.routes[("GET", "/api/ps")](None)[1] == {"models": []}
+    engine.stop()
+
+
+def test_unload_all_gives_up_waiting_after_its_time(tmp_path, http):
+    engine, spawner = installed_engine(tmp_path, http)
+    engine.ensure_running()
+    ollama = spawner.started[0].server
+    ollama.routes[("GET", "/api/ps")] = lambda body: (200, {"models": [{"model": "stuck:1b"}]})
+    ollama.routes[("POST", "/api/generate")] = lambda body: (200, {"done": True})
+    assert runtime.UNLOAD_TIMEOUT == 10.0
+    engine.unload_timeout = 0.3
+    started = time.monotonic()
+    engine.unload_all()  # never raises
+    assert time.monotonic() - started < 3
+    assert engine.wait_unloaded(timeout=0.2) is False
+    engine.stop()
+
+
+def test_wait_unloaded_waits_for_one_model_only(tmp_path, http):
+    engine, spawner = installed_engine(tmp_path, http)
+    assert engine.wait_unloaded("qwen3-vl:4b-instruct") is True  # no engine running: nothing loaded
+    engine.ensure_running()
+    ollama = spawner.started[0].server
+    loaded_models(ollama, ["qwen3-vl:4b-instruct", "llama3:8b"], lingers=2)
+    import httpx
+
+    httpx.post(f"{ollama.url}/api/generate", json={"model": "qwen3-vl:4b-instruct", "keep_alive": 0})
+    assert engine.wait_unloaded("qwen3-vl:4b-instruct", timeout=5) is True
+    assert engine.wait_unloaded(timeout=0.2) is False  # the other one is still there
     engine.stop()
 
 
 def test_unload_all_works_against_a_system_ollama(tmp_path, http):
     system = http()
     system.routes[("GET", "/api/version")] = lambda body: (200, {"version": "0.9.0"})
-    system.routes[("GET", "/api/ps")] = lambda body: (200, {"models": [{"model": "llama3:8b"}]})
-    system.routes[("POST", "/api/generate")] = lambda body: (200, {"done": True})
+    loaded_models(system, ["llama3:8b"])
     engine = LocalEngine(tmp_path / "cache", system_url=system.url)
     engine.unload_all()
     assert ("POST", "/api/generate", {"model": "llama3:8b", "keep_alive": 0}) in system.requests
@@ -681,6 +743,34 @@ def test_supervisor_ends_with_its_child_on_a_signal(signum):
         supervisor.send_signal(signum)
         supervisor.wait(5)  # raises TimeoutExpired if it hangs
         wait_for(lambda: not _alive(child), timeout=5)
+    finally:
+        if supervisor.poll() is None:
+            supervisor.kill()
+            supervisor.wait()
+
+
+def test_supervisor_stops_what_serve_left_behind():
+    """`ollama serve` runs its models in child processes; if serve dies first (killed, or it
+    crashed), they must not live on holding the graphics card: serve runs in its own process
+    group, and the supervisor ends the whole group."""
+    import subprocess
+    import sys
+
+    supervisor = subprocess.Popen(
+        [sys.executable, "-I", "-m", "bookcreator.engine.runtime", "supervise",
+         "/bin/sh", "-c", "sleep 300 & wait"],
+        stdin=subprocess.PIPE,
+    )  # fmt: skip
+    try:
+        wait_for(lambda: _children(supervisor.pid))
+        serve = _children(supervisor.pid)[0]
+        wait_for(lambda: _children(serve))
+        runner = _children(serve)[0]
+        assert os.getpgid(serve) == serve != os.getpgid(0)
+        supervisor.stdin.close()  # the app asks it to stop: serve (the shell) dies, its child would not
+        supervisor.wait(15)
+        wait_for(lambda: not _alive(serve), timeout=5)
+        wait_for(lambda: not _alive(runner), timeout=5)
     finally:
         if supervisor.poll() is None:
             supervisor.kill()

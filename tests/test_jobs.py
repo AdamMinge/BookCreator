@@ -1145,9 +1145,9 @@ def test_details_lists_items_with_label_state_error_and_an_open_target_for_a_pic
         assert details["run"]["run_id"] == run_id and details["run"]["limit"] == 100
         assert details["items"] == [
             {"index": 0, "label": "Page 3, version 2", "state": "complete", "error": None,
-             "open": {"step": "illustrations", "id": "ill-1"}},
+             "open": {"step": "illustrations", "id": "ill-1"}, "check": None},  # not a checked run
             {"index": 1, "label": "Cover, version 1", "state": "failed",
-             "error": details["items"][1]["error"], "open": None},  # nothing was made: nothing to open
+             "error": details["items"][1]["error"], "open": None, "check": None},  # nothing was made: nothing to open
         ]
         assert "refused" in details["items"][1]["error"]
     finally:
@@ -1362,3 +1362,471 @@ def test_worker_env_sets_triton_fusion_unless_set(monkeypatch):
     assert _worker_env()["TRITON_DEFAULT_FP_FUSION"] == "1"
     monkeypatch.setenv("TRITON_DEFAULT_FP_FUSION", "0")
     assert _worker_env()["TRITON_DEFAULT_FP_FUSION"] == "0"
+
+
+# ------------------------------------------------------------------ the picture check
+
+
+from bookcreator.images.checker import CastEntry, CheckResult  # noqa: E402
+from bookcreator.testing.fake_providers import FakeLocalEngine, FakePictureChecker  # noqa: E402
+
+RUBY = CastEntry(name="Ruby", kind="animal", animal_body="real", species="golden retriever dog")
+PASSED = CheckResult("passed", [])
+NOT_CHECKED = {"status": "not_checked", "problems": [], "tries": 1}
+
+
+def failed(*problems):
+    return CheckResult("failed", list(problems))
+
+
+class GpuPictures(FakeImageProvider):
+    """The picture worker: holds the graphics card from its first picture until released."""
+
+    serial = True
+    local_gpu = True
+
+    def __init__(self, order, **kwargs):
+        super().__init__(**kwargs)
+        self.order = order
+        self.holding = False
+
+    def generate(self, request):
+        self.holding = True
+        self.order.append("make")
+        return super().generate(request)
+
+    def release(self):
+        self.holding = False
+        self.order.append("release(images)")
+        super().release()
+
+
+class RecordingChecker(FakePictureChecker):
+    """The fake checker, writing into the same call order as the pictures. The checks numbered in
+    `gate` (1-based) wait until the test opens it; `on_check(number)` runs before each answer."""
+
+    def __init__(self, order, answers=None, pictures=None, gate=(), on_check=None):
+        super().__init__(answers)
+        self.order = order
+        self.pictures = pictures
+        self.gate = set(gate)
+        self.started = threading.Event()
+        self.proceed = threading.Event()
+        self.on_check = on_check
+        self.checked: list[tuple[str, str]] = []  # (illustration id, file name)
+
+    def check(self, png_path, cast, *, illustration_id=None):
+        assert self.pictures is None or not self.pictures.holding, "checked while the pictures hold the card"
+        self.order.append("check")
+        self.checked.append((illustration_id, Path(png_path).name))
+        number = len(self.checked)
+        if number in self.gate:
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+        if self.on_check is not None:
+            self.on_check(number)
+        return super().check(png_path, cast, illustration_id=illustration_id)
+
+    def release(self):
+        self.order.append("release(checker)")
+        super().release()
+
+
+class CrashingChecker(RecordingChecker):
+    def check(self, png_path, cast, *, illustration_id=None):
+        self.order.append("check")
+        raise GenerationError("unknown")
+
+
+def checked_work(store, iid: str, seed=None, target=None) -> ImageWork:
+    request = ImageRequest(
+        "scene", f"draw {iid}", "", [], 32, 32, seed=seed,
+        options={"illustration_id": iid, "check_cast": [RUBY.__dict__]},
+    )
+    return ImageWork(target or Target(kind="illustration", id=iid), request, illustration_fingerprint(store, iid))
+
+
+def checking_queue(store, provider, checker, order=None, limit=100, factory=None) -> JobQueue:
+    return JobQueue(
+        store, lambda: provider, RecordingHub(), limit, 1, backoff=FAST,
+        before_local_gpu=(lambda: order.append("unload")) if order is not None else None,
+        checker_factory=factory or (lambda: checker),
+    )
+
+
+def submit_checked(queue, ids, store, label="Illustrations", **kwargs) -> str:
+    return asyncio.run(queue.submit_images(label, [checked_work(store, i, **kwargs) for i in ids]))
+
+
+def check_of(store, iid) -> list:
+    return [c.metadata.get("check") for c in candidates(store, iid)]
+
+
+def files_of(store, iid) -> list[str]:
+    return sorted(p.name for p in (store.root / "images" / iid).iterdir())
+
+
+def test_check_runs_after_all_pictures_and_never_overlaps(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    checker = RecordingChecker(order, pictures=pictures)
+    queue = checking_queue(store, pictures, checker, order)
+    run_id = submit_checked(queue, IDS[:3], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert order == ["unload", "make", "make", "make", "release(images)", "check", "check", "check", "release(checker)"]
+    assert [iid for iid, _ in checker.checked] == IDS[:3]
+    for iid in IDS[:3]:
+        assert check_of(store, iid) == [{"status": "passed", "problems": [], "tries": 1}]
+    run = run_of(queue, run_id)
+    assert (run["state"], run["done"], run["requests"]) == ("complete", 3, 3)
+
+
+def test_failed_version_is_remade_up_to_two_more_times(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    answers = {"ill-1": [failed("Ruby looks like a person", "1 extra person"), failed("Ruby looks like a person"),
+                         failed("Ruby is missing", "1 extra person")]}  # fmt: skip
+    checker = RecordingChecker(order, answers, pictures=pictures)
+    queue = checking_queue(store, pictures, checker, order)
+    run_id = submit_checked(queue, ["ill-1"], store, seed=7)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    one_try = ["unload", "make", "release(images)", "check", "release(checker)"]
+    assert order == one_try * 3  # the card changes hands before each step
+    assert pictures.calls == 3 and len(checker.checked) == 3
+    assert [r.seed for r in pictures.requests] == [7, None, None]  # a remake gets a new seed
+    [kept] = candidates(store, "ill-1")
+    assert kept.metadata["request_id"] == "fake-2"  # the try with the fewest problems
+    assert kept.metadata["check"] == {"status": "failed", "problems": ["Ruby looks like a person"], "tries": 3}
+    assert files_of(store, "ill-1") == sorted([f"{kept.id}.png", f"{kept.id}.json"])  # the other tries are gone
+    run = run_of(queue, run_id)
+    assert (run["state"], run["requests"]) == ("complete", 3)
+    assert items_of(queue, run_id) == ["complete"]
+
+
+def test_ties_keep_the_latest_try(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], {"ill-1": [failed("A"), failed("B"), failed("C", "D")]})
+    queue = checking_queue(store, pictures, checker)
+    submit_checked(queue, ["ill-1"], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    [kept] = candidates(store, "ill-1")
+    assert kept.metadata["request_id"] == "fake-2"
+    assert kept.metadata["check"] == {"status": "failed", "problems": ["B"], "tries": 3}
+
+
+def test_pass_on_second_try_keeps_only_that_try(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    checker = RecordingChecker(order, {"ill-2": [failed("Ruby is missing"), PASSED]}, pictures=pictures)
+    queue = checking_queue(store, pictures, checker, order)
+    run_id = submit_checked(queue, IDS[:3], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert order == [
+        "unload", "make", "make", "make", "release(images)", "check", "check", "check", "release(checker)",
+        "unload", "make", "release(images)", "check", "release(checker)",
+    ]  # fmt: skip
+    assert [iid for iid, _ in checker.checked] == ["ill-1", "ill-2", "ill-3", "ill-2"]
+    [kept] = candidates(store, "ill-2")
+    assert kept.metadata["request_id"] == "fake-4"
+    assert kept.metadata["check"] == {"status": "passed", "problems": [], "tries": 2}
+    assert len(files_of(store, "ill-2")) == 2
+    assert check_of(store, "ill-1") == check_of(store, "ill-3") == [{"status": "passed", "problems": [], "tries": 1}]
+    assert run_of(queue, run_id)["requests"] == 4
+
+
+def test_unsure_counts_as_passed_with_note(store):
+    note = "The checker's answer could not be read"
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], {"ill-1": CheckResult("unsure", [note])})
+    queue = checking_queue(store, pictures, checker)
+    submit_checked(queue, ["ill-1"], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert pictures.calls == 1
+    assert check_of(store, "ill-1") == [{"status": "unsure", "problems": [note], "tries": 1}]
+
+
+def test_checker_crash_is_unsure_and_the_batch_goes_on(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    checker = CrashingChecker(order)
+    queue = checking_queue(store, pictures, checker, order)
+    run_id = submit_checked(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    unsure = {"status": "unsure", "problems": ["The picture could not be checked: unknown"], "tries": 1}
+    assert check_of(store, "ill-1") == check_of(store, "ill-2") == [unsure]
+    assert pictures.calls == 2  # not remade: unsure counts as passed
+    assert run_of(queue, run_id)["state"] == "complete"
+    assert order[-1] == "release(checker)"
+    again = submit_checked(queue, IDS[2:3], store, label="Again")  # the picture model can load again
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert pictures.calls == 3 and run_of(queue, again)["state"] == "complete"
+    assert order[-5:] == ["unload", "make", "release(images)", "check", "release(checker)"]
+
+
+def test_cancel_during_checking_marks_not_checked(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], gate={2})
+    queue = checking_queue(store, pictures, checker)
+    run_id = submit_checked(queue, IDS[:3], store)
+    assert checker.started.wait(WAIT)
+    queue.cancel()
+    checker.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert len(checker.checked) == 2  # the check in flight finishes; none starts after
+    assert check_of(store, "ill-1") == check_of(store, "ill-2") == [{"status": "passed", "problems": [], "tries": 1}]
+    assert check_of(store, "ill-3") == [NOT_CHECKED]
+    assert run_of(queue, run_id)["state"] == "cancelled"
+    assert items_of(queue, run_id) == ["complete", "complete", "complete"]
+
+
+def test_cancel_after_a_remake_keeps_one_try(store):
+    pictures = GatedProvider(gate={2})
+    checker = RecordingChecker([], {"ill-1": failed("Ruby is missing")})
+    queue = checking_queue(store, pictures, checker)
+    run_id = submit_checked(queue, ["ill-1"], store)
+    assert pictures.started.wait(WAIT)  # the remake is being made
+    queue.cancel()
+    pictures.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert pictures.calls == 2 and len(checker.checked) == 1
+    [kept] = candidates(store, "ill-1")  # never both: the unchecked remake is not kept
+    assert kept.metadata["request_id"] == "fake-1"
+    assert kept.metadata["check"] == {"status": "failed", "problems": ["Ruby is missing"], "tries": 1}
+    assert len(files_of(store, "ill-1")) == 2
+    assert run_of(queue, run_id)["state"] == "cancelled"
+
+
+def test_pause_during_checking_resumes_where_it_stopped(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    checker = RecordingChecker(order, gate={2}, pictures=pictures)
+    queue = checking_queue(store, pictures, checker, order)
+    run_id = submit_checked(queue, IDS[:3], store)
+    assert checker.started.wait(WAIT)
+    queue.pause()
+    checker.proceed.set()
+    assert queue.wait_idle(WAIT)
+    try:
+        assert len(checker.checked) == 2  # stopped before the next check
+        assert run_of(queue, run_id)["state"] == "paused"
+        assert check_of(store, "ill-3") == [NOT_CHECKED]
+        assert order[-1] == "release(checker)"  # a paused queue lets go of the card
+        queue.resume()
+        assert queue.wait_idle(WAIT)
+        assert [iid for iid, _ in checker.checked] == IDS[:3]  # where it stopped, nothing twice
+        assert pictures.calls == 3
+        assert check_of(store, "ill-3") == [{"status": "passed", "problems": [], "tries": 1}]
+        assert run_of(queue, run_id)["state"] == "complete"
+        phases = [e for e in log_events(store, run_id) if e["event"] == "phase"]
+        assert [(e["phase"], e["try"]) for e in phases] == [("making", 1), ("checking", 1)]
+    finally:
+        queue.close()
+
+
+def test_check_off_or_checker_missing_behaves_as_today(store, tmp_path):
+    for factory in (lambda: None, None):
+        pictures = GpuPictures([])
+        queue = JobQueue(store, lambda: pictures, RecordingHub(), 100, 1, backoff=FAST, checker_factory=factory)
+        run_id = submit_checked(queue, ["ill-1"], store)
+        assert queue.wait_idle(WAIT)
+        queue.close()
+        assert run_of(queue, run_id)["state"] == "complete"
+        assert all("check" not in c.metadata for c in candidates(store, "ill-1"))
+        assert not [e for e in log_events(store, run_id) if e["event"] in ("phase", "check")]
+
+    # the context's gate: the setting, then whether the engine and the checker model are there
+    ctx = make_ctx(tmp_path)
+    made = []
+    ctx.checker_factory = lambda: made.append(1) or FakePictureChecker()
+    ctx.engine = FakeLocalEngine(installed=False)
+    assert ctx.picture_checker() is None  # not installed
+    ctx.engine = FakeLocalEngine(installed=True)
+    ctx.prefs.check_pictures = False
+    assert ctx.picture_checker() is None  # turned off
+    assert made == []
+    ctx.prefs.check_pictures = True
+    assert isinstance(ctx.picture_checker(), FakePictureChecker)
+    ctx.engine.models.remove("checker")
+    assert ctx.picture_checker() is None  # the checker model is not there
+
+
+def test_the_setting_is_read_once_at_batch_start(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], gate={1})
+    asked = []
+
+    def factory():
+        asked.append(1)
+        return checker
+
+    queue = checking_queue(store, pictures, checker, factory=factory)
+    submit_checked(queue, IDS[:2], store)
+    assert checker.started.wait(WAIT)
+    checker.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert asked == [1]
+
+
+def test_remakes_count_toward_the_request_limit(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], {iid: failed("Ruby is missing") for iid in IDS})
+    queue = checking_queue(store, pictures, checker, limit=4)
+    run_id = submit_checked(queue, IDS[:3], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert pictures.calls == 4  # three pictures and one remake: the limit
+    run = run_of(queue, run_id)
+    assert (run["requests"], run["state"]) == (4, "complete")
+    assert check_of(store, "ill-1") == [{"status": "failed", "problems": ["Ruby is missing"], "tries": 2}]
+    for iid in ("ill-2", "ill-3"):  # no remake left: the best try, marked
+        assert check_of(store, iid) == [{"status": "failed", "problems": ["Ruby is missing"], "tries": 1}]
+
+
+def test_designs_and_views_are_not_checked(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([])
+    asked = []
+    queue = checking_queue(store, pictures, checker, factory=lambda: asked.append(1) or checker)
+    items = [
+        checked_work(store, "ill-1", target=Target(kind="design", id="max")),
+        checked_work(store, "ill-1", target=Target(kind="view", id="max", role="face")),
+    ]
+    run_id = asyncio.run(queue.submit_images("Designs", items))
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert run_of(queue, run_id)["state"] == "complete"
+    assert checker.checked == [] and asked == []
+    assert all("check" not in c.metadata for c in store.all_candidates())
+    assert not [e for e in log_events(store, run_id) if e["event"] in ("phase", "check")]
+
+
+def test_details_timeline_shows_phases(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], {"ill-2": [failed("Ruby is missing"), PASSED]})
+    queue = checking_queue(store, pictures, checker)
+    run_id = submit_checked(queue, IDS[:3], store)
+    assert queue.wait_idle(WAIT)
+    details = queue.details(run_id)
+    queue.close()
+    phases = [(e["kind"], e["text"]) for e in details["timeline"] if e["kind"] == "phase"]
+    assert phases == [
+        ("phase", "Making 3 pictures"),
+        ("phase", "Checking 3 pictures"),
+        ("phase", "Remaking 1, try 2 of 3"),
+        ("phase", "Checking 1, try 2 of 3"),
+    ]
+    assert details["timeline"][-1]["kind"] == "finished"
+    assert all(e["at"] for e in details["timeline"])
+    checks = [item["check"] for item in details["items"]]
+    assert checks == [
+        {"status": "passed", "problems": [], "tries": 1},
+        {"status": "passed", "problems": [], "tries": 2},
+        {"status": "passed", "problems": [], "tries": 1},
+    ]
+    events = log_events(store, run_id)
+    phase_events = [{k: e[k] for k in ("event", "phase", "try")} for e in events if e["event"] == "phase"]
+    assert phase_events[0] == {"event": "phase", "phase": "making", "try": 1}
+    check_events = [e for e in events if e["event"] == "check"]
+    assert {k: check_events[1][k] for k in ("event", "item", "status", "problems", "tries")} == {
+        "event": "check", "item": 1, "status": "failed", "problems": ["Ruby is missing"], "tries": 1,
+    }  # fmt: skip
+
+
+def test_a_try_the_author_chose_during_the_run_is_kept_with_its_own_result(store):
+    def choose_the_first(number):
+        if number == 2:  # the author picks the first try while the remake is checked
+            first = candidates(store, "ill-1")[0]
+            store.select("illustration/ill-1", first.id)
+
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], {"ill-1": [failed("A", "B"), PASSED]}, on_check=choose_the_first)
+    queue = checking_queue(store, pictures, checker)
+    submit_checked(queue, ["ill-1"], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    first, second = candidates(store, "ill-1")
+    assert store.selected("illustration/ill-1").id == first.id
+    assert first.metadata["check"] == {"status": "failed", "problems": ["A", "B"], "tries": 1}
+    assert second.metadata["check"] == {"status": "passed", "problems": [], "tries": 2}
+
+
+def test_an_interrupted_check_reads_not_checked_after_a_restart(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([], gate={2})
+    queue = checking_queue(store, pictures, checker)
+    run_id = submit_checked(queue, IDS[:3], store)
+    assert checker.started.wait(WAIT)
+    queue.close()  # BookCreator closes while a picture is being checked
+    checker.proceed.set()
+    time.sleep(0.1)
+    first = candidates(store, "ill-1")[0]
+    # a remake that was stored but never recorded (the app died right after storing it)
+    staged = store.root / "orphan.png"
+    staged.write_bytes((store.root / first.path).read_bytes())
+    orphan = store.add_candidate(
+        Target(kind="illustration", id="ill-1"), staged,
+        {"run_id": run_id, "item": 0, "check": {"status": "not_checked", "problems": [], "tries": 2}},
+    )
+
+    store = reopen(store)
+    later = RecordingChecker([])
+    queue = checking_queue(store, GpuPictures([]), later)
+    queue.reconcile_now()
+    try:
+        assert queue.wait_idle(WAIT)
+        assert later.checked == []  # no automatic check later
+        assert [c.id for c in candidates(store, "ill-1")] == [first.id]  # never both kept
+        assert orphan.id not in {c.id for c in store.all_candidates()}
+        assert check_of(store, "ill-1") == [{"status": "passed", "problems": [], "tries": 1}]
+        assert check_of(store, "ill-2") == check_of(store, "ill-3") == [NOT_CHECKED]
+        details = queue.details(run_id)
+        assert [i["check"]["status"] for i in details["items"]] == ["passed", "not_checked", "not_checked"]
+        assert run_of(queue, run_id)["state"] == "complete"
+    finally:
+        queue.close()
+        store.close()
+
+
+def test_open_book_queue_checks_with_the_context_checker(tmp_path, store):
+    ctx = make_ctx(tmp_path)
+    ctx.engine = FakeLocalEngine(installed=True)
+    checker = FakePictureChecker({"ill-1": PASSED})
+    ctx.checker_factory = lambda: checker
+    ctx.image_factory = lambda spec, secrets: FakeImageProvider()
+    book = OpenBook.open(store, ctx)
+    submit_checked(book.queue, ["ill-1"], store)
+    assert book.queue.wait_idle(WAIT)
+    book.queue.close()
+    assert [c[0] for c in checker.calls] == ["check", "release"]
+    assert check_of(store, "ill-1") == [{"status": "passed", "problems": [], "tries": 1}]
+
+
+def test_a_remake_that_does_not_come_back_keeps_the_best_try_and_replays_as_made(store):
+    from bookcreator.jobs.records import RunLog
+
+    busy = GenerationError("busy", "transient")
+    pictures = FakeImageProvider(fail={2: busy, 4: GenerationError("timed out", "unknown")})
+    checker = RecordingChecker([], {"ill-1": [failed("A", "B"), failed("C")]})
+    queue = checking_queue(store, pictures, checker)
+    run_id = submit_checked(queue, ["ill-1"], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    # made; the remake was busy once, then made (try 2); the next remake's outcome is unknown
+    assert pictures.calls == 4 and len(checker.checked) == 2
+    [kept] = candidates(store, "ill-1")
+    assert kept.metadata["check"] == {"status": "failed", "problems": ["C"], "tries": 2}
+    run = run_of(queue, run_id)
+    assert (run["state"], run["requests"]) == ("complete", 4)
+    assert "could not be made again" in queue.run_items(run_id)[0]["error"]
+    [replayed] = [r for r in RunLog(store.root / "jobs").load_all() if r.run_id == run_id]
+    assert (replayed.items[0].state, replayed.items[0].candidate, replayed.requests) == ("complete", kept.id, 4)
+    assert replayed.check is True and replayed.items[0].check == kept.metadata["check"]

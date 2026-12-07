@@ -499,8 +499,9 @@ class PictureChecker:
         return judge(figures, cast, cut_off=cut_off)
 
     def release(self) -> None:
-        """Unload the checker model (`keep_alive: 0`). Does nothing when the engine is not
-        running; never raises."""
+        """Unload the checker model (`keep_alive: 0`) and wait until it has left the graphics
+        card (the picture model loads next). Does nothing when the engine is not running; never
+        raises."""
         url = self._engine.running_url()
         if url is None:
             return
@@ -508,6 +509,8 @@ class PictureChecker:
             httpx.post(f"{url}/api/generate", json={"model": self.model, "keep_alive": 0}, timeout=30.0)
         except httpx.HTTPError:
             log.warning("Could not unload the picture checker", exc_info=True)
+            return
+        self._engine.wait_unloaded(self.model)
 
 
 def _error(response: httpx.Response) -> str:
