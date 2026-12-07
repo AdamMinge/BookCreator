@@ -145,6 +145,8 @@ export interface BookPayload {
     /** The story and plan revisions the author approved; a step is done while its current revision is the approved one. */
     step_approvals?: Partial<Record<'story' | 'plan', string>>
     test_mode?: boolean
+    /** The approved reference pictures of each subject: role -> book file. */
+    references?: Record<string, { revision: string; files: Record<string, string> }>
     [key: string]: unknown
   }
   read_only: boolean

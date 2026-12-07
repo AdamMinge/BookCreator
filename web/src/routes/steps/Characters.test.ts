@@ -225,6 +225,8 @@ describe('Characters', () => {
     serve({ 'design/max': list('design/max', ['d1', 'd2', 'd3'], null) })
     show(bookWith())
     await screen.findByRole('button', { name: 'Choose design 1' })
+    expect(screen.queryByRole('checkbox', { name: 'Compare' })).not.toBeInTheDocument() // only in compare mode
+    await userEvent.click(screen.getByRole('button', { name: 'Compare…' }))
     const marks = screen.getAllByRole('checkbox', { name: 'Compare' })
     await userEvent.click(marks[0])
     expect(screen.queryByRole('button', { name: /side by side/ })).not.toBeInTheDocument()
@@ -334,6 +336,7 @@ describe('Characters', () => {
     vi.mocked(api.post).mockResolvedValue({ path: '/picked/max.bookcreator-character.zip' })
     try {
       show(bookWith({ statuses: { references: { max: 'fresh' }, illustrations: {} } }))
+      await userEvent.click(screen.getByRole('button', { name: 'Edit' })) // an approved card is folded
       await userEvent.click(screen.getByRole('button', { name: 'Export…' }))
       expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/export', { folder: '/picked' })
       expect(await screen.findByText(/Saved to \/picked\/max/)).toBeInTheDocument()
@@ -587,5 +590,129 @@ describe('Photos', () => {
     expect(api.del).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/photos/me.png')
     expect(api.put).not.toHaveBeenCalled()
     await waitFor(() => expect(onbook).toHaveBeenCalled())
+  })
+})
+
+describe('Character cards stay short', () => {
+  const approvedBook = (status: 'fresh' | 'stale' = 'fresh', reason?: string) =>
+    bookWith({
+      state: {
+        current: {},
+        references: { max: { revision: 'r1', files: { canonical: 'characters/max/references/r1/canonical.png', face: 'characters/max/references/r1/face.png', body: 'characters/max/references/r1/body.png', three_quarter: 'characters/max/references/r1/three_quarter.png' } } },
+      },
+      statuses: {
+        references: { max: status },
+        ...(reason ? { reference_reasons: { max: reason } } : {}),
+        illustrations: {},
+        used_in: { max: ['ill-1-1', 'ill-2-1', 'ill-3-1', 'cover'] },
+      },
+    })
+
+  it('approved character collapses to one row', async () => {
+    serve(everyRole())
+    show(approvedBook())
+    const card = screen.getByRole('article', { name: 'Max' })
+    expect(within(card).getByText('Approved')).toBeInTheDocument()
+    expect(within(card).getAllByRole('img', { name: /^Max, / })).toHaveLength(4) // the approved look
+    expect(within(card).getByText('in 4 pictures')).toBeInTheDocument()
+    expect(within(card).queryByLabelText('What they look like')).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Generate designs' })).not.toBeInTheDocument()
+    const edit = within(card).getByRole('button', { name: 'Edit' })
+    expect(edit).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(edit)
+    expect(within(card).getByLabelText('What they look like')).toBeInTheDocument()
+    expect(await within(card).findByRole('button', { name: 'Choose design 1' })).toBeInTheDocument()
+  })
+
+  it('a character that is not approved is open', () => {
+    show(bookWith())
+    expect(within(screen.getByRole('article', { name: 'Max' })).getByLabelText('What they look like')).toBeInTheDocument()
+  })
+
+  it('stale card shows one Out of date badge', async () => {
+    serve({
+      'design/max': list('design/max', ['d1', 'd2'], 'd2', { stale: true }),
+      'view/max/face': list('view/max/face', ['f1'], 'f1', { from_design: 'd2', stale: true }),
+      'view/max/body': list('view/max/body', ['b1'], 'b1', { from_design: 'd2', stale: true }),
+      'view/max/three_quarter': list('view/max/three_quarter', ['t1'], 't1', { from_design: 'd2', stale: true }),
+    })
+    show(approvedBook('stale', 'The description changed after these references were approved.'))
+    const card = screen.getByRole('article', { name: 'Max' })
+    await within(card).findByRole('button', { name: 'Choose face view 1' }) // open: it needs the author
+    expect(within(card).getAllByText('Out of date')).toHaveLength(1)
+    // and it says what approving a new look does to the pictures
+    expect(within(card).getByText('Max is in 4 pictures. Approving a new look marks them out of date.')).toBeInTheDocument()
+  })
+
+  it('Approve again is secondary once approved', async () => {
+    serve(everyRole())
+    show(approvedBook())
+    await userEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const again = await screen.findByRole('button', { name: 'Approve again' })
+    await waitFor(() => expect(again).toBeEnabled())
+    expect(again).not.toHaveClass('primary')
+  })
+
+  it('the card that needs the author has the one primary action', async () => {
+    const zoe = { ...max, id: 'zoe', name: 'Zoe' }
+    serve({ ...everyRole(), 'design/zoe': list('design/zoe', [], null) })
+    show(makePayload({ spec: makeSpec({ characters: [max, zoe] }), statuses: { references: { max: 'missing', zoe: 'missing' }, illustrations: {} } }))
+    const maxCard = screen.getByRole('article', { name: 'Max' })
+    await waitFor(() => expect(within(maxCard).getByRole('button', { name: 'Approve references' })).toBeEnabled())
+    const primaries = Array.from(document.querySelectorAll('.btn.primary')).map((b) => b.textContent?.trim())
+    expect(primaries).toEqual(['Approve references']) // Max's next step; Zoe waits her turn
+  })
+
+  it('goes on to the story once every character is approved', async () => {
+    window.location.hash = '#/book/moon-rabbit/characters'
+    show(approvedBook())
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to Story →' }))
+    expect(window.location.hash).toBe('#/book/moon-rabbit/story')
+  })
+})
+
+describe('Keeping the old look while a run is going', () => {
+  it('is not offered while pictures of that character are being made', async () => {
+    serve(everyRole())
+    const stale = bookWith({ statuses: { references: { max: 'stale' }, reference_reasons: { max: 'The description changed.' }, illustrations: {} } })
+    const run: JobRun = { run_id: 'r1', label: 'Designs for Max', state: 'running', done: 0, total: 3, current: null, error: null, target: 'character:max' }
+    show(stale, [run])
+    expect(await screen.findByRole('button', { name: 'Keep the old look' })).toBeDisabled()
+  })
+})
+
+describe('Approving pictures made from older inputs', () => {
+  it('only says to make new versions when there is no approved look to keep', async () => {
+    serve(everyRole())
+    const refusal = 'The chosen pictures of Max were made before Max or the art style last changed, so they are already out of date. To go on, make new versions or keep the old look (Accept as is).'
+    vi.mocked(api.post).mockRejectedValue(new ApiError(409, refusal, { code: 'made_from_old_inputs' }))
+    show(bookWith()) // never approved
+    const approve = await screen.findByRole('button', { name: 'Approve references' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await userEvent.click(approve)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('make new versions')
+    expect(alert).not.toHaveTextContent(/Accept as is|old look/)
+    expect(screen.queryByRole('button', { name: 'Keep the old look' })).not.toBeInTheDocument()
+  })
+})
+
+describe('An edit refused on the card is not sent again', () => {
+  it('a cleared name is not saved, and the failed name before it is not sent again', async () => {
+    serve(everyRole())
+    vi.mocked(api.put).mockRejectedValueOnce(new ApiError(409, 'Another window changed this book.'))
+    vi.mocked(api.post).mockResolvedValue({ run_id: 'r1' })
+    show(bookWith())
+    const name = screen.getByLabelText('Name')
+    await userEvent.clear(name)
+    await userEvent.type(name, 'Maxi')
+    await userEvent.tab() // its save fails: the card remembers "Maxi"
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { name: 'Maxi' }))
+    await userEvent.clear(name)
+    await userEvent.tab() // refused on the card: a character needs a name
+    expect(await screen.findByText('A character needs a name.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Generate designs' }))
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/designs', {}))
+    expect(api.put).toHaveBeenCalledTimes(1) // "Maxi" was not sent again
   })
 })

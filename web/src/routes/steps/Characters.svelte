@@ -1,7 +1,11 @@
 <script lang="ts">
   import CharacterCard from '../../components/CharacterCard.svelte'
+  import StepFooter from '../../components/StepFooter.svelte'
+  import StepHeader from '../../components/StepHeader.svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
+  import { continueTo } from '../../lib/steps'
+  import { isApproved } from '../../lib/subjects'
   import type { BookPayload, JobRun } from '../../lib/types'
 
   let {
@@ -46,20 +50,32 @@
       message = `Imported ${payload.spec.characters.find((c) => c.id === payload.character_id)?.name ?? 'the character'}.`
     }
   }
+
+  // One primary on the screen: the next step of the first character that needs the author; once
+  // every one is approved, going on to the story.
+  const characters = $derived(book.spec.characters)
+  const approvedCount = $derived(characters.filter((c) => isApproved(book.statuses.references[c.id])).length)
+  const lead = $derived(characters.find((c) => !isApproved(book.statuses.references[c.id]))?.id ?? null)
+  const stale = $derived(characters.filter((c) => book.statuses.references[c.id] === 'stale').length)
+  const footerStatus = $derived(
+    characters.length === 0
+      ? 'No characters yet.'
+      : `${approvedCount} of ${characters.length} ${characters.length === 1 ? 'character' : 'characters'} approved` +
+          (stale > 0 ? ` · ${stale} out of date` : ''),
+  )
 </script>
 
 <section class="characters">
-  <header>
-    <div>
-      <h1>Characters</h1>
-      <p class="muted">Describe each character, design how they look, then approve their reference pictures. Every illustration is drawn from them.</p>
-    </div>
-  </header>
+  <StepHeader title="Characters">
+    {#snippet intro()}
+      Describe each character, design how they look, then approve their reference pictures. Every illustration is drawn from them.
+    {/snippet}
+  </StepHeader>
 
   <div class="add card">
     <label for="new-character">New character</label>
     <input id="new-character" class="input" bind:value={newName} disabled={readOnly} placeholder="Name" onkeydown={(e) => e.key === 'Enter' && add()} />
-    <button type="button" class="btn primary" disabled={readOnly || act.working || !newName.trim()} onclick={add}>Add character</button>
+    <button type="button" class="btn" class:primary={characters.length === 0} disabled={readOnly || act.working || !newName.trim()} onclick={add}>Add character</button>
     <input bind:this={fileInput} type="file" accept=".zip,application/zip" class="visually-hidden" id="import-character" disabled={readOnly} onchange={importPackage} />
     <label class="btn" class:disabled={readOnly} for="import-character">Import…</label>
   </div>
@@ -67,20 +83,16 @@
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if message}<div class="banner" role="status">{message}</div>{/if}
 
-  {#each book.spec.characters as character (character.id)}
-    <CharacterCard
-      {bookId}
-      {character}
-      status={book.statuses.references[character.id]}
-      reason={book.statuses.reference_reasons?.[character.id] ?? null}
-      imageProvider={book.spec.generation.image_provider}
-      {readOnly}
-      {runs}
-      {onbook}
-    />
+  {#each characters as character (character.id)}
+    <CharacterCard {book} {character} {runs} {onbook} lead={character.id === lead} />
   {:else}
     <p class="muted empty">No characters yet. Add the first one above, or import one from another book.</p>
   {/each}
+
+  <StepFooter
+    status={footerStatus}
+    primary={characters.length > 0 && lead === null ? continueTo(bookId, 'characters') : undefined}
+  />
 </section>
 
 <style>
@@ -88,9 +100,6 @@
     display: grid;
     gap: 1.25rem;
     max-width: var(--page-narrow);
-  }
-  h1 {
-    margin: 0 0 0.25rem;
   }
   .add {
     display: flex;

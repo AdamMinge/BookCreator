@@ -29,8 +29,16 @@
   } = $props()
 
   const MAX_COMPARE = 4
+  // Comparing is a mode: off, each picture is only a picture to choose; on, each gets a box to
+  // mark it for the side-by-side view.
+  let picking = $state(false)
   let marked = $state<string[]>([])
   let comparing = $state(false)
+
+  function compareMode(): void {
+    picking = !picking
+    if (!picking) marked = []
+  }
 
   function toggle(id: string): void {
     marked = marked.includes(id) ? marked.filter((m) => m !== id) : marked.length < MAX_COMPARE ? [...marked, id] : marked
@@ -62,15 +70,17 @@
           {#if chosen}<span class="tick" aria-hidden="true">✓</span>{/if}
         </button>
         <div class="meta">
-          <label class="mark">
-            <input
-              type="checkbox"
-              checked={marked.includes(candidate.id)}
-              disabled={!marked.includes(candidate.id) && marked.length >= MAX_COMPARE}
-              onchange={() => toggle(candidate.id)}
-            />
-            Compare
-          </label>
+          {#if picking}
+            <label class="mark">
+              <input
+                type="checkbox"
+                checked={marked.includes(candidate.id)}
+                disabled={!marked.includes(candidate.id) && marked.length >= MAX_COMPARE}
+                onchange={() => toggle(candidate.id)}
+              />
+              Compare
+            </label>
+          {/if}
           {#if chosen}<span class="badge done">Chosen</span>{/if}
           {#if candidate.stale && staleBadges}<span class="badge stale" title="Made before the character changed">Out of date</span>{/if}
         </div>
@@ -78,8 +88,14 @@
       </li>
     {/each}
   </ul>
-  {#if marked.length >= 2}
-    <button type="button" class="btn small" onclick={() => (comparing = true)}>Compare {marked.length} side by side</button>
+  {#if candidates.length >= 2}
+    <div class="compare-tools">
+      <button type="button" class="btn small quiet" onclick={compareMode}>{picking ? 'Stop comparing' : 'Compare…'}</button>
+      {#if picking && marked.length < 2}<span class="muted hint">Mark 2 to {MAX_COMPARE} pictures.</span>{/if}
+      {#if marked.length >= 2}
+        <button type="button" class="btn small" onclick={() => (comparing = true)}>Compare {marked.length} side by side</button>
+      {/if}
+    </div>
   {/if}
 {/if}
 
@@ -153,6 +169,18 @@
     gap: 0.3rem;
     align-items: center;
     color: var(--ink-2);
+  }
+  .meta .badge {
+    white-space: nowrap;
+  }
+  .compare-tools {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    margin-top: 0.35rem;
+  }
+  .hint {
+    font-size: 0.85rem;
   }
   .notice {
     margin: 0;

@@ -181,6 +181,8 @@ export async function makePictures(page: Page, total: number): Promise<void> {
 export async function goBackAndChangeACharacter(page: Page, name: string): Promise<void> {
   await step(page, 'Characters')
   const who = card(page, name)
+  // an approved character is one row: open it to change it
+  await who.getByRole('button', { name: 'Edit', exact: true }).click()
   const field = who.getByLabel('What they look like')
   await field.fill('A tall child with a bright red scarf and curly hair')
   await field.blur()
