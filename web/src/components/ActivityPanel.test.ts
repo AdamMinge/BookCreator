@@ -97,7 +97,7 @@ describe('ActivityPanel notice and drawer button', () => {
     expect(screen.getByTestId('activity-notice')).toBeEmptyDOMElement()
     await rerender({ runs: [{ ...run, state: 'complete', run_id: 'old' }, run], onaction: vi.fn() })
     await rerender({ runs: [{ ...run, state: 'complete', run_id: 'old' }, { ...run, state: 'cancelled' }], onaction: vi.fn() })
-    expect(screen.getByTestId('activity-notice')).toHaveTextContent('Illustrations was cancelled')
+    expect(screen.getByTestId('activity-notice')).toHaveTextContent('Illustrations cancelled')
     await rerender({ runs: [run], onaction: vi.fn() })
     await rerender({ runs: [{ ...run, state: 'failed', error: 'No key' }], onaction: vi.fn() })
     expect(screen.getByTestId('activity-notice')).toHaveTextContent('Illustrations failed')

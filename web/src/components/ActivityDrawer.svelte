@@ -216,7 +216,7 @@
         {#if selected.limit}<div><dt>Used</dt><dd>{selected.requests ?? 0} of {selected.limit} requests</dd></div>{/if}
       </dl>
       {#if isGoing(selected) || hasUnclear(selected)}<div class="tools">{@render buttons(selected)}</div>{/if}
-      {#if selected.error && !isGoing(selected)}<p class="error">{selected.error}</p>{/if}
+      {#if selected.error && !isGoing(selected) && !details}<p class="error">{selected.error}</p>{/if}
 
       {#if detailsError}
         <p class="error" role="alert">{detailsError}</p>

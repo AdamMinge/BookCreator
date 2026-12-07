@@ -18,6 +18,7 @@ vi.mock('../lib/jobs', async (importOriginal) => ({
 import { api } from '../lib/api'
 import { watchJobs } from '../lib/jobs'
 import { makePayload, makeSpec } from '../test-fixtures'
+import App from '../App.svelte'
 import Book from './Book.svelte'
 
 function serve(payload = makePayload(), stepStatus: unknown = { layout: { status: 'attention', errors: 1 }, export: { status: 'done', out_of_date: 0 } }) {
@@ -343,6 +344,39 @@ describe('Book, answers that steps hand up', () => {
       const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
       expect(source).not.toMatch(/:global\(\.(bar|runs-wrap)/)
       expect(/\.main\s*\{([^}]*)\}/.exec(source)?.[1]).toMatch(/scrollbar-gutter:\s*stable/)
+      for (const rule of ['crumbs-row', 'bottom']) {
+        expect(new RegExp(`\\.${rule}\\s*\\{([^}]*)\\}`).exec(source)?.[1], rule).toMatch(/scrollbar-gutter:\s*stable/)
+      }
+      expect(source).not.toMatch(/:global\(/)
     })
+
+    it('puts the drawer over the step in a narrow window, which an absolute box does with its grid place reset', () => {
+      const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
+      const narrow = /@media \(max-width: 1100px\)\s*\{([\s\S]*?)\n  \}\n/.exec(source)?.[1] ?? ''
+      const slot = /\.drawer-slot\s*\{([^}]*)\}/.exec(narrow)?.[1] ?? ''
+      expect(slot).toMatch(/position:\s*absolute/)
+      expect(slot).toMatch(/grid-column:\s*auto/) // else the box has the width of the grid column it left
+      expect(slot).toMatch(/grid-row:\s*auto/)
+    })
+  })
+
+  it('keeps the runs it was told about when a bare book address follows the book to its step', async () => {
+    // opening a book from the library: the address has no step; once the book is there it goes to
+    // the book's step. That is the same book, so what the screen knows (its runs) stays.
+    serve()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      await new Promise((r) => setTimeout(r, 30))
+      return path.endsWith('/step-status') ? undefined : makePayload()
+    })
+    vi.mocked(watchJobs).mockImplementation((_id, onRuns) => {
+      setTimeout(() => onRuns([{ run_id: 'r1', label: 'Illustrations', state: 'failed', done: 0, total: 1, current: null, error: 'No key' }]), 5)
+      return () => {}
+    })
+    window.location.hash = '#/book/moon-rabbit'
+    render(App)
+    await waitFor(() => expect(window.location.hash).toMatch(/#\/book\/moon-rabbit\/\w+/))
+    await new Promise((r) => setTimeout(r, 150))
+    expect(await screen.findByRole('button', { name: 'Activity 1' })).toBeInTheDocument()
+    expect(vi.mocked(api.get).mock.calls.filter(([p]) => p === '/books/moon-rabbit')).toHaveLength(1) // and the book is not asked for again
   })
 })

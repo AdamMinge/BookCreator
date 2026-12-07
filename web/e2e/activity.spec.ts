@@ -48,7 +48,7 @@ test('a picture run in the activity drawer: pause, resume, cancel, and open an i
 
   // 4. cancel: the bar says so for a moment, and the run is now Cancelled under Finished
   await drawer.getByRole('button', { name: 'Cancel' }).click()
-  await expect(page.getByTestId('activity-notice')).toContainText('was cancelled')
+  await expect(page.getByTestId('activity-notice')).toContainText('cancelled')
   await expect(page.getByTestId('activity-notice')).toHaveAttribute('aria-live', 'polite')
   await expect(timeline).toContainText('Cancelled by you')
   await expect(drawer.locator('.title .state')).toContainText('Cancelled')

@@ -92,9 +92,12 @@
     settle()
   }
 
+  let startedFor: string | undefined
   $effect(() => {
-    // a new book id starts from scratch
-    id
+    // a new book id starts from scratch. The same id again (the address gained its step) is the
+    // same book: what it knows, the runs included, stays.
+    if (id === startedFor) return
+    startedFor = id
     book = null
     runs = []
     stepStatus = null
@@ -273,6 +276,11 @@
   }
   .activity-button {
     margin-left: auto;
+    flex: none;
+  }
+  .crumbs .badge {
+    flex: none;
+    white-space: nowrap;
   }
   .count {
     background: var(--attention-soft);
@@ -287,8 +295,11 @@
   /* The breadcrumb, the step and the activity bar share one gutter and one centred column. */
   .crumbs-row {
     grid-column: 2;
-    padding: 0.7rem var(--gutter) 0;
+    padding: 0.7rem var(--gutter) 0.25rem;
     min-width: 0;
+    /* the same gutter as the step's scrollbar takes (see .main), so the three stay in line */
+    overflow: hidden;
+    scrollbar-gutter: stable;
   }
   .crumbs {
     display: flex;
@@ -333,6 +344,8 @@
     border-top: 1px solid var(--line);
     background: var(--surface);
     padding-inline: var(--gutter);
+    overflow: hidden;
+    scrollbar-gutter: stable;
   }
   .center {
     grid-column: 1 / -1;
@@ -356,6 +369,8 @@
       grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
     }
     .drawer-slot {
+      grid-column: auto;
+      grid-row: auto;
       position: absolute;
       inset: 0 0 0 var(--sidebar-w);
       z-index: 5;

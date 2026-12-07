@@ -117,11 +117,11 @@ export function endNotice(run: JobRun): string | null {
     case 'complete':
       return `${run.label} finished`
     case 'cancelled':
-      return `${run.label} was cancelled`
+      return `${run.label} cancelled`
     case 'failed':
       return `${run.label} failed`
     case 'unknown':
-      return `${run.label} finished, but some of it needs your review`
+      return `${run.label} finished; some of it needs your review`
     default:
       return null
   }
