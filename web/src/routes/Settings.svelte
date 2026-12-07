@@ -4,6 +4,7 @@
   import FolderInput from '../components/FolderInput.svelte'
   import FormField from '../components/FormField.svelte'
   import LanguageSelect from '../components/LanguageSelect.svelte'
+  import LocalAiSection from '../components/LocalAiSection.svelte'
   import LocalEngineSection from '../components/LocalEngineSection.svelte'
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
@@ -253,6 +254,8 @@
         </div>
         <LocalEngineSection auto={saved.image_provider === 'local'} />
       </section>
+
+      <LocalAiSection checkPictures={saved.check_pictures !== false} />
 
       <SecretsSection />
 

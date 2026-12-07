@@ -140,7 +140,11 @@ class JobQueue:
         concurrency: IntSetting,
         *,
         backoff: tuple[float, ...] = RETRY_BACKOFF,
+        before_local_gpu: Callable[[], None] | None = None,
     ):
+        """`before_local_gpu` is called once per batch, before the first request to a provider
+        that runs on this computer's graphics card (`local_gpu`), so the local AI engine can let
+        go of the card first."""
         self.store = store
         self._factory = provider_factory
         self._hub = hub
@@ -152,6 +156,8 @@ class JobQueue:
         self._runs: dict[str, Run] = {}
         self._inflight = 0  # items handed to a worker thread and not yet back
         self._provider: Any = None
+        self._before_local_gpu = before_local_gpu
+        self._gpu_handed_over = False  # `before_local_gpu` was called for this provider
         self._releasing = False
         self._stopping = False  # quitting: nothing new starts
         self._interrupted = False  # quitting with "cancel" killed the (local) work in flight
@@ -626,6 +632,7 @@ class JobQueue:
                 continue
             if run.kind == "images":
                 if self._provider is None:
+                    self._gpu_handed_over = False
                     try:
                         self._provider = self._factory()
                     except GenerationError as exc:
@@ -721,6 +728,15 @@ class JobQueue:
                     return
                 attempt += 1
                 provider = self._provider
+                hand_over = (
+                    self._before_local_gpu is not None
+                    and getattr(provider, "local_gpu", False)
+                    and not self._gpu_handed_over
+                )
+                if hand_over:
+                    self._gpu_handed_over = True
+            if hand_over:
+                self._hand_over_gpu()
             try:
                 result = provider.generate(request)
             except GenerationError as exc:
@@ -759,6 +775,14 @@ class JobQueue:
                     self._set_item_locked(run, item, "failed", error.message)
                     self._stop_run_locked(run, error.message)
                 return
+
+    def _hand_over_gpu(self) -> None:
+        """Let the local AI engine free the graphics card before the picture worker loads."""
+        assert self._before_local_gpu is not None
+        try:
+            self._before_local_gpu()
+        except Exception:  # the pictures matter more than the hand-off
+            log.warning("Could not free the graphics card for the picture worker", exc_info=True)
 
     def _commit(self, run: Run, item: Item, request: ImageRequest, result: ImageResult) -> None:
         """Stage the result, then store it as a candidate (never selected)."""

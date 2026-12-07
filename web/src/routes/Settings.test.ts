@@ -13,12 +13,24 @@ import { api, ApiError } from '../lib/api'
 import Settings from './Settings.svelte'
 
 let secrets: unknown
+const engine = {
+  state: 'not_installed',
+  source: 'app',
+  message: '',
+  done: 0,
+  total: 1_678_084_821,
+  installed: false,
+  version: '0.40.21',
+  download_bytes: 1_678_084_821,
+  models: [],
+}
 
 function serve() {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path === '/settings') return prefs
     if (path === '/secrets') return secrets
     if (path === '/presets') return presets
+    if (path === '/engine') return engine
     throw new Error(`unexpected GET ${path}`)
   })
 }

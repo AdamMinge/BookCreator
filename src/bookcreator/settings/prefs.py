@@ -69,6 +69,9 @@ class Preferences(BaseModel):
     default_content_pages: PositiveInt = 12
     books_dir: str = Field(default_factory=_default_books_dir)
     cache_dir: str = Field(default_factory=_default_cache_dir)
+    # Check each new picture with the local picture checker (when it is installed). About this
+    # computer, not a book: books do not copy it.
+    check_pictures: bool = True
 
 
 def default_config_dir() -> Path:

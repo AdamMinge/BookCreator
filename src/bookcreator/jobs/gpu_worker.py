@@ -130,13 +130,23 @@ def main(argv: list[str] | None = None) -> int:
 # ----------------------------------------------------------------------- client
 
 
-def _worker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """The worker's environment: ours without any API-key variable, plus `extra`."""
+def without_secrets(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Our environment without any API-key variable, plus `extra` (never a key either)."""
     from bookcreator.settings.secrets import SECRET_ENV
 
     secret_names = set(SECRET_ENV.values())
     env = {k: v for k, v in os.environ.items() if k not in secret_names}
     env.update({k: v for k, v in (extra or {}).items() if k not in secret_names})
+    return env
+
+
+def _worker_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The worker's environment: ours without any API-key variable, plus `extra`.
+
+    Triton's default FP fusion is set on (its default anyway) unless already set, which keeps
+    it from warning that the variable is unset."""
+    env = without_secrets(extra)
+    env.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
     return env
 
 
@@ -149,6 +159,7 @@ class GpuWorkerClient:
     """
 
     serial = True  # the queue never runs two requests at once on one GPU
+    local_gpu = True  # runs on this computer's graphics card (the queue hands it over first)
 
     def __init__(
         self,

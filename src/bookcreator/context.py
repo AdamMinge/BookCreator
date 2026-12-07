@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.models import BookSpec
+from bookcreator.engine.runtime import LocalEngine
 from bookcreator.images.local_setup import ModelDownload
 from bookcreator.jobs.queue import FINISH_TIMEOUT
 from bookcreator.settings.library import Library
@@ -84,12 +85,19 @@ class AppContext:
     publish: Callable[[str | None, dict], None] = _no_publish
     # The local model download (one per app; only the Download button starts it).
     local_download: ModelDownload = None  # type: ignore[assignment]
+    # The local AI engine (Ollama, run by the app; only the Install button installs it).
+    engine: LocalEngine = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         if self.image_factory is None:
             self.image_factory = self.default_image_provider
         if self.local_download is None:
             self.local_download = ModelDownload(publish=lambda event: self.publish(None, event))
+        if self.engine is None:
+            self.engine = LocalEngine(
+                lambda: Path(self.prefs.cache_dir).expanduser(),
+                publish=lambda event: self.publish(None, event),
+            )
 
     @property
     def models_dir(self) -> Path:
@@ -125,14 +133,18 @@ class AppContext:
             book.wait_jobs(max(0.0, deadline - time.monotonic()))
 
     def shutdown(self) -> None:
-        """Close every open book (releasing its lock) and stop a model download (it resumes
-        next time). Safe to call more than once."""
+        """Close every open book (releasing its lock), stop a model download (it resumes next
+        time) and stop the local AI engine. Safe to call more than once."""
         self.local_download.cancel()
         with self.books_lock:
             books = list(self.open_books.values())
             self.open_books.clear()
         for book in books:
             book.close()
+        try:
+            self.engine.close()
+        except Exception:
+            log.warning("Stopping the local AI engine failed", exc_info=True)
 
 
 def default_context(config_dir: Path | None = None) -> AppContext:
@@ -156,14 +168,20 @@ def default_context(config_dir: Path | None = None) -> AppContext:
 
 
 def use_fake_providers(ctx: AppContext) -> AppContext:
-    """Swap in the fake text and image providers (no keys, no GPU, no cost) and mark the context
-    as in test mode, so that the UI says so and the books made in it are marked.
+    """Swap in the fake text and image providers and the fake local AI engine (no keys, no GPU,
+    no downloads, no cost) and mark the context as in test mode, so that the UI says so and the
+    books made in it are marked.
 
     Development only. The environment switch is read in `default_context` and nowhere else; the
     end-to-end server (`bookcreator.testing.serve`) calls this itself."""
-    from bookcreator.testing.fake_providers import fake_image_provider, fake_text_backend
+    from bookcreator.testing.fake_providers import (
+        FakeLocalEngine,
+        fake_image_provider,
+        fake_text_backend,
+    )
 
     ctx.text_factory = fake_text_backend
     ctx.image_factory = fake_image_provider
+    ctx.engine = FakeLocalEngine(publish=lambda event: ctx.publish(None, event))  # type: ignore[assignment]
     ctx.fake_providers = True
     return ctx

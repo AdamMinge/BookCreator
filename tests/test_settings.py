@@ -471,3 +471,12 @@ def test_new_book_defaults_to_first_available_text_provider(tmp_path, monkeypatc
     monkeypatch.setattr("shutil.which", lambda name: None)
     assert provider(Keys()) == "anthropic"  # nothing available: the documented fallback
     assert provider(Keys(openai_api_key="k"), Preferences(text_provider="ollama")) == "ollama"
+
+
+def test_check_pictures_pref_defaults_true_and_round_trips(tmp_path):
+    assert Preferences().check_pictures is True
+    config = tmp_path / "config"
+    save_prefs(config, Preferences(check_pictures=False))
+    assert load_prefs(config).check_pictures is False
+    save_prefs(config, load_prefs(config).model_copy(update={"check_pictures": True}))
+    assert load_prefs(config).check_pictures is True

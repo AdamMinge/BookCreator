@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from bookcreator.core.models import PagePlan, StoryDraft
 from bookcreator.core.store import BookStore
 from bookcreator.core.subjects import NotFound
+from bookcreator.engine.gpu import before_pictures
 from bookcreator.jobs.queue import FINISH_TIMEOUT, JobQueue
 
 if TYPE_CHECKING:
@@ -64,6 +65,8 @@ class OpenBook:
                 _ContextEvents(ctx),
                 limit=lambda: store.spec.generation.max_requests_per_run,
                 concurrency=lambda: ctx.prefs.openai_concurrency,
+                # The local AI engine lets go of the graphics card before the picture worker.
+                before_local_gpu=lambda: before_pictures(ctx.engine),
             )
             book.queue.reconcile_now()
         return book

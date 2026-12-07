@@ -74,6 +74,33 @@ export interface LocalReadiness {
   download: LocalDownload
 }
 
+/** One model of the local AI engine (a fixed list in the app). */
+export interface EngineModelStatus {
+  id: string
+  tag: string
+  name: string
+  bytes: number
+  purpose: 'checker' | 'story'
+  state: 'not_installed' | 'pulling' | 'installed' | 'failed'
+  installed: boolean
+  done: number
+  total: number
+  message: string
+}
+
+/** GET /engine: the local AI engine (an Ollama the app runs) and its models. */
+export interface EngineStatus {
+  state: 'not_installed' | 'installing' | 'stopped' | 'starting' | 'running' | 'failed'
+  source: 'app' | 'system'
+  message: string
+  done: number
+  total: number
+  installed: boolean
+  version: string
+  download_bytes: number
+  models: EngineModelStatus[]
+}
+
 export type CharacterKind = 'human' | 'animal' | 'other'
 
 export type AnimalBody = 'real' | 'storybook'

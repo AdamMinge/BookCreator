@@ -1274,3 +1274,91 @@ def test_the_list_includes_created_at_and_ended_at(api):
     assert book.queue.wait_idle(WAIT)
     [done] = client.get(base).json()["runs"]
     assert done["run_id"] == run_id and done["created_at"] == live["created_at"] and done["ended_at"]
+
+
+# ------------------------------------------------- the GPU hand-off with the local AI engine
+
+
+class LocalGpuProvider(FakeImageProvider):
+    serial = True
+    local_gpu = True  # what the picture worker (GpuWorkerClient) says of itself
+
+    def __init__(self, order, **kwargs):
+        super().__init__(**kwargs)
+        self.order = order
+
+    def generate(self, request):
+        self.order.append("generate")
+        return super().generate(request)
+
+
+def test_picture_worker_start_unloads_engine_models(store):
+    order: list[str] = []
+    provider = LocalGpuProvider(order)
+    queue = JobQueue(
+        store, lambda: provider, RecordingHub(), 100, 1, backoff=FAST,
+        before_local_gpu=lambda: order.append("unload"),
+    )
+    submit(queue, IDS[:3], store)
+    assert queue.wait_idle(WAIT)
+    assert order == ["unload", "generate", "generate", "generate"]  # once, before the first
+    submit(queue, IDS[3:], store, label="Again")
+    assert queue.wait_idle(WAIT)
+    assert order[4:] == ["unload", "generate"]  # a new batch, a new hand-off
+    queue.close()
+
+
+def test_remote_provider_needs_no_gpu_hand_off(store):
+    order: list[str] = []
+    queue = JobQueue(
+        store, FakeImageProvider, RecordingHub(), 100, 1, backoff=FAST,
+        before_local_gpu=lambda: order.append("unload"),
+    )
+    submit(queue, IDS[:1], store)
+    assert queue.wait_idle(WAIT)
+    assert order == []
+    queue.close()
+
+
+def test_a_failing_unload_does_not_stop_the_pictures(store):
+    def broken():
+        raise RuntimeError("engine gone")
+
+    provider = LocalGpuProvider([])
+    queue = JobQueue(store, lambda: provider, RecordingHub(), 100, 1, backoff=FAST, before_local_gpu=broken)
+    run_id = submit(queue, IDS[:1], store)
+    assert queue.wait_idle(WAIT)
+    assert items_of(queue, run_id) == ["complete"]
+    queue.close()
+
+
+def test_open_book_queue_unloads_the_context_engine(tmp_path, store):
+    from bookcreator.services import OpenBook
+
+    class Engine:
+        unloads = 0
+
+        def unload_all(self):
+            Engine.unloads += 1
+
+    ctx = AppContext(
+        config_dir=tmp_path / "c", prefs=Preferences(), secrets=Secrets(), library=Library(tmp_path / "c"),
+        presets_dir=tmp_path / "p",
+    )
+    ctx.engine = Engine()
+    provider = LocalGpuProvider([])
+    ctx.image_factory = lambda spec, secrets: provider
+    book = OpenBook.open(store, ctx)
+    submit(book.queue, IDS[:1], store)
+    assert book.queue.wait_idle(WAIT)
+    assert Engine.unloads == 1
+    book.queue.close()
+
+
+def test_worker_env_sets_triton_fusion_unless_set(monkeypatch):
+    from bookcreator.jobs.gpu_worker import _worker_env
+
+    monkeypatch.delenv("TRITON_DEFAULT_FP_FUSION", raising=False)
+    assert _worker_env()["TRITON_DEFAULT_FP_FUSION"] == "1"
+    monkeypatch.setenv("TRITON_DEFAULT_FP_FUSION", "0")
+    assert _worker_env()["TRITON_DEFAULT_FP_FUSION"] == "0"

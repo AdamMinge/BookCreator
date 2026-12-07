@@ -354,3 +354,30 @@ the design, not the checker.
     loosely: 0 of 16.
   - The failure sentences are sometimes imprecise (5 of 45).
   - The yes/no follow-up is not reliable on clothes.
+
+## Task 6: the checker through the app-managed Ollama (real install, 2026-12-07)
+
+A by-hand check, not part of the suite: a test server with the real (not fake) engine, a scratch
+config folder, and the cache folder `~/.cache/bookcreator-t6/`; the engine and the checker were
+installed through the same API the Settings buttons call (`POST /api/engine/install`, then
+`POST /api/engine/models/checker`). RTX 4060 Laptop (8 GB), home connection (~50 MB/s).
+
+| Step | Size | Time |
+|---|---|---|
+| Engine download (Ollama v0.40.21, `ollama-linux-amd64.tar.zst`, SHA-256 checked) | 1,678,084,821 bytes (1.7 GB) | ~33 s |
+| Engine unpack (zstd + tar, into `engine/ollama-0.40.21/`) | 2,710,469,983 bytes on disk (2.7 GB) | ~7 s (install 40 s in all) |
+| First `ollama serve` start (GPU discovery included) | | ~4 s; later starts 4.8 s |
+| Checker pull (`qwen3-vl:4b-instruct`, Q4_K_M, model 2.50 GB + vision projector 0.84 GB) | 3,337,225,651 bytes (3.3 GB) download, 3,337,228,144 on disk | ~75 s (80 s with the engine start) |
+| First load of the checker on the card (a 3-token answer) | 3.57 GB as Ollama reports it; 4.3 GB of the card in use | 48 s, cold |
+| `keep_alive: 0` (what `unload_all` sends) | card back to 13 MiB | at once |
+
+Notes:
+
+- The tag is `qwen3-vl:4b-instruct`: plain `qwen3-vl:4b` in the Ollama library is the *thinking*
+  variant (same digests as `4b-thinking`), not the instruct model this spike measured.
+- The download is 3.3 GB in Ollama, against 8.9 GB for the transformers files above, which are
+  no longer needed (`~/.cache/bookcreator/models/spike-checker/`).
+- Ollama writes a key and a cache into `~/.ollama`; the app now gives the engine its own HOME
+  (`<cache>/engine/home/`) and sets `OLLAMA_NO_CLOUD=1`, both checked in the engine's log.
+- The first load (48 s) was a cold start (files not in the page cache); Task 7 should expect
+  the first check of a batch to take that long at worst.

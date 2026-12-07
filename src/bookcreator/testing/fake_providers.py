@@ -138,4 +138,118 @@ def fake_image_provider(spec: BookSpec, secrets: Secrets) -> Any:
     return _images
 
 
-__all__ = ["FakeStoryLLM", "fake_image_provider", "fake_text_backend"]
+class FakeEngineModels:
+    """The fake engine's models: every model reads installed (until removed); a pull is instant."""
+
+    def __init__(self, engine: FakeLocalEngine) -> None:
+        self._engine = engine
+        self._removed: set[str] = set()
+
+    def installed(self, model_id: str) -> bool:
+        from bookcreator.engine.models import MODELS
+
+        if model_id not in MODELS:
+            raise KeyError(f"No engine model {model_id!r}")
+        return self._engine.installed() and model_id not in self._removed
+
+    def status(self, model_id: str) -> dict[str, Any]:
+        from dataclasses import asdict
+
+        from bookcreator.engine.models import MODELS
+
+        installed = self.installed(model_id)
+        model = MODELS[model_id]
+        return {
+            **asdict(model),
+            "state": "installed" if installed else "not_installed",
+            "installed": installed,
+            "done": model.bytes if installed else 0,
+            "total": model.bytes,
+            "message": "",
+        }
+
+    def list(self) -> list[dict[str, Any]]:
+        from bookcreator.engine.models import MODELS
+
+        return [self.status(model_id) for model_id in MODELS]
+
+    def pulling(self, model_id: str) -> bool:
+        return False
+
+    def pull(self, model_id: str) -> None:
+        from bookcreator.engine.runtime import EngineError
+
+        self.installed(model_id)  # an unknown id is refused
+        if not self._engine.installed():
+            raise EngineError("Install the local AI engine first.")
+        self._removed.discard(model_id)
+        self._engine.emit({"type": "engine_model", "model": model_id, **self.status(model_id)})
+
+    def cancel(self, model_id: str) -> bool:
+        return False
+
+    def remove(self, model_id: str) -> None:
+        self.installed(model_id)
+        self._removed.add(model_id)
+        self._engine.emit({"type": "engine_model", "model": model_id, **self.status(model_id)})
+
+
+class FakeLocalEngine:
+    """The local AI engine in test mode: installs at once, never downloads, never starts a
+    process, writes nothing; once installed it reads as running and its models as installed."""
+
+    def __init__(self, publish: Any = None, installed: bool = False) -> None:
+        from bookcreator.engine.runtime import ENGINE_BYTES
+
+        self._publish = publish or (lambda event: None)
+        self._installed = installed
+        self.size = ENGINE_BYTES
+        self.models = FakeEngineModels(self)
+        self.unloads = 0
+
+    def emit(self, event: dict[str, Any]) -> None:
+        self._publish(event)
+
+    def installed(self) -> bool:
+        return self._installed
+
+    def runnable(self) -> bool:
+        return self._installed
+
+    def status(self) -> dict[str, Any]:
+        state = "running" if self._installed else "not_installed"
+        return {"state": state, "source": "app", "message": "", "done": 0, "total": self.size,
+                "installed": self._installed}
+
+    def install(self) -> None:
+        from bookcreator.engine.runtime import EngineError
+
+        if self._installed:
+            raise EngineError("The local AI engine is already installed.")
+        self._installed = True
+        self.emit({"type": "engine", **self.status()})
+
+    def cancel_install(self, wait: float = 0.0) -> None:
+        pass
+
+    def ensure_running(self) -> str:
+        from bookcreator.engine.runtime import NOT_INSTALLED, EngineError
+
+        if not self._installed:
+            raise EngineError(NOT_INSTALLED)
+        return "http://127.0.0.1:0"  # never called: the fake checker does not use HTTP
+
+    def running_url(self) -> str | None:
+        return None
+
+    def unload_all(self) -> None:
+        self.unloads += 1
+
+    def stop(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+__all__ = ["FakeLocalEngine", "FakeStoryLLM", "fake_image_provider", "fake_text_backend"]
