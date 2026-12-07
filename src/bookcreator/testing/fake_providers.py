@@ -10,6 +10,7 @@ change with every request, so versions can be told apart.
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 from pathlib import Path
@@ -74,8 +75,10 @@ class FakeStoryLLM:
             low, high = (int(x) for x in re.search(r"between (\d+) and (\d+)", user).groups())
             count = min(high, max(low, 2 * pages))
         count = max(1, count)
+        cast = self._characters(user)
         return json.dumps(
             {
+                "voices": {cast[0][0]: "short sentences, asks lots of questions"} if cast else {},
                 "title_suggestion": "A Test Story",
                 "premise_line": "Two friends want a perfect day out, but the weather has other plans.",
                 "arc": ["Want: a perfect day out", "Obstacle: the weather", "Stakes: their friendship",
@@ -86,10 +89,15 @@ class FakeStoryLLM:
         )
 
     def _story(self, user: str) -> str:
-        """The beats a part of the story asks for (`- b5 (45–65 words): ...`). A picture book's
-        narration is padded to the beat's lowest length, and a comic beat gets more lines of
-        dialogue, so that neither is sent back for being short."""
-        wanted = re.findall(r"^- ([a-z0-9-]+) \((?:(\d+)–\d+ words|no text)\): ", user, re.M)
+        """The beats a part of the story asks for (`- b5, about 4–5 sentences (44–67 words): ...`,
+        `- b5, 2–4 lines, about 26–53 words in total: ...` or `- b5, no text: ...`). A picture
+        book's narration is padded to the beat's lowest length, and a comic beat gets more lines
+        of dialogue, so that neither is sent back for being short."""
+        asked = user.split("Write these beats now, each")[-1].split("\n\n")[0]
+        wanted = []
+        for beat_id, target in re.findall(r"^- ([a-z0-9-]+), ([^:]*): ", asked, re.M):
+            words = re.search(r"(\d+)(?:–\d+)? words", target)
+            wanted.append((beat_id, words.group(1) if words else ""))
         comic = "(kind: comic)" in user
         cast = self._characters(user)
         beats = []
@@ -107,8 +115,8 @@ class FakeStoryLLM:
                 words += len(sentence.split())
                 filler += 1
             # a comic talks more instead: lines of dialogue (the caption stays one sentence) up to
-            # half its lowest length, the least that is not sent back, so its panels stay roomy
-            while comic and cast and low and words < (int(low) + 1) // 2:
+            # 70% of its lowest length, the least that is not sent back, so its panels stay roomy
+            while comic and cast and low and words < math.ceil(int(low) * 0.7):
                 speaker = cast[filler % min(len(cast), 2)][0]
                 sentence = _COMIC_FILLER[filler % len(_COMIC_FILLER)]
                 lines.append({"speaker": speaker, "text": sentence})

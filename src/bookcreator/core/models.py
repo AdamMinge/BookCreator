@@ -249,6 +249,9 @@ class Outline(_Model):
     premise_line: str = ""  # one sentence: who wants what, what stands in the way, what is at stake
     arc: list[str] = Field(default_factory=list)  # want, obstacle, stakes, turning points, change, subplot
     setups: list[Setup] = Field(default_factory=list)
+    # How each declared character talks, by character id ("short, sarcastic, asks questions");
+    # empty in outlines made before it was asked for, and a character may have none.
+    voices: dict[str, str] = Field(default_factory=dict)
 
 
 class Beat(_Model):

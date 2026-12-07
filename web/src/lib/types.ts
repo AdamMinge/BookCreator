@@ -430,6 +430,8 @@ export interface StoryDraft {
     premise_line?: string
     arc?: string[]
     setups?: { setup_beat: string; payoff_beat: string; what: string }[]
+    // how each character talks, by character id; missing in older outlines
+    voices?: Record<string, string>
   }
   beats: StoryBeat[]
   suggested_characters: Character[]
