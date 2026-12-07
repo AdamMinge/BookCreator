@@ -10,30 +10,41 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, UploadFile
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from bookcreator.api.deps import from_validation_error, get_book, get_ctx, service_errors, writable_book
 from bookcreator.api.routes.books import book_payload
-from bookcreator.api.routes.characters import DesignsBody, photo_path
 from bookcreator.api.routes.plan import plan_errors
+from bookcreator.api.routes.subjects import DesignsBody, photo_path
 from bookcreator.context import AppContext
 from bookcreator.services import photos, places
 
 router = APIRouter()
 
 
+def _named(name: str) -> str:
+    """A name without the spaces around it; a blank one is a 422 (on create and on update)."""
+    name = name.strip()
+    if not name:
+        raise ValueError("A place or thing needs a name")
+    return name
+
+
 class PlaceFields(BaseModel):
-    """What a card edits; every field is optional so that PUT changes only what it names."""
+    """What a card edits. PUT changes only the fields it names: the others are left out, and a
+    field that is sent is never null (an explicit null is a 422, not ignored)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = Field(default=None, max_length=places.NAME_MAX)
-    kind: Literal["place", "thing"] | None = None
-    description: str | None = Field(default=None, max_length=places.DESCRIPTION_MAX)
-    use_photos_with_openai: bool | None = None
+    name: str = Field(default="", max_length=places.NAME_MAX)
+    kind: Literal["place", "thing"] = "place"
+    description: str = Field(default="", max_length=places.DESCRIPTION_MAX)
+    use_photos_with_openai: bool = False
+
+    _name_given = field_validator("name")(_named)
 
     def given(self) -> dict[str, Any]:
-        return self.model_dump(exclude_unset=True, exclude_none=True)
+        return self.model_dump(exclude_unset=True)
 
 
 class NewPlace(BaseModel):
@@ -41,6 +52,8 @@ class NewPlace(BaseModel):
 
     name: str = Field(min_length=1, max_length=places.NAME_MAX)
     kind: Literal["place", "thing"] = "place"
+
+    _name_given = field_validator("name")(_named)
 
     def given(self) -> dict[str, Any]:
         return self.model_dump()

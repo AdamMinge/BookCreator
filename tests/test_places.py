@@ -121,6 +121,18 @@ def approve_look(book, pid="garden", which=-1):
     return places.approve(book, pid)
 
 
+def character_look(book, cid):
+    """Designs, views, a choice of each and the approval of a character's references."""
+    asyncio.run(subjects.generate_designs(book, cid, 2))
+    assert book.queue.wait_idle(WAIT)
+    designs = book.store.candidates(f"design/{cid}")
+    asyncio.run(characters.generate_views(book, cid, designs[1].id))
+    assert book.queue.wait_idle(WAIT)
+    for role in characters.VIEW_ROLES:
+        book.store.select(f"view/{cid}/{role}", book.store.candidates(f"view/{cid}/{role}")[-1].id)
+    return subjects.approve(book, cid)
+
+
 def story_with(store, *beats):
     outline = Outline(title_suggestion="T", beats=[OutlineBeat(id=b.id, summary="s") for b in beats], continuity=[])
     store.save_revision("story", StoryDraft(outline=outline, beats=list(beats)))
@@ -506,6 +518,40 @@ def test_new_place_with_old_id_starts_empty(book):
     assert subject_state(store, "garden-2") == EMPTY
     assert references_status(store, "garden-2") == "missing"
     assert store.candidates("design/garden-2") == []
+
+
+def test_a_deleted_character_and_a_new_place_of_its_name_never_share_a_look(book):
+    store = book.store
+    # the character has a look, an approval, a chosen design and an accepted-stale mark
+    character_look(book, "max")
+    characters.update_character(book, "max", {"description": "A very tall boy"})
+    accept_stale(store, "references/max")
+    assert subject_state(store, "max") != EMPTY
+    characters.delete_character(book, "max")
+    assert subject_state(store, "max") == EMPTY
+
+    again = places.create_place(book, {"name": "Max"})
+    assert again.id == "max-2"  # the ids are one space, and a left-over folder is never reused
+    assert subject_state(store, "max-2") == EMPTY
+    assert references_status(store, "max-2") == "missing"
+    assert store.candidates("design/max-2") == [] and store.selected("design/max-2") is None
+
+
+def test_a_deleted_place_and_a_new_character_of_its_name_never_share_a_look(book):
+    store = book.store
+    approve_look(book)
+    places.update_place(book, "garden", {"description": "A garden at night"})
+    accept_stale(store, "references/garden")
+    assert subject_state(store, "garden") != EMPTY
+    places.delete_place(book, "garden")
+    assert subject_state(store, "garden") == EMPTY
+
+    again = characters.create_character(book, {"name": "Garden"})
+    assert again.id == "garden-2"
+    assert subject_state(store, "garden-2") == EMPTY
+    assert references_status(store, "garden-2") == "missing"
+    assert store.candidates("design/garden-2") == [] and store.selected("design/garden-2") is None
+    assert store.state.accepted_stale == {}
 
 
 # ------------------------------------------------------------------- re-planning

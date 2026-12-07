@@ -11,11 +11,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from bookcreator.api.deps import (
     ApiError,
-    field_error,
     from_validation_error,
     get_book,
     get_ctx,
@@ -23,6 +22,7 @@ from bookcreator.api.deps import (
     writable_book,
 )
 from bookcreator.api.routes.books import book_payload
+from bookcreator.api.routes.subjects import DesignsBody, photo_path
 from bookcreator.context import AppContext
 from bookcreator.core.models import Candidate, Target
 from bookcreator.core.staleness_view import StalenessView
@@ -59,11 +59,6 @@ class NewCharacter(CharacterFields):
     photos: None = None
 
 
-class DesignsBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    count: PositiveInt | None = Field(default=None, le=20)
-
-
 class ViewsBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     canonical_candidate_id: str
@@ -84,15 +79,6 @@ class UndoBody(BaseModel):
 class ExportBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     folder: str = Field(min_length=1)
-
-
-def photo_path(subject_id: str, name: str) -> str:
-    """The book-relative path of the photo file `name` in a subject's photo folder (every
-    subject's files live under `characters/<id>/`, v1). `name` is a file name: a separator or a
-    dot-dot in it is a 422."""
-    if not name or name in (".", "..") or any(c in name for c in "/\\\0"):
-        raise field_error("name", msg="A photo is named by its file name, without any folders")
-    return f"characters/{subject_id}/photos/{name}"
 
 
 # ------------------------------------------------------------------ the cards

@@ -2,6 +2,7 @@
 payload that carries them."""
 
 import io
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +14,7 @@ from bookcreator.core.models import Beat, Illustration, Outline, OutlineBeat, Pa
 from bookcreator.services import plan as plan_service
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
-from bookcreator.testing.fakes import VaryingImageProvider
+from bookcreator.testing.fakes import ScriptedLLM, VaryingImageProvider
 
 TOKEN = "t0ken-for-tests"
 PORT = 5555
@@ -133,7 +134,7 @@ def test_create_update_delete_and_the_book_payload(client, book_id):
     assert client.post(url(book_id, "places"), json={"kind": "place"}).status_code == 422
     assert client.post(url(book_id, "places"), json={"name": "X", "description": "y"}).status_code == 422  # name, kind
     assert client.put(url(book_id, "places/teddy"), json={"photos": []}).status_code == 422  # photos: upload/delete
-    assert client.put(url(book_id, "places/teddy"), json={"name": " "}).status_code == 400
+    assert client.put(url(book_id, "places/teddy"), json={"name": " "}).status_code == 422
 
     deleted = client.delete(url(book_id, "places/teddy"))
     assert deleted.status_code == 200 and deleted.json()["spec"]["places"] == []
@@ -287,3 +288,56 @@ def test_a_read_only_book_refuses_every_changing_place_route(client, ctx, book_i
     response = getattr(client, method)(url(book_id, tail), **kwargs)
     assert response.status_code == 409 and response.json()["code"] == "read_only"
     assert client.get(url(book_id, "places/garden/scenes")).status_code == 200
+
+
+# ------------------------------------------------------------ refusals
+
+
+@pytest.mark.parametrize("field", ["name", "kind", "description", "use_photos_with_openai"])
+def test_an_explicit_null_on_update_is_refused_not_ignored(client, book_id, field):
+    pid = add_garden(client, book_id)
+    before = client.get(url(book_id)).json()["spec"]["places"]
+    refused = client.put(url(book_id, f"places/{pid}"), json={field: None})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"][0]["loc"] == ["body", field]
+    assert client.get(url(book_id)).json()["spec"]["places"] == before
+
+
+def test_a_blank_name_is_refused_the_same_way_on_create_and_update(client, book_id):
+    pid = add_garden(client, book_id)
+    for blank in ("", "   "):
+        created = client.post(url(book_id, "places"), json={"name": blank, "kind": "place"})
+        updated = client.put(url(book_id, f"places/{pid}"), json={"name": blank})
+        assert created.status_code == updated.status_code == 422, (created.text, updated.text)
+        assert created.json()["detail"][0]["loc"] == updated.json()["detail"][0]["loc"] == ["body", "name"]
+    assert client.get(url(book_id)).json()["spec"]["places"][0]["name"] == "Garden"
+
+
+def test_use_in_scenes_needs_a_plan(client, book_id):
+    pid = add_garden(client, book_id)
+    refused = client.put(url(book_id, f"places/{pid}/scenes"), json={"illustration_ids": ["ill-1"]})
+    assert refused.status_code == 409 and refused.json()["code"] == "no_plan"
+
+
+def test_use_in_scenes_is_refused_while_the_plan_is_being_made(client, ctx, book_id):
+    pid = add_garden(client, book_id)
+    plan_book(ctx, book_id)
+    started, proceed = threading.Event(), threading.Event()
+
+    class Gated(ScriptedLLM):
+        def complete(self, system, user):
+            started.set()
+            assert proceed.wait(WAIT), "the test never opened the gate"
+            return super().complete(system, user)
+
+    ctx.text_factory = lambda spec, secrets: Gated(["{}"])
+    assert client.post(url(book_id, "plan/generate")).status_code == 200
+    assert started.wait(WAIT)
+    try:
+        refused = client.put(url(book_id, f"places/{pid}/scenes"), json={"illustration_ids": ["ill-1"]})
+        assert refused.status_code == 409 and refused.json()["code"] == "job_running"
+    finally:
+        proceed.set()
+        wait(ctx, book_id)
+    plan = ctx.open_books[book_id].store.current_plan()
+    assert all(i.places == [] for i in plan.illustrations)
