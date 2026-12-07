@@ -44,6 +44,7 @@ from bookcreator.core.models import (
     StoryDraft,
 )
 from bookcreator.core.store import BookError
+from bookcreator.core.subjects import subject_ids
 from bookcreator.core.validate import story_problems, subject_problems, validate_plan
 from bookcreator.images.prompts import species_of, what_it_is
 from bookcreator.render.geometry import COMIC_CAPTION_BAND
@@ -202,12 +203,13 @@ def _animal_sounds(c: Character) -> str:
 
 
 def _voice(c: Character, note: str = "") -> str:
-    """How a character talks, for the writer: the outline's note for them when there is one,
-    else their own way, from their personality and role (a real animal: its sounds and body)."""
+    """How a character talks, for the writer: a real animal, its sounds and body only; anyone
+    else, the outline's note for them when there is one, else their own way, from their
+    personality and role."""
+    if _real_animal(c):  # never a note: a real animal does not talk, whatever an outline says
+        return "voice: its own sounds and body language only"
     if note:
         return f"voice: {note}"
-    if _real_animal(c):
-        return "voice: its own sounds and body language only"
     sources = [f"personality: {c.personality}" if c.personality else "", f"role: {c.role}" if c.role else ""]
     known = "; ".join(x for x in sources if x)
     if not known:
@@ -460,9 +462,14 @@ def _outline_body(raw: object) -> dict:
     return body
 
 
+def _talking_ids(spec: BookSpec) -> list[str]:
+    """The declared characters who talk, in the book's order: all but the real animals."""
+    return [c.id for c in spec.characters if not _real_animal(c)]
+
+
 def _usable_voices(raw: object, character_ids: list[str]) -> dict[str, str]:
-    """The voice notes of declared characters, by id, in the book's order; a note for an id the
-    book does not have, or that is not text, is dropped quietly (they only guide the writer)."""
+    """The voice notes of `character_ids` (the characters who talk), by id, in that order; a note
+    for any other id, or that is not text, is dropped quietly (they only guide the writer)."""
     notes = raw if isinstance(raw, dict) else {}
     out = {}
     for char_id in character_ids:
@@ -478,12 +485,13 @@ _TURN_ID = re.compile(r"\(\s*([a-z0-9][a-z0-9-]*)\s*\)")
 def arc_turns(outline: Outline) -> dict[str, str]:
     """beat id -> what happens there, for each arc entry that names a beat of the outline in
     brackets ("Turn (b4): Ola falls" -> {"b4": "Ola falls"}), whatever its label says (a model
-    may translate "Turn"); what happens is the text after the bracket and its colon."""
+    may translate "Turn"); the first bracket that holds a beat id counts, and what happens is the
+    text after it and its colon."""
     beat_ids = {b.id for b in outline.beats}
     out: dict[str, str] = {}
     for entry in outline.arc:
-        match = _TURN_ID.search(entry)
-        if match and match.group(1) in beat_ids and match.group(1) not in out:
+        match = next((m for m in _TURN_ID.finditer(entry) if m.group(1) in beat_ids), None)
+        if match and match.group(1) not in out:
             what = entry[match.end() :].strip().lstrip(":").strip()
             out[match.group(1)] = what or entry
     return out
@@ -520,17 +528,15 @@ def generate_outline(spec: BookSpec, llm: TextBackend) -> Outline:
         else ""
     )
     labels = "Want, Obstacle, Stakes, Turn, Change" + (", Subplot" if subplot else "")
-    character_ids = [c.id for c in spec.characters]
+    talking = _talking_ids(spec)
     voices_row = voices_shape = ""
-    if character_ids:
+    if talking:
         voices_row = (
-            "\n- `voices`: for each declared character, by id, one concrete note on how they talk, at most "
-            "about 20 words: how they talk, not what they are (their words, sentence length, habits, what "
-            'they never say), for example "short, sarcastic, asks questions; never says sorry". Make the '
-            "voices clearly different from each other. For a real animal, its sounds and body language, "
-            "never words. In English; quote any typical words in the book's language."
+            "\n- `voices`: for each id below, a few words on how that character talks, not what they "
+            "are: sentence length, favourite words or habits, what they avoid saying, how they react under "
+            "stress. Each different."
         )
-        voices_shape = f',\n "voices": {{"{character_ids[0]}": "..."}}'
+        voices_shape = ',\n "voices": {' + ", ".join(f'"{char_id}": "..."' for char_id in talking) + "}"
     prompt = f"""\
 Plan the outline of this book.
 
@@ -559,7 +565,7 @@ Beat ids are lowercase letters, digits and hyphens (b1, b2, ...) and unique."""
     def parse(data: object) -> Outline:
         body = _outline_body(data)
         setups = body.pop("setups")
-        body["voices"] = _usable_voices(body.get("voices"), character_ids)
+        body["voices"] = _usable_voices(body.get("voices"), talking)
         outline = Outline.model_validate(body)
         if not outline.beats:
             raise ValueError("the outline needs at least one beat")
@@ -824,8 +830,8 @@ def _target(limits: dict[str, tuple[int, int, int]], beat_id: str, budget: Comic
     if budget is not None:
         most = max(budget.bubbles, 1)
         return f"{_count(min(2, most), most, 'lines' if most > 1 else 'line')}, about {words} in total"
-    fewest = max(1, math.ceil(low / SENTENCE_WORDS))
-    most = max(fewest, high // SENTENCE_WORDS)
+    most = max(1, high // SENTENCE_WORDS)  # never more sentences than `high` words hold
+    fewest = min(max(1, math.ceil(low / SENTENCE_WORDS)), most)
     return f"about {_count(fewest, most, 'sentences' if most > 1 else 'sentence')} ({words})"
 
 
@@ -888,7 +894,7 @@ Write these beats now, each with its length (narration and dialogue together):
 
 {start} {_format_note(spec, outline)}
 {_natural_language(spec)}
-Each character speaks in their own voice (see `voice` above) in every beat, the way real people talk. Show feelings through what the characters do and say.{animals}
+When a character speaks, they sound like their `voice` line above: their own voice, the way real people talk. Show feelings through what the characters do and say.{animals}
 Only the declared characters speak. Anyone else may be mentioned in the narration, but has no lines.
 For each beat give:
 - `narration`: the narrator's text in the book's language ('' if none)
@@ -986,10 +992,30 @@ def write_story_with_suggestions(
     return StoryResult(draft=StoryDraft(outline=outline, beats=written), suggested_characters=suggested)
 
 
+def _character_names(spec: BookSpec) -> dict[str, str]:
+    """A declared character's id, by its id or its name in any case ("max", "Max", "MAX")."""
+    names = {c.name.strip().casefold(): c.id for c in spec.characters if c.name.strip()}
+    return names | {c.id.casefold(): c.id for c in spec.characters}
+
+
+def _by_id(names: dict[str, str], value: object) -> object:
+    """`value` as a declared character's id when it names one (`_character_names`), else as it is."""
+    return names.get(value.strip().casefold(), value) if isinstance(value, str) else value
+
+
 def _story_beat(spec: BookSpec, raw: object) -> Beat:
     entry = dict(_obj(raw, "a beat"))
-    entry["cast"] = _cast(spec, entry.get("cast", []), f"beat {entry.get('id')}")
-    entry["lines"] = [Line.model_validate(x) for x in _list(entry.get("lines", []), "lines")]
+    names = _character_names(spec)  # a model may name a character where its id belongs
+    cast = [
+        {**m, "character_id": _by_id(names, m.get("character_id"))} if isinstance(m, dict) else _by_id(names, m)
+        for m in _list(entry.get("cast", []), f"beat {entry.get('id')}.cast")
+    ]
+    lines = [
+        {**x, "speaker": _by_id(names, x.get("speaker"))} if isinstance(x, dict) else x
+        for x in _list(entry.get("lines", []), "lines")
+    ]
+    entry["cast"] = _cast(spec, cast, f"beat {entry.get('id')}")
+    entry["lines"] = [Line.model_validate(x) for x in lines]
     if "places" in entry:
         entry["places"] = _place_ids(entry["places"], f"beat {entry.get('id')}")
     entry = {k: v for k, v in entry.items() if k in Beat.model_fields}
@@ -1001,9 +1027,10 @@ def _story_beat(spec: BookSpec, raw: object) -> Beat:
 
 def _without_undeclared_speakers(spec: BookSpec, data: object) -> tuple[dict, dict[str, list[str]]]:
     """The answer without the lines of speakers who are not declared characters at all (by id or
-    by name, in any case), and without them in the casts; and those speakers, each with the beats
-    they spoke in. Raises ValueError when there is no such speaker (nothing to rescue)."""
-    known = {c.id.casefold() for c in spec.characters} | {c.name.casefold() for c in spec.characters if c.name}
+    by name, in any case), and without them in the casts (by the speaker as written or as an id:
+    "Mr. Harlow" and `mr-harlow`); and those speakers, each with the beats they spoke in. Raises
+    ValueError when there is no such speaker (nothing to rescue)."""
+    known = _character_names(spec)
     body = dict(_obj(data, "the answer"))
     dropped: dict[str, list[str]] = {}
     beats = []
@@ -1022,9 +1049,15 @@ def _without_undeclared_speakers(spec: BookSpec, data: object) -> tuple[dict, di
         beats.append(beat)
     if not dropped:
         raise ValueError("no undeclared speaker to leave out")
+    gone = {_as_id(speaker) for speaker in dropped} - set(known.values())
+
+    def stays(member: object) -> bool:
+        char_id = _cast_id(member)
+        return not isinstance(char_id, str) or char_id.strip().casefold() in known or _as_id(char_id) not in gone
+
     for beat in beats:
         if isinstance(beat, dict) and isinstance(beat.get("cast"), list):
-            beat["cast"] = [m for m in beat["cast"] if _cast_id(m) not in dropped]
+            beat["cast"] = [m for m in beat["cast"] if stays(m)]
     body["beats"] = beats
     return body, dropped
 
@@ -1041,19 +1074,31 @@ def _as_id(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:64].strip("-")
 
 
+# Speakers who are no character: a narrator, or everyone at once ("Narrator/Narrador", "Wszyscy").
+# Their lines are left out like any undeclared speaker's, but they are never suggested.
+_NOT_CHARACTERS = frozenset(
+    "narrator narrators narration narrador narradora narrateur narratrice erzähler erzählerin "
+    "narratore all everyone everybody both together chorus crowd wszyscy razem chór tłum todos "
+    "todas tous toutes alle tutti".split()
+)
+
+
 def _speakers_as_characters(spec: BookSpec, speakers: dict[str, list[str]]) -> list[Character]:
     """Suggested characters for speakers whose lines were left out (`_without_undeclared_speakers`):
-    a name that is an id ("dziadek") is capitalised for its name, any other is kept as it is."""
-    declared = {c.id for c in spec.characters}
+    a name that is an id ("dziadek") is capitalised for its name, any other is kept as it is. No
+    description: the author writes it (it would become how the character is drawn). A narrator
+    or "everyone" (`_NOT_CHARACTERS`) is not suggested, nor an id that a declared character,
+    place or thing already has."""
+    taken = set(subject_ids(spec))
     out: list[Character] = []
-    for speaker, beat_ids in speakers.items():
+    for speaker in speakers:
         char_id = _as_id(speaker)
-        if not char_id or char_id in declared or any(c.id == char_id for c in out):
+        words = re.findall(r"\w+", speaker.casefold())
+        if not char_id or char_id in taken or all(w in _NOT_CHARACTERS for w in words):
             continue
+        taken.add(char_id)
         name = " ".join(w.capitalize() for w in speaker.split("-")) if speaker == char_id else speaker
-        where = ", ".join(dict.fromkeys(beat_ids))
-        note = f"Spoke in the story ({where}) but is not a declared character; their lines were left out."
-        out.append(Character(id=char_id, name=name, description=note))
+        out.append(Character(id=char_id, name=name))
     return out
 
 

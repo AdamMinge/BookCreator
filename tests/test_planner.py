@@ -1263,15 +1263,29 @@ def outline_with(n, **fields):
 
 def test_the_outline_asks_for_a_voice_note_per_character_and_keeps_the_declared_ones(tmp_path):
     reply = json.loads(outline_reply(3))
-    reply["voices"] = {"max": " short, sarcastic, asks questions ", "ghost": "not in the book", "zo": 5}
+    reply["voices"] = {"max": " short, sarcastic, asks questions ", "ghost": "not in the book",
+                       "bun": 5, "zo": "talks in long, wise sentences"}
+    spec = make_spec(tmp_path, pages=3)  # zo: a real cat
+    spec.characters.append(Character(id="bun", name="Bun", kind="animal", animal_body="storybook", description="a rabbit"))
     llm = ScriptedLLM([json.dumps(reply)])
-    outline = generate_outline(make_spec(tmp_path, pages=3), llm)
-    assert outline.voices == {"max": "short, sarcastic, asks questions"}
+    outline = generate_outline(spec, llm)
+    assert outline.voices == {"max": "short, sarcastic, asks questions"}  # a real animal has no voice note
     user = llm.calls[0][1]
-    assert "`voices`" in user and "how they talk, not what they are" in user
-    assert '"short, sarcastic, asks questions; never says sorry"' in user
-    assert '"voices": {"max": "..."}' in user
-    assert "For a real animal, its sounds and body language, never words" in user
+    row = next(line for line in user.splitlines() if line.startswith("- `voices`"))
+    assert "how that character talks, not what they are" in row
+    for aspect in ("sentence length", "favourite words or habits", "what they avoid saying", "under stress"):
+        assert aspect in row, aspect
+    assert '"' not in row and "sarcastic" not in user  # nothing a model could copy
+    assert len(row.split()) <= 35
+    assert '"voices": {"max": "...", "bun": "..."}' in user  # every talking character, no real animal
+
+
+def test_an_outline_of_a_book_where_nobody_talks_asks_for_no_voices(tmp_path):
+    spec = make_spec(tmp_path, pages=3)
+    spec.characters = spec.characters[1:]  # zo, a real cat, only
+    llm = ScriptedLLM([outline_reply(3)])
+    generate_outline(spec, llm)
+    assert "`voices`" not in llm.calls[0][1] and '"voices"' not in llm.calls[0][1]
 
 
 def test_an_outline_without_voices_loads_and_a_reply_without_them_is_fine(tmp_path):
@@ -1294,6 +1308,8 @@ def test_every_story_part_uses_the_characters_voice_note_in_place_of_the_generic
         row = rows_of(user)["max"]
         assert row.endswith("; voice: short, sarcastic, asks questions")
         assert "their own way of talking" not in row
+        assert "When a character speaks, they sound like their `voice` line above" in user
+        assert "in every beat" not in user
     # an outline without notes keeps the generic line
     llm = ScriptedLLM([beats_reply(ids(1, 4))])
     write_story(spec, outline_with(4), llm)
@@ -1315,6 +1331,9 @@ def test_a_real_animal_makes_only_its_own_sounds_and_a_storybook_animal_may_talk
     assert "a real animal: makes only animal sounds, never words; shows feelings through its body" in rows["glo"]
     assert "never words" not in rows["bun"] and "never words" not in rows["max"]
     assert "voice: their own way of talking" not in rows["zo"]  # no generic talking voice for a real animal
+    llm = ScriptedLLM([beats_reply(ids(1, 4))])
+    write_story(spec, outline_with(4, voices={"zo": "talks in long, wise sentences"}), llm)
+    assert "wise" not in rows_of(llm.calls[0][1])["zo"]  # an old note for a real animal is ignored
     assert "Real animals have no spoken words" in user
     # a book without a real animal is not told about them
     spec.characters = [c for c in spec.characters if c.id in ("max", "bun")]
@@ -1331,6 +1350,8 @@ def test_the_arc_labels_stay_in_english_and_turns_are_found_by_their_beat_ids(tm
     assert "Keep the arc's labels (Want, Obstacle, Stakes, Turn, Change) in English" in llm.calls[0][1]
     outline = outline_with(4, arc=["Chce: lody", "Zatrzyma (b2): Ola upada", "Turn (b3): the storm", "Turn (b9): none"])
     assert arc_turns(outline) == {"b2": "Ola upada", "b3": "the storm"}
+    odd = outline_with(4, arc=["Turn (ola) (b4): she runs", "Want (b1x): a bike"])
+    assert arc_turns(odd) == {"b4": "she runs"}
     llm = ScriptedLLM([beats_reply(ids(1, 4))])
     write_story(make_spec(tmp_path), outline, llm)
     now = llm.calls[0][1].split("Write these beats now, each")[1].split("\n\n")[0]
@@ -1371,6 +1392,43 @@ def test_a_last_try_that_fails_only_for_undeclared_speakers_drops_their_lines_an
     assert [c.id for c in spec.characters] == ["max", "zo"]  # proposals only
 
 
+def test_a_capitalised_undeclared_speaker_leaves_the_cast_under_its_id_too(tmp_path):
+    spec = make_spec(tmp_path)
+    reply = json.loads(undeclared_reply(["b1"], speaker="Mr. Harlow", in_cast=False))
+    reply["beats"][0]["cast"].append({"character_id": "mr-harlow"})
+    reply["beats"][0]["lines"].append({"speaker": "Dziadek", "text": "No proszę."})
+    reply["beats"][0]["cast"].append("dziadek")
+    llm = ScriptedLLM([json.dumps(reply)] * 3)
+    result = write_story_with_suggestions(spec, make_draft(1).outline, llm)
+    beat = result.draft.beats[0]
+    assert [line.speaker for line in beat.lines] == ["max"] and [m.character_id for m in beat.cast] == ["max"]
+    assert [c.id for c in result.suggested_characters] == ["mr-harlow", "dziadek"]
+
+
+def test_a_suggestion_from_a_dropped_speaker_has_no_description_and_skips_narrators_and_clashes(tmp_path):
+    spec = spec_with_places(tmp_path, pages=1)
+    reply = json.loads(beats_reply(["b1"]))
+    reply["beats"][0]["lines"] = [{"speaker": s, "text": "..."} for s in (
+        "Narrator", "Narrator/Narrador/Narrateur/Narrator", "All", "Everyone", "Wszyscy", spec.places[0].id, "dziadek",
+    )] + [{"speaker": "max", "text": "hello"}]
+    llm = ScriptedLLM([json.dumps(reply)] * 3)
+    result = write_story_with_suggestions(spec, make_draft(1).outline, llm)
+    assert [line.speaker for line in result.draft.beats[0].lines] == ["max"]
+    assert [(c.id, c.name, c.description, c.role) for c in result.suggested_characters] == [("dziadek", "Dziadek", "", "")]
+
+
+def test_a_speaker_or_cast_member_named_by_a_declared_characters_name_is_that_character(tmp_path):
+    spec = make_spec(tmp_path)
+    reply = json.loads(beats_reply(["b1"]))
+    reply["beats"][0]["lines"] = [{"speaker": "MAX", "text": "hello"}, {"speaker": "zo", "text": "Miau"}]
+    reply["beats"][0]["cast"] = [{"character_id": "Max"}, "Zo"]
+    llm = ScriptedLLM([json.dumps(reply)])
+    draft = write_story(spec, make_draft(1).outline, llm)
+    assert len(llm.calls) == 1
+    assert [line.speaker for line in draft.beats[0].lines] == ["max", "zo"]
+    assert [m.character_id for m in draft.beats[0].cast] == ["max", "zo"]
+
+
 def test_a_last_try_with_any_other_problem_still_fails(tmp_path):
     spec = make_spec(tmp_path)
     bad = json.loads(undeclared_reply(["b1"]))
@@ -1389,7 +1447,16 @@ def test_each_picture_book_beat_is_asked_for_sentences_as_well_as_words(tmp_path
     spec.format.typography.body_pt = 40  # a tiny text box: 15 words (more than it holds: sent back once)
     llm = ScriptedLLM([beats_reply(ids(1, 4), words=15)] * 2)
     write_story(spec, make_draft(4).outline, llm)
-    assert "- b1, about 2 sentences (15 words): s" in llm.calls[0][1]
+    assert "- b1, about 1 sentence (15 words): s" in llm.calls[0][1]
+
+
+def test_a_sentence_count_never_asks_for_more_words_than_the_range_allows():
+    from bookcreator.story.planner import _target
+
+    assert _target({"b1": (20, 25, 40)}, "b1", None) == "about 1 sentence (20–25 words)"
+    assert _target({"b1": (15, 15, 20)}, "b1", None) == "about 1 sentence (15 words)"
+    assert _target({"b1": (44, 67, 90)}, "b1", None) == "about 4–5 sentences (44–67 words)"
+    assert _target({"b1": (30, 40, 60)}, "b1", None) == "about 3 sentences (30–40 words)"
 
 
 def test_each_comic_beat_is_asked_for_lines_and_words_in_total(tmp_path):
