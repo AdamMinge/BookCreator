@@ -9,6 +9,7 @@ from bookcreator.core.models import (
     Line,
     Outline,
     OutlineBeat,
+    Place,
     StoryDraft,
 )
 from bookcreator.core.validate import validate_plan
@@ -343,3 +344,132 @@ def test_language_is_named_with_its_code_and_falls_back_to_the_code(tmp_path):
         generate_outline(make_spec(tmp_path, language=code), llm)
         text = "".join(llm.calls[0])
         assert f"Book language: {expected}\n" in text
+
+
+# ------------------------------------------------------------- places and things
+
+
+def spec_with_places(tmp_path, pages=3):
+    spec = make_spec(tmp_path, pages=pages)
+    spec.places = [
+        Place(id="garden", name="Grandma's garden", description="A green lawn with an apple tree"),
+        Place(id="teddy", name="Teddy", kind="thing", description="A brown bear with one ear"),
+    ]
+    return spec
+
+
+def tagged_story(*per_beat, speaker="max"):
+    beats = [
+        {
+            "id": f"b{i + 1}", "narration": f"N{i + 1}", "lines": [], "action": "a boy walks",
+            "location": "somewhere", "cast": [{"character_id": speaker}], "places": list(tags),
+        }
+        for i, tags in enumerate(per_beat)
+    ]
+    return json.dumps({"beats": beats})
+
+
+def test_writer_tags_beats_with_declared_places_and_refuses_unknown(tmp_path):
+    spec = spec_with_places(tmp_path)
+    outline = make_draft(3).outline
+    llm = ScriptedLLM([
+        tagged_story(["garden"], ["shed"], []),  # a shed nobody declared
+        tagged_story(["garden"], ["teddy", "garden"], []),
+    ])
+    draft = write_story(spec, outline, llm)
+    assert [b.places for b in draft.beats] == [["garden"], ["teddy", "garden"], []]
+    assert len(llm.calls) == 2
+    feedback = llm.calls[1][1]
+    assert "rejected" in feedback and "beat b2: unknown place or thing shed" in feedback
+
+    system, user = llm.calls[0]
+    assert "Declared places and things" in user
+    assert "id `garden`: Grandma's garden, place; looks: A green lawn with an apple tree" in user
+    assert "id `teddy`: Teddy, thing; looks: A brown bear with one ear" in user
+    assert "`places`" in user and "never invent" in user.lower()
+
+
+def test_writer_refuses_a_character_id_as_a_place(tmp_path):
+    spec = spec_with_places(tmp_path)
+    llm = ScriptedLLM([tagged_story(["max"]), tagged_story(["garden"])])
+    draft = write_story(spec, make_draft(1).outline, llm)
+    assert draft.beats[0].places == ["garden"]
+    assert "unknown place or thing max" in llm.calls[1][1]
+
+
+def test_writer_without_places_does_not_mention_them(tmp_path):
+    spec = make_spec(tmp_path)
+    llm = ScriptedLLM([story_reply(1)])
+    write_story(spec, make_draft(1).outline, llm)
+    assert "Declared places" not in llm.calls[0][1]
+    assert "`places`" not in llm.calls[0][1]
+
+
+def plan_reply(*panels, cover=None):
+    """One page per entry: its beat id, and the illustration's own extra keys."""
+    pages = []
+    for n, (beat, extra) in enumerate(panels, 1):
+        pages.append({"template": "image_above_text", "panels": [
+            {"beats": [beat], "illustration": {"description": f"Scene {n}", **extra}}]})
+    return json.dumps({"pages": pages, "cover": cover or {"description": "The cover", "cast": []}})
+
+
+def test_planner_defaults_picture_places_to_its_beats(tmp_path):
+    spec = spec_with_places(tmp_path)
+    draft = make_draft(3)
+    draft.beats[0].places = ["teddy", "garden"]
+    draft.beats[1].places = ["garden"]
+    llm = ScriptedLLM([plan_reply(("b1", {}), ("b2", {}), ("b3", {}))])
+    plan = plan_pages(spec, draft, llm)
+    scenes = [i for i in plan.illustrations if i.kind == "scene"]
+    assert [i.places for i in scenes] == [["teddy", "garden"], ["garden"], []]
+    assert [i.places for i in plan.illustrations if i.kind == "cover"] == [[]]
+    assert validate_plan(spec, draft, plan) == []
+    user = llm.calls[0][1]
+    assert "Declared places and things" in user and "id `teddy`" in user
+    assert user.count('"places"') >= 2  # the beats that have places say so; the answer shape asks for them
+
+
+def test_a_panel_of_several_beats_takes_the_places_of_all_in_order_of_first_appearance(tmp_path):
+    spec = spec_with_places(tmp_path, pages=1)
+    draft = make_draft(3)
+    draft.beats[0].places = ["garden"]
+    draft.beats[1].places = ["teddy", "garden"]
+    reply = json.dumps({"pages": [{"template": "image_above_text", "panels": [
+        {"beats": ["b1", "b2", "b3"], "illustration": {"description": "All three"}}]}],
+        "cover": {"description": "c"}})
+    plan = plan_pages(spec, draft, ScriptedLLM([reply]))
+    assert plan.illustrations[0].places == ["garden", "teddy"]
+
+
+def test_the_model_may_override_a_pictures_places_and_unknown_ones_are_refused(tmp_path):
+    spec = spec_with_places(tmp_path)
+    draft = make_draft(3)
+    draft.beats[0].places = ["garden"]
+    good = plan_reply(("b1", {"places": ["teddy"]}), ("b2", {"places": []}), ("b3", {}),
+                      cover={"description": "c", "places": ["garden"]})
+    bad = plan_reply(("b1", {"places": ["shed"]}), ("b2", {}), ("b3", {}))
+    llm = ScriptedLLM([bad, good])
+    plan = plan_pages(spec, draft, llm)
+    scenes = [i for i in plan.illustrations if i.kind == "scene"]
+    assert [i.places for i in scenes] == [["teddy"], [], []]  # its own list wins, even an empty one
+    assert [i.places for i in plan.illustrations if i.kind == "cover"] == [["garden"]]
+    assert "illustration ill-1-1: unknown place or thing shed" in llm.calls[1][1]
+
+
+def test_planning_refuses_a_story_whose_beats_name_an_undeclared_place(tmp_path):
+    spec = spec_with_places(tmp_path)
+    draft = make_draft(3)
+    draft.beats[1].places = ["shed"]
+    with pytest.raises(PlanningError, match="beat b2: unknown place or thing shed"):
+        plan_pages(spec, draft, ScriptedLLM([]))
+
+
+def test_the_beat_summary_in_the_plan_prompt_says_places_only_when_there_are_some(tmp_path):
+    spec = spec_with_places(tmp_path)
+    draft = make_draft(3)
+    draft.beats[0].places = ["garden"]
+    llm = ScriptedLLM([plan_reply(("b1", {}), ("b2", {}), ("b3", {}))])
+    plan_pages(spec, draft, llm)
+    summaries = llm.calls[0][1].split("Story beats, in order:")[1].split("Make exactly")[0]
+    assert summaries.count('"places"') == 1

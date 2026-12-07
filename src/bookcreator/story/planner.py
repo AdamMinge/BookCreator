@@ -152,6 +152,24 @@ def _characters_block(spec: BookSpec) -> str:
     return "\n".join(lines)
 
 
+def _places_block(spec: BookSpec) -> str:
+    """The declared places and things, to use by id; empty when the book has none."""
+    if not spec.places:
+        return ""
+    lines = ["Declared places and things (use these ids only; never invent one):"]
+    for p in spec.places:
+        parts = [f"- id `{p.id}`: {p.name}, {p.kind}"]
+        if p.description:
+            parts.append(f"looks: {p.description}")
+        lines.append("; ".join(parts))
+    return "\n".join(lines)
+
+
+def _with(*blocks: str) -> str:
+    """The prompt blocks that are not empty, one blank line between them."""
+    return "\n\n".join(block for block in blocks if block)
+
+
 def _comic(spec: BookSpec) -> ComicSettings:
     return spec.format.comic or ComicSettings()
 
@@ -231,6 +249,15 @@ def _cast(spec: BookSpec, raw: object, where: str) -> list[CastMember]:
         outfit = entry.get("outfit") or (char.default_outfit if char else "everyday")
         members.append(CastMember(character_id=char_id, outfit=outfit))
     return members
+
+
+def _place_ids(raw: object, where: str) -> list[str]:
+    """Place and thing ids as a list of strings, each once, in the order given. Whether they are
+    declared is `validate.subject_problems`' business."""
+    ids = _list(raw, f"{where}.places")
+    if not all(isinstance(i, str) for i in ids):
+        raise ValueError(f"{where}.places must be a list of place or thing ids")
+    return list(dict.fromkeys(ids))
 
 
 def suggest_missing_characters(spec: BookSpec, draft: StoryDraft) -> list[str]:
@@ -325,12 +352,18 @@ def write_story_with_suggestions(spec: BookSpec, outline: Outline, llm: TextBack
         if spec.format.kind == "comic"
         else "This is a picture book: `narration` is the text read aloud; use `lines` sparingly."
     )
+    declared = bool(spec.places)
+    places_line = (
+        "\n- `places`: the declared places and things visible in the picture, by id (`[]` if none); "
+        "use only the ids listed above, never invent one"
+        if declared
+        else ""
+    )
+    places_shape = ', "places": ["..."]' if declared else ""
     prompt = f"""\
 Write the story script for this book from its outline.
 
-{_book_block(spec)}
-
-{_characters_block(spec)}
+{_with(_book_block(spec), _characters_block(spec), _places_block(spec))}
 
 Outline:
 {outline_json}
@@ -342,11 +375,11 @@ For each beat give:
 - `action`: what is visibly happening, in English
 - `location`: where it happens, in English
 - `time`: day, night, dusk or dawn
-- `cast`: the characters visible in the picture, each {{"character_id": <declared id>, "outfit": <that character's outfit id>}}
+- `cast`: the characters visible in the picture, each {{"character_id": <declared id>, "outfit": <that character's outfit id>}}{places_line}
 
 Answer with this JSON shape:
 {{"beats": [{{"id": "b1", "narration": "...", "lines": [{{"speaker": "...", "text": "..."}}],
- "action": "...", "location": "...", "time": "day", "cast": [{{"character_id": "...", "outfit": "..."}}]}}],
+ "action": "...", "location": "...", "time": "day", "cast": [{{"character_id": "...", "outfit": "..."}}]{places_shape}}}],
  "new_characters": [{{"id": "...", "name": "...", "kind": "human|animal|other", "description": "in English"}}]}}
 `new_characters` is optional and only for characters you wish the author would add; never use them in `beats`."""
     wanted = [b.id for b in outline.beats]
@@ -370,6 +403,8 @@ def _story_beat(spec: BookSpec, raw: object) -> Beat:
     entry = dict(_obj(raw, "a beat"))
     entry["cast"] = _cast(spec, entry.get("cast", []), f"beat {entry.get('id')}")
     entry["lines"] = [Line.model_validate(x) for x in _list(entry.get("lines", []), "lines")]
+    if "places" in entry:
+        entry["places"] = _place_ids(entry["places"], f"beat {entry.get('id')}")
     entry = {k: v for k, v in entry.items() if k in Beat.model_fields}
     beat = Beat.model_validate(entry)
     if not beat.action.strip():
@@ -500,7 +535,7 @@ def _page_help(spec: BookSpec) -> str:
 
 
 def _beat_summary(beat: Beat) -> dict:
-    return {
+    summary = {
         "id": beat.id,
         "narration": beat.narration,
         "lines": [f"{line.speaker}: {line.text}" for line in beat.lines],
@@ -509,15 +544,27 @@ def _beat_summary(beat: Beat) -> dict:
         "time": beat.time,
         "cast": [f"{m.character_id} ({m.outfit})" for m in beat.cast],
     }
+    if beat.places:  # only when there are some: a story without places reads as it always did
+        summary["places"] = list(beat.places)
+    return summary
 
 
-def _illustration(spec: BookSpec, raw: object, where: str, default_cast: list[CastMember]) -> tuple[str, list[CastMember]]:
+def _illustration(
+    spec: BookSpec,
+    raw: object,
+    where: str,
+    default_cast: list[CastMember],
+    default_places: list[str],
+) -> tuple[str, list[CastMember], list[str]]:
+    """A picture's description, cast and places. Its own `cast` and `places` win, an empty list
+    included; left out, they are those of the beats it shows."""
     entry = _obj(raw, f"{where} illustration")
     description = entry.get("description")
     if not isinstance(description, str) or not description.strip():
         raise ValueError(f"{where} needs an illustration `description` in English")
     cast = _cast(spec, entry["cast"], where) if "cast" in entry else default_cast
-    return description.strip(), cast
+    places = _place_ids(entry["places"], where) if "places" in entry else default_places
+    return description.strip(), cast, places
 
 
 def plan_pages(spec: BookSpec, draft: StoryDraft, llm: TextBackend) -> PagePlan:
@@ -529,18 +576,22 @@ def plan_pages(spec: BookSpec, draft: StoryDraft, llm: TextBackend) -> PagePlan:
     problems = story_problems(spec, draft.beats)
     if problems:
         raise PlanningError(
-            "The story uses characters or outfits the book does not declare, so it cannot be laid "
+            "The story uses characters, outfits, places or things the book does not declare, so it cannot be laid "
             "out until they are added or the story is changed: " + "; ".join(problems[:MAX_FEEDBACK_ERRORS])
         )
     width, height = spec.format.page_sizes[spec.page_size]
     back = spec.format.front_matter.back_cover
+    places_note = (
+        " `places` lists the declared places and things visible, by id (never invent one); "
+        "leave `places` out to use those of the panel's beats."
+        if spec.places
+        else ""
+    )
     system = _system("a picture-book and comic page designer")
     prompt = f"""\
 Plan the pages of this book from its finished story script.
 
-{_book_block(spec)}
-
-{_characters_block(spec)}
+{_with(_book_block(spec), _characters_block(spec), _places_block(spec))}
 
 {_page_help(spec)}
 
@@ -552,12 +603,12 @@ Every beat must appear in exactly one panel, in story order. A panel lists the b
 a panel may show several consecutive beats. Each panel gets one picture.
 For each picture write `description` in English: the setting, the action, the mood and the
 composition, naming characters by their ids; never ask for any text in the picture. `cast` lists
-who is visible, each {{"character_id": <declared id>, "outfit": <outfit id>}}; leave `cast` out to use the cast of the panel's beats.
+who is visible, each {{"character_id": <declared id>, "outfit": <outfit id>}}; leave `cast` out to use the cast of the panel's beats.{places_note}
 Also describe the front cover{' and the back cover' if back else ''} the same way.
 
 Answer with this JSON shape:
 {{"pages": [{{"template": "{spec.format.templates[0]}", "panels": [{{"beats": ["b1"],
- "illustration": {{"description": "...", "cast": [{{"character_id": "...", "outfit": "..."}}]}}}}]}}],
+ "illustration": {{"description": "...", "cast": [{{"character_id": "...", "outfit": "..."}}]{', "places": ["..."]' if spec.places else ''}}}}}]}}],
  "cover": {{"description": "...", "cast": []}}{', "back_cover": {"description": "...", "cast": []}' if back else ''}}}"""
 
     beats = {b.id: b for b in draft.beats}
@@ -580,13 +631,15 @@ Answer with this JSON shape:
                     for m in beat.cast:
                         if all(m.character_id != d.character_id for d in default_cast):
                             default_cast.append(m)
-                description, cast = _illustration(
-                    spec, panel_in.get("illustration"), f"panel {p}.{q}", default_cast)
+                # the places of the panel's beats, in order of first appearance
+                default_places = list(dict.fromkeys(place for beat in used for place in beat.places))
+                description, cast, places = _illustration(
+                    spec, panel_in.get("illustration"), f"panel {p}.{q}", default_cast, default_places)
                 narration, lines = panel_text(beats, beat_ids, shown)
                 panel_id = f"panel-{p}-{q}"
                 illustration_id = f"ill-{p}-{q}"
                 illustrations.append(Illustration(
-                    id=illustration_id, description=description, cast=cast,
+                    id=illustration_id, description=description, cast=cast, places=places,
                     aspect_ratio=_aspect(str(template), q - 1, width, height)))
                 panels.append(Panel(
                     id=panel_id, beat_ids=beat_ids, illustration_id=illustration_id,
@@ -594,9 +647,9 @@ Answer with this JSON shape:
                     bubbles=default_bubbles(panel_id, lines, bool(narration), _rtl(spec)) if spec.format.kind == "comic" else []))
             pages.append(Page(id=f"page-{p}", template=template, panels=panels))
         for kind, key, ill_id in [("cover", "cover", "cover")] + ([("back_cover", "back_cover", "back-cover")] if back else []):
-            description, cast = _illustration(spec, body.get(key), key.replace("_", " "), [])
+            description, cast, places = _illustration(spec, body.get(key), key.replace("_", " "), [], [])
             illustrations.append(Illustration(
-                id=ill_id, kind=kind, description=description, cast=cast,
+                id=ill_id, kind=kind, description=description, cast=cast, places=places,
                 aspect_ratio=round(width / height, 3)))
         plan = PagePlan(pages=pages, illustrations=illustrations)
         _reject(validate_plan(spec, draft, plan))
