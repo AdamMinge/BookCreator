@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 HOST = "127.0.0.1"
 WINDOW_TITLE = "BookCreator"
 MIN_WINDOW_SIZE = (960, 640)
+# What the window opens at (pywebview would pick 800x600, which Qt then raises to the minimum).
+DEFAULT_WINDOW_SIZE = (1280, 800)
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
 # The page answers "finish", "cancel" or "stay". It always returns a promise, so that a page
@@ -259,7 +261,12 @@ def main(argv: list[str] | None = None) -> None:
         dialogs = getattr(webview, "FileDialog", None)
         api = DesktopApi(dialogs.FOLDER if dialogs else webview.FOLDER_DIALOG)
         window = webview.create_window(
-            WINDOW_TITLE, server.window_url, min_size=MIN_WINDOW_SIZE, js_api=api
+            WINDOW_TITLE,
+            server.window_url,
+            width=DEFAULT_WINDOW_SIZE[0],
+            height=DEFAULT_WINDOW_SIZE[1],
+            min_size=MIN_WINDOW_SIZE,
+            js_api=api,
         )
         api._bind(window)
         window.events.closing += CloseGuard(window, ctx).on_closing

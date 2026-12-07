@@ -300,7 +300,10 @@ def test_main_opens_a_window_and_cleans_up(tmp_path, monkeypatch):
     title, url, kwargs = calls["window"]
     api = kwargs.pop("js_api")
     assert isinstance(api, launcher.DesktopApi)
-    assert title == "BookCreator" and kwargs == {"min_size": (960, 640)}
+    assert title == "BookCreator"
+    # it opens at its own size, which is bigger than the smallest it may shrink to
+    assert kwargs == {"min_size": (960, 640), "width": 1280, "height": 800}
+    assert launcher.DEFAULT_WINDOW_SIZE == (1280, 800)
     assert url.startswith("http://127.0.0.1:") and "/?token=" in url
     assert calls["start"] == {"gui": "qt"}
     assert (calls["status"], calls["status_with_token"]) == (403, 200)
