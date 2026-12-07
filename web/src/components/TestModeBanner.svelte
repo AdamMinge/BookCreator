@@ -21,9 +21,9 @@
 <style>
   .test-mode {
     padding: 0.35rem 1.25rem;
-    background: #fff3c4;
-    color: #5c4400;
-    border-bottom: 1px solid #e0c46c;
+    background: var(--test-soft);
+    color: var(--test-ink);
+    border-bottom: 1px solid var(--test-line);
     font-size: 0.9rem;
     font-weight: 600;
   }

@@ -17,7 +17,10 @@
       <span class="logo" aria-hidden="true"></span>BookCreator
     </a>
     <nav aria-label="Main">
-      <a href="#/" aria-current={$route.name === 'library' ? 'page' : undefined}>Library</a>
+      <a
+        href="#/"
+        aria-current={$route.name === 'library' ? 'page' : $route.name === 'new' || $route.name === 'book' ? 'true' : undefined}>Library</a
+      >
       <a href="#/presets" aria-current={$route.name === 'presets' ? 'page' : undefined}>Presets</a>
       <a href="#/settings" aria-current={$route.name === 'settings' ? 'page' : undefined}>Settings</a>
     </nav>
@@ -102,7 +105,8 @@
   nav a:hover {
     background: var(--surface-2);
   }
-  nav a[aria-current='page'] {
+  nav a[aria-current='page'],
+  nav a[aria-current='true'] {
     background: var(--accent-soft);
     color: var(--accent);
   }

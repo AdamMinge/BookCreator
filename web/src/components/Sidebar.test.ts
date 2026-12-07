@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import { makePayload } from '../test-fixtures'
@@ -24,7 +27,7 @@ describe('Sidebar', () => {
 
   it('tells done, needs attention and not started apart', () => {
     const book = makePayload({
-      state: { current: { story: 'r1' } },
+      state: { current: { story: 'r1' }, step_approvals: { story: 'r1' } },
       statuses: { references: { a: 'stale' }, illustrations: {} },
     })
     render(Sidebar, { bookId: 'x', step: 'settings', book })
@@ -59,5 +62,45 @@ describe('Sidebar', () => {
     })
     expect(screen.getByRole('link', { name: /Export/ })).toHaveTextContent('needs attention')
     expect(screen.getByRole('link', { name: /Export/ })).toHaveTextContent('2 stale')
+  })
+
+  it('says draft, not approved, for a story that has a draft but no approval', () => {
+    const book = makePayload({ state: { current: { story: 'r1', plan: 'p1' }, step_approvals: { plan: 'p1' } } })
+    render(Sidebar, { bookId: 'x', step: 'settings', book })
+    expect(screen.getByRole('link', { name: /Story/ })).toHaveTextContent('draft, not approved')
+    expect(screen.getByRole('link', { name: /Pages/ })).toHaveTextContent('done')
+  })
+
+  it('shows the step number with a done badge', () => {
+    const book = makePayload({ state: { current: { story: 'r1' }, step_approvals: { story: 'r1' } } })
+    render(Sidebar, { bookId: 'x', step: 'settings', book })
+    const story = screen.getByRole('link', { name: /Story/ })
+    expect(story.querySelector('.icon')).toHaveTextContent('3') // the number stays, it is not replaced by a tick
+    expect(story.querySelector('.tick')).not.toBeNull()
+    const pages = screen.getByRole('link', { name: /Pages/ })
+    expect(pages.querySelector('.icon')).toHaveTextContent('4')
+    expect(pages.querySelector('.tick')).toBeNull()
+  })
+
+  it('marks a draft step so that it can be drawn as a half ring', () => {
+    const book = makePayload({ state: { current: { story: 'r1' } } })
+    render(Sidebar, { bookId: 'x', step: 'settings', book })
+    expect(screen.getByRole('link', { name: /Story/ }).querySelector('.icon')).toHaveClass('draft')
+  })
+
+  it('labels stay visible at 1024px', () => {
+    render(Sidebar, { bookId: 'x', step: 'settings', book: makePayload() })
+    for (const label of document.querySelectorAll('.sidebar .label')) {
+      expect(label).not.toHaveClass('visually-hidden')
+      expect(label).toBeVisible()
+    }
+    const source = readFileSync(resolve(process.cwd(), 'src/components/Sidebar.svelte'), 'utf8')
+    // jsdom has no media queries, so the stylesheet is read: no rule may hide the labels in a width band
+    const media = [...source.matchAll(/@media[^{]*\{([\s\S]*?)\n  \}/g)].map((m) => m[0])
+    for (const block of media) {
+      const hidesLabel = /\.label\s*\{[^}]*(clip-path|display:\s*none|visibility:\s*hidden)/.test(block)
+      const width = /max-width:\s*(\d+)px/.exec(block)?.[1]
+      if (hidesLabel) expect(Number(width)).toBeLessThan(1024)
+    }
   })
 })

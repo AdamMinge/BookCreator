@@ -116,15 +116,16 @@
     <main class="center"><p class="muted" role="status">Opening the book…</p></main>
   {:else}
     <aside class="side">
-      <div class="book-title">
-        <span class="muted">Book</span>
-        <strong title={book.spec.title}>{book.spec.title}</strong>
-        {#if book.state.test_mode}
-          <span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span>
-        {/if}
-      </div>
       <Sidebar bookId={id} step={current} {book} {stepStatus} />
     </aside>
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <a href="#/">Library</a>
+      <span aria-hidden="true">›</span>
+      <span class="book-title"><strong title={book.spec.title}>{book.spec.title}</strong></span>
+      {#if book.state.test_mode}
+        <span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span>
+      {/if}
+    </nav>
     <main class="main">
       {#if book.read_only}
         <div class="banner warning" role="status">
@@ -197,7 +198,7 @@
         aria-expanded={activityOpen || busy}
         onclick={() => (activityOpen = !activityOpen)}
       >
-        Activity{#if busy} · running{/if}
+        Activity{#if busy}{' · '}running{/if}
       </button>
       <div class="panel">
         <ActivityPanel {runs} onaction={jobAction} error={jobError} />
@@ -210,41 +211,52 @@
   .workspace {
     display: grid;
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
     height: 100%;
     min-height: 0;
   }
   .side {
-    grid-row: 1 / span 2;
+    grid-row: 1 / span 3;
     border-right: 1px solid var(--line);
     background: var(--surface);
     overflow-y: auto;
   }
+  .crumbs {
+    grid-column: 2;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.7rem 2rem 0;
+    min-width: 0;
+    color: var(--ink-2);
+  }
+  .crumbs a {
+    color: var(--ink-2);
+    text-decoration: none;
+    font-weight: 550;
+  }
+  .crumbs a:hover {
+    text-decoration: underline;
+  }
   .book-title {
-    padding: 1.1rem 1.4rem 0;
+    min-width: 0;
     display: grid;
   }
   .book-title strong {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 1.05rem;
-  }
-  .badge.test {
-    justify-self: start;
-    margin-top: 0.3rem;
-    background: #fff3c4;
-    color: #5c4400;
+    color: var(--ink);
   }
   .main {
     overflow-y: auto;
-    padding: 1.5rem 2rem;
+    padding: 1rem 2rem 1.5rem;
     display: grid;
     gap: 1rem;
     align-content: start;
   }
   .hint {
-    max-width: 56rem;
+    max-width: var(--page-narrow);
   }
   .bottom {
     grid-column: 2;
@@ -262,21 +274,28 @@
   }
   .center {
     grid-column: 1 / -1;
+    grid-row: 1 / -1;
     display: grid;
     gap: 1rem;
     justify-items: center;
     align-content: center;
   }
-  /* Narrow windows: the step list shrinks to icons and the activity panel starts closed. */
+  /* Narrower windows: the step list keeps its names, a little narrower. */
   @media (max-width: 1100px) {
     .workspace {
-      grid-template-columns: 4.25rem minmax(0, 1fr);
+      --sidebar-w: 190px;
     }
-    .book-title {
-      display: none;
+    .crumbs {
+      padding: 0.6rem 1.25rem 0;
     }
     .main {
-      padding: 1.25rem;
+      padding: 0.75rem 1.25rem 1.25rem;
+    }
+  }
+  /* Very narrow: numbers only. */
+  @media (max-width: 880px) {
+    .workspace {
+      --sidebar-w: 4.25rem;
     }
   }
 </style>

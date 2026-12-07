@@ -140,7 +140,13 @@ export interface Progress {
 
 export interface BookPayload {
   spec: BookSpec
-  state: { current: Record<string, string>; test_mode?: boolean; [key: string]: unknown }
+  state: {
+    current: Record<string, string>
+    /** The story and plan revisions the author approved; a step is done while its current revision is the approved one. */
+    step_approvals?: Partial<Record<'story' | 'plan', string>>
+    test_mode?: boolean
+    [key: string]: unknown
+  }
   read_only: boolean
   progress: Progress
   statuses: {

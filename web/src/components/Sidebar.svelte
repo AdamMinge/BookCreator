@@ -23,7 +23,8 @@
           title={item.label}
         >
           <span class="icon {info.status}" aria-hidden="true">
-            {#if info.status === 'done'}✓{:else if info.status === 'attention'}!{:else}{index + 1}{/if}
+            {index + 1}
+            {#if info.status === 'done'}<span class="tick">✓</span>{:else if info.status === 'attention'}<span class="tick bang">!</span>{/if}
           </span>
           <span class="label">{item.label}</span>
           <span class="visually-hidden">{', ' + STATUS_WORDS[info.status]}</span>
@@ -66,6 +67,7 @@
     color: var(--accent);
   }
   .icon {
+    position: relative;
     display: grid;
     place-items: center;
     width: 1.75rem;
@@ -73,23 +75,59 @@
     border-radius: 50%;
     font-size: 0.8rem;
     font-weight: 700;
-    border: 2px solid var(--line-strong);
-    color: var(--ink-3);
+    border: 2px solid var(--input-border);
+    color: var(--ink-2);
     background: var(--surface);
   }
+  /* Finished and approved: the number stays, a small tick sits on the corner. */
   .icon.done {
-    background: var(--done);
     border-color: var(--done);
-    color: #fff;
+    color: var(--done);
+  }
+  /* There is a draft, not approved: a half ring. */
+  .icon.draft {
+    border-color: var(--input-border);
+    border-top-color: var(--ink-2);
+    border-left-color: var(--ink-2);
+    color: var(--ink);
   }
   .icon.attention {
     background: var(--attention-soft);
     border-color: var(--attention);
     color: var(--attention);
   }
+  /* A step that may be skipped: a dashed ring. */
+  .icon.optional {
+    border-style: dashed;
+  }
+  .tick {
+    position: absolute;
+    top: -0.35rem;
+    right: -0.4rem;
+    display: grid;
+    place-items: center;
+    width: 0.95rem;
+    height: 0.95rem;
+    border-radius: 50%;
+    background: var(--done);
+    color: var(--accent-ink);
+    font-size: 0.6rem;
+    line-height: 1;
+    border: 1px solid var(--surface);
+  }
+  .tick.bang {
+    background: var(--attention);
+  }
 
-  /* Narrow windows: icons only; the title shows on hover and the name is still read aloud. */
+  /* Narrower windows: the same list, a little tighter, with the names still showing. */
   @media (max-width: 1100px) {
+    a {
+      gap: 0.45rem;
+      padding: 0.55rem 0.5rem;
+    }
+  }
+  /* Very narrow: numbers only; the title shows on hover and the name is still read aloud. */
+  @media (max-width: 880px) {
     .label {
       position: absolute;
       width: 1px;

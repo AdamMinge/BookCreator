@@ -6,24 +6,51 @@
   --surface-2: #f0ede7;
   --line: #e2ddd3;
   --line-strong: #cfc8ba;
+  /* Borders of controls (inputs, selects): at least 3:1 on the page and on cards. */
+  --input-border: #8f8674;
+  --disabled-bg: #f0ede7;
   --ink: #1f2430;
   --ink-2: #566074;
-  --ink-3: #7b8498;
+  --ink-3: #636b7e;
   --accent: #4f5bd5;
   --accent-ink: #ffffff;
   --accent-soft: #e9ebfb;
-  --done: #2c8a63;
+  --done: #1f6e4d;
   --done-soft: #e1f3ea;
-  --attention: #b86e00;
+  --attention: #8a5200;
   --attention-soft: #fdf0d8;
   --danger: #c0392b;
   --danger-soft: #fbe6e3;
   --focus: #2f6fed;
+  --test-soft: #fff3c4;
+  --test-ink: #5c4400;
+  --test-line: #e0c46c;
+  --accent-hover: #4350c4;
+  --accent-line: #cfd3f5;
+  --attention-line: #f0d6a2;
+  --danger-line: #efc2bc;
+  --danger-edge: #e3b4ae;
+  --danger-wash: #fffafa;
+  --cover-from: #dfe3fb;
+  --cover-to: #f6e6d8;
+  --canvas: #cfcbc5;
   --radius: 12px;
   --radius-sm: 8px;
   --shadow: 0 1px 2px rgb(31 36 48 / 6%), 0 6px 18px rgb(31 36 48 / 6%);
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'Helvetica Neue', Arial, sans-serif;
   --sidebar-w: 248px;
+
+  /* Spacing scale: use these instead of ad-hoc rem values. */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2.5rem;
+
+  /* Page widths: forms and reading steps are narrow; boards of cards and editors are wide. */
+  --page-narrow: 56rem;
+  --page-wide: 80rem;
   color-scheme: light;
 }
 
@@ -48,6 +75,13 @@ body {
 
 #app {
   height: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
 }
 
 h1,
@@ -107,14 +141,11 @@ a {
   font: inherit;
   font-weight: 550;
   text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 .btn:hover:not(:disabled) {
   background: var(--surface-2);
-}
-.btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 .btn.primary {
   background: var(--accent);
@@ -122,16 +153,16 @@ a {
   color: var(--accent-ink);
 }
 .btn.primary:hover:not(:disabled) {
-  background: #4350c4;
+  background: var(--accent-hover);
 }
 .btn.danger {
   color: var(--danger);
-  border-color: #e3b4ae;
+  border-color: var(--danger-edge);
 }
 .btn.danger.solid {
   background: var(--danger);
   border-color: var(--danger);
-  color: #fff;
+  color: var(--accent-ink);
 }
 .btn.small {
   padding: 0.25rem 0.6rem;
@@ -141,6 +172,21 @@ a {
   border-color: transparent;
   background: transparent;
 }
+/* Disabled is a grey button with readable text, never a faded copy of the primary. It comes after
+   the variants so that it wins over them. */
+.btn:disabled,
+.btn.primary:disabled,
+.btn.danger:disabled,
+.btn.danger.solid:disabled {
+  background: var(--disabled-bg);
+  border-color: var(--line-strong);
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.btn.quiet:disabled {
+  background: transparent;
+  border-color: transparent;
+}
 
 /* Form controls */
 .input,
@@ -148,7 +194,7 @@ a {
 .textarea {
   width: 100%;
   padding: 0.5rem 0.65rem;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--input-border);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
@@ -157,13 +203,13 @@ a {
 .input:disabled,
 .select:disabled,
 .textarea:disabled {
-  background: var(--surface-2);
+  background: var(--disabled-bg);
   color: var(--ink-3);
 }
 .input[aria-invalid='true'],
 .select[aria-invalid='true'] {
   border-color: var(--danger);
-  background: #fffafa;
+  background: var(--danger-wash);
 }
 
 /* Cards, badges, banners */
@@ -194,6 +240,10 @@ a {
   background: var(--done-soft);
   color: var(--done);
 }
+.badge.test {
+  background: var(--test-soft);
+  color: var(--test-ink);
+}
 .badge.missing {
   background: var(--danger-soft);
   color: var(--danger);
@@ -204,15 +254,15 @@ a {
   border-radius: var(--radius-sm);
   background: var(--accent-soft);
   color: var(--ink);
-  border: 1px solid #cfd3f5;
+  border: 1px solid var(--accent-line);
 }
 .banner.warning {
   background: var(--attention-soft);
-  border-color: #f0d6a2;
+  border-color: var(--attention-line);
 }
 .banner.error {
   background: var(--danger-soft);
-  border-color: #efc2bc;
+  border-color: var(--danger-line);
 }
 
 .muted {
