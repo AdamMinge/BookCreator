@@ -962,3 +962,32 @@ def test_a_plan_run_stopped_during_a_part_asks_for_no_further_part(client, ctx, 
     assert store.state.current.get("plan") is None  # nothing was saved
     [item] = queue.run_items(started["run_id"])
     assert item["state"] == ("cancelled" if how == "cancel" else "pending") and item["error"] is None
+
+
+def test_raising_the_page_count_past_the_beats_plans_wordless_pages_that_sync_and_render(client, ctx, book_id):
+    from bookcreator.render.checks import check_book
+    from bookcreator.render.html import render_html
+
+    set_pages(client, book_id, 5)
+    store = seed(ctx, book_id, story=draft(3), plan=False)  # three beats for five pages
+    ctx.text_factory = lambda spec, secrets: PlanPartsLLM(ctx, book_id)
+    started = client.post(url(book_id, "plan/generate")).json()
+    wait(ctx, book_id)
+    run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
+    assert run["state"] == "complete", run["error"]
+    view = client.get(url(book_id, "plan")).json()
+    assert view["problems"] == [] and view["out_of_date_pages"] == []
+    beats = [p["panels"][0]["beat_ids"] for p in view["plan"]["pages"]]
+    assert beats == [["b1"], [], ["b2"], [], ["b3"]]  # the wordless pages between the beats
+    assert [text for text, _lines in panel_texts(client, book_id)] == ["Narration b1", "", "Narration b2", "", "Narration b3"]
+    # a story edit reaches the beats' pages, and the wordless pages stay without words
+    body = draft(3, narration="Edited").model_dump(mode="json")
+    assert client.put(url(book_id, "story"), json=body).status_code == 200
+    assert panel_texts(client, book_id) == [("Edited b1", ["Hi b1"]), ("", []), ("Edited b2", ["Hi b2"]), ("", []),
+                                            ("Edited b3", ["Hi b3"])]
+    assert client.get(url(book_id, "plan")).json()["problems"] == []
+    # it renders, and the empty text slots are no problem
+    html = render_html(store, "print", draft=True)  # a draft: no pictures are made yet
+    assert html.count("Edited b") == 3
+    issues = check_book(store, draft=True)
+    assert {i["code"] for i in issues} == {"missing_image"}, issues  # only the pictures not made yet

@@ -131,12 +131,13 @@ class FakeStoryLLM:
     def _plan_part(user: str) -> str:
         """A part of the page plan: a picture for each panel of each page listed (`Page 5: 2
         panels, ...`), and the first template offered where the page chooses one."""
-        offered = re.search(r"^Choose the `template`[^\n]*\n- `([a-z_0-9]+)`", user, re.M)
         pages = []
-        for number, count, choose in re.findall(r"^Page (\d+): (\d+) panels?(; choose its template)?", user, re.M):
+        for number, count, offered in re.findall(
+            r"^Page (\d+): (\d+) panels?(?:; choose its template: `([a-z_0-9]+)`)?", user, re.M
+        ):
             page: dict[str, Any] = {"page": int(number)}
-            if choose and offered:
-                page["template"] = offered.group(1)
+            if offered:
+                page["template"] = offered
             page["panels"] = [
                 {"description": f"A cheerful scene for page {number}, panel {q}, with plenty of detail"}
                 for q in range(1, int(count) + 1)

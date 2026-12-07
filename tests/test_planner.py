@@ -292,9 +292,13 @@ def test_group_beats_lets_consecutive_beats_share_a_picture_book_page(tmp_path):
     assert sorted(len(page[0]) for page in groups) == [1, 1, 2, 2]
 
 
-def test_group_beats_refuses_a_picture_book_with_fewer_beats_than_pages(tmp_path):
-    with pytest.raises(PlanningError, match="3 beats for 4 pages"):
-        group_beats(make_spec(tmp_path, pages=4), ids(1, 3))
+def test_a_picture_book_with_fewer_beats_than_pages_gets_wordless_pages_between_its_beats(tmp_path):
+    groups = group_beats(make_spec(tmp_path, pages=12), ids(1, 8))
+    assert len(groups) == 12 and all(len(page) == 1 for page in groups)
+    assert flat(groups) == ids(1, 8)  # every beat once, in order
+    wordless = [n for n, page in enumerate(groups, start=1) if page == [[]]]
+    assert wordless == [2, 5, 8, 11]  # spread between the beats: never before the first, the last on the last page
+    assert group_beats(make_spec(tmp_path, pages=4), ids(1, 1)) == [[["b1"]], [[]], [[]], [[]]]
 
 
 @pytest.mark.parametrize("pages,beats", [(16, 40), (16, 64), (16, 16), (5, 13), (3, 7), (1, 3)])
@@ -1142,3 +1146,104 @@ def test_the_fake_story_writer_makes_a_whole_plan_in_parts(tmp_path, format_id, 
     assert [i.kind for i in plan.illustrations if i.kind != "scene"] == ["cover", "back_cover"]
     if format_id == "a4-comic":
         assert {p.template for p in plan.pages} == {"comic_2"}  # two panels to a page, as before
+
+
+# ------------------------------------------------------ fix round 1: wordless pages, templates, targets
+
+
+def test_eight_beats_on_twelve_pages_make_a_plan_with_four_wordless_pages(tmp_path):
+    spec = make_spec(tmp_path, pages=12)
+    draft = make_draft(8, lines=True)
+    draft.beats[0].cast = [CastMember(character_id="zo", outfit="everyday")]
+    draft.beats[0].lines = [Line(speaker="zo", text="Miau")]
+    uncast = [json.dumps({"pages": [{"panels": [{"description": "A scene"}]}] * 4})] * 3  # `cast` left out
+    llm = ScriptedLLM(uncast + [covers_reply()])
+    plan = plan_pages(spec, draft, llm)
+    assert len(plan.pages) == 12 and validate_plan(spec, draft, plan) == []
+    assert [i for p in plan.pages for panel in p.panels for i in panel.beat_ids] == ids(1, 8)
+    wordless = [p for p in plan.pages if p.panels[0].beat_ids == []]
+    assert [p.id for p in wordless] == ["page-2", "page-5", "page-8", "page-11"]
+    assert all((p.panels[0].narration, p.panels[0].lines, p.panels[0].bubbles) == ("", [], []) for p in wordless)
+    assert plan.pages[2].panels[0].narration == "Narration b2"
+    # the model left the cast out: a wordless picture continues the beat before it
+    second = next(i for i in plan.illustrations if i.id == "ill-2-1")
+    assert [m.character_id for m in second.cast] == ["zo"]
+    user = llm.calls[0][1]
+    row = next(line for line in user.splitlines() if line.startswith("Page 2:"))
+    following = user.split(row)[1].splitlines()[1]
+    assert "no words" in following and "continues the beat before it, b1" in following
+    assert '"zo: Miau"' in following  # its summary is given
+
+
+def test_a_picture_book_page_is_offered_only_the_templates_that_hold_its_words(tmp_path):
+    from bookcreator.story.planner import _page_options
+
+    spec = make_spec(tmp_path, pages=3)
+    holds = {t: page_word_capacity(spec, t) for t in ("image_above_text", "image_beside_text", "full_page_caption")}
+    smallest, roomiest = min(holds.values()), max(holds.values())
+    draft = make_draft(3)
+    draft.beats[0].narration = " ".join(["word"] * (smallest - 5))
+    draft.beats[1].narration = " ".join(["word"] * (smallest + 1))
+    draft.beats[2].narration = " ".join(["word"] * (roomiest + 20))
+    beats = {b.id: b for b in draft.beats}
+    groups = group_beats(spec, ids(1, 3))
+    assert _page_options(spec, groups[0], beats) == list(holds)  # everything holds a short page
+    assert _page_options(spec, groups[1], beats) == [t for t, n in holds.items() if n > smallest]
+    assert _page_options(spec, groups[2], beats) == [max(holds, key=holds.get)]  # none holds it: the roomiest
+    llm = ScriptedLLM(plan_replies(spec, draft))
+    plan = plan_pages(spec, draft, llm)
+    user = llm.calls[0][1]
+    assert "Page 3: 1 panel, template " in user  # one option: set in code, not asked
+    assert plan.pages[2].template == max(holds, key=holds.get)
+    assert "Page 1: 1 panel; choose its template: `image_above_text`, `image_beside_text`, `full_page_caption`" in user
+    # a template the page was not offered is asked again
+    bad = json.loads(part_reply([1, 1, 1]))
+    bad["pages"][1]["template"] = min(holds, key=holds.get)
+    llm = ScriptedLLM([json.dumps(bad), part_reply([1, 1, 1]), covers_reply()])
+    plan_pages(spec, draft, llm)
+    assert f"page 2: template {min(holds, key=holds.get)} is not one of" in llm.calls[1][1]
+
+
+def test_a_picture_book_beat_aims_for_its_own_share_of_its_page(tmp_path):
+    spec = make_spec(tmp_path, pages=12)
+    outline = make_draft(15).outline
+    page = page_word_capacity(spec, spec.format.templates[0])
+    targets = word_targets(spec, outline)
+    groups = group_beats(spec, ids(1, 15))
+    for group in groups:
+        share = page / len(group[0])
+        room = share - DIALOGUE_LINES * LINE_BREAK_WORDS
+        for beat_id in group[0]:
+            assert targets[beat_id] == (max(15, round(room * 0.6)), max(15, round(room * 0.9))), beat_id
+    alone = next(g[0][0] for g in groups if len(g[0]) == 1)
+    shared = next(g[0][0] for g in groups if len(g[0]) == 2)
+    assert targets[shared][1] < targets[alone][1]
+    # fewer beats than pages: each beat still has a page of its own
+    assert word_targets(spec, make_draft(8).outline)["b1"] == word_targets(spec, make_draft(12).outline)["b1"]
+
+
+def test_an_answer_with_the_wrong_page_numbers_is_sent_back(tmp_path):
+    spec = make_spec(tmp_path, pages=8)
+    draft = make_draft(8)
+    swapped = json.loads(part_reply([1] * 4))
+    for page, number in zip(swapped["pages"], (5, 7, 6, 8)):
+        page["page"] = number
+    numbered = json.loads(part_reply([1] * 4))
+    for page, number in zip(numbered["pages"], (5, 6, 7, 8)):
+        page["page"] = number
+    llm = ScriptedLLM([part_reply([1] * 4), json.dumps(swapped), json.dumps(numbered), covers_reply()])
+    plan_pages(spec, draft, llm)
+    assert len(llm.calls) == 4
+    assert "the pages must be numbered [5, 6, 7, 8] in this order, got [5, 7, 6, 8]" in llm.calls[2][1]
+
+
+def test_a_part_that_never_works_names_its_pages(tmp_path):
+    spec = make_spec(tmp_path, pages=12)
+    draft = make_draft(12)
+    bad = part_reply([1] * 4, cast=("ghost",))
+    llm = ScriptedLLM([part_reply([1] * 4), part_reply([1] * 4), bad, bad, bad])
+    with pytest.raises(PlanningError, match=r"^Pages 9 to 12: the model's answer was not usable after 3 tries: .*ghost"):
+        plan_pages(spec, draft, llm)
+    llm = ScriptedLLM(plan_replies(spec, draft)[:-1] + ["{}"] * 3)
+    with pytest.raises(PlanningError, match=r"^The covers: the model's answer"):
+        plan_pages(spec, draft, llm)

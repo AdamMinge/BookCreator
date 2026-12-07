@@ -315,3 +315,20 @@ def test_a_pilot_scene_that_is_gone_leaves_the_pilot_and_its_ok(book, llm):
 
     assert book.store.state.pilot_ids == ["ill-4-1"]
     assert not illustrations.pilot_ok(book)
+
+
+def test_a_wordless_page_keeps_its_picture_when_it_still_follows_the_same_beat(book, llm):
+    book.store.save_revision("story", story(3))
+    replan(book, llm, [["b1"], [], ["b2"], ["b3"]])
+    old = plan_of(book)
+    wordless = old.pages[1].panels[0].illustration_id
+    choose(book, wordless)
+    replan(book, llm, [["b1"], [], ["b2"], ["b3"]], describe="Again")
+    assert plan_of(book).pages[1].panels[0].illustration_id == wordless
+    assert illustration_status(book.store, wordless) == "fresh"
+
+    replan(book, llm, [["b1"], ["b2"], [], ["b3"]])  # now the wordless page follows b2: another moment
+    now = plan_of(book)
+    assert now.pages[2].panels[0].beat_ids == []
+    assert now.pages[2].panels[0].illustration_id != wordless
+    assert illustration_status(book.store, now.pages[2].panels[0].illustration_id) == "missing"

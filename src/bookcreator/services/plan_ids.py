@@ -54,9 +54,25 @@ def _scene_panels(plan: PagePlan) -> list[tuple[Panel, Illustration]]:
     return found
 
 
+def _story_keys(scenes: list[tuple[Panel, Illustration]]) -> list[tuple[str, ...]]:
+    """What part of the story each panel tells: its beats, or for a panel of no beat (a wordless
+    page) the beat it follows and how many wordless panels came between."""
+    keys: list[tuple[str, ...]] = []
+    after, quiet = "", 0
+    for panel, _ in scenes:
+        if panel.beat_ids:
+            keys.append(tuple(panel.beat_ids))
+            after, quiet = panel.beat_ids[-1], 0
+        else:
+            quiet += 1
+            keys.append(("", after, str(quiet)))
+    return keys
+
+
 def _match(old: list[tuple[Panel, Illustration]], new: list[tuple[Panel, Illustration]]) -> dict[int, tuple[int, bool]]:
-    """new index -> (old index, same beats). Same beats first, then the largest overlap;
-    each old panel is used once."""
+    """new index -> (old index, same beats). Same beats first (a wordless panel: after the same
+    beat), then the largest overlap; each old panel is used once."""
+    old_keys, new_keys = _story_keys(old), _story_keys(new)
     taken_old: set[int] = set()
     taken_ill: set[str] = set()
     matched: dict[int, tuple[int, bool]] = {}
@@ -68,7 +84,7 @@ def _match(old: list[tuple[Panel, Illustration]], new: list[tuple[Panel, Illustr
 
     for n, (panel, _) in enumerate(new):
         for o, (before, illustration) in enumerate(old):
-            if o not in taken_old and illustration.id not in taken_ill and before.beat_ids == panel.beat_ids:
+            if o not in taken_old and illustration.id not in taken_ill and old_keys[o] == new_keys[n]:
                 take(n, o, True)
                 break
     pairs = []

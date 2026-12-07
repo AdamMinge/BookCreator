@@ -567,10 +567,10 @@ def comic_budget(spec: BookSpec, beats: int) -> ComicBudget | None:
 def _limits(spec: BookSpec, outline: Outline) -> dict[str, tuple[int, int, int]]:
     """beat id -> (low, high, capacity): the range a beat is asked for and the most it may hold.
 
-    A picture-book beat has its page's text box (shared when the outline has more beats than
-    pages): the range is 60-90% of it less the dialogue allowance, never under `MIN_PAGE_WORDS`
-    on a page with a text box, and 0 on a page without one. A comic beat has its panel's ceiling
-    (`comic_budget`) and 60-90% of it."""
+    A picture-book beat has its page's text box, shared with the other beats `group_beats` puts
+    on that page: the range is 60-90% of its share less the dialogue allowance, never under
+    `MIN_PAGE_WORDS` on a page with a text box, and 0 on a page without one. A comic beat has its
+    panel's ceiling (`comic_budget`) and 60-90% of it."""
     ids = [b.id for b in outline.beats]
     if spec.format.kind == "comic":
         budget = comic_budget(spec, len(ids))
@@ -581,11 +581,19 @@ def _limits(spec: BookSpec, outline: Outline) -> dict[str, tuple[int, int, int]]
     page = page_word_capacity(spec, template) if template else 0
     if page == 0:
         return {i: (0, 0, 0) for i in ids}
-    capacity = page * min(1.0, spec.content_pages / max(len(ids), 1))
-    room = max(0.0, capacity - DIALOGUE_LINES * LINE_BREAK_WORDS)
-    low = max(MIN_PAGE_WORDS, round(room * TARGET_LOW))
-    high = max(MIN_PAGE_WORDS, round(room * TARGET_HIGH))
-    return {i: (low, high, round(capacity)) for i in ids}
+    try:
+        sharing = {i: len(panel) for group in group_beats(spec, ids) for panel in group for i in panel}
+    except PlanningError:  # a format the pages cannot be planned in: the average share
+        sharing = {}
+    average = max(1.0, len(ids) / max(spec.content_pages, 1))
+    out = {}
+    for i in ids:
+        capacity = page / sharing.get(i, average)
+        room = max(0.0, capacity - DIALOGUE_LINES * LINE_BREAK_WORDS)
+        low = max(MIN_PAGE_WORDS, round(room * TARGET_LOW))
+        high = max(MIN_PAGE_WORDS, round(room * TARGET_HIGH))
+        out[i] = (low, high, round(capacity))
+    return out
 
 
 def word_targets(spec: BookSpec, outline: Outline) -> dict[str, tuple[int, int]]:
@@ -1143,7 +1151,9 @@ def group_beats(spec: BookSpec, beat_ids: list[str]) -> list[list[list[str]]]:
     the model (no local model kept a comic's page count).
 
     There are exactly `content_pages` pages and no spreads. A picture-book page has one picture
-    and one beat, or consecutive beats when there are more beats than pages. A comic page has
+    and one beat, or consecutive beats when there are more beats than pages; with fewer beats
+    than pages, the pages left over are wordless pictures (a panel of no beat), spread evenly
+    between the beats (never before the first; the last beat is on the last page). A comic page has
     between `panels_min` and `panels_max` panels (counts the format has a template for), as
     evenly as possible, one beat to a panel: a panel shows consecutive beats when there are more
     beats than the pages hold, and a beat fills consecutive panels when there are fewer (its
@@ -1158,11 +1168,11 @@ def group_beats(spec: BookSpec, beat_ids: list[str]) -> list[list[list[str]]]:
             raise PlanningError(
                 "This format has no page template for one picture, so its pages cannot be planned automatically."
             )
-        if len(ids) < pages:
-            raise PlanningError(
-                f"The story has {len(ids)} beats for {pages} pages: each page needs a beat of its own. "
-                "Make a longer outline, or give the book fewer pages."
-            )
+        if len(ids) < pages:  # beat i on page ⌈i·pages/n⌉: the first and the last page show a beat
+            out: list[list[list[str]]] = [[[]] for _ in range(pages)]
+            for i, beat_id in enumerate(ids):
+                out[-(-i * pages // len(ids))] = [[beat_id]]
+            return out
         return [[run] for run in _runs(ids, pages)]
     counts = sorted(templates)
     if not counts:
@@ -1175,7 +1185,7 @@ def group_beats(spec: BookSpec, beat_ids: list[str]) -> list[list[list[str]]]:
     per_page = _panel_counts(total, pages, counts)
     panels = _runs(ids, sum(per_page))
     out, start = [], 0
-    for count in per_page:
+    for count in per_page:  # (a comic beat may fill several panels, so no panel is wordless)
         out.append(panels[start : start + count])
         start += count
     return out
@@ -1188,35 +1198,74 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
+def _page_options(spec: BookSpec, page: list[list[str]], beats: dict[str, Beat]) -> list[str]:
+    """The templates a page may take, in the format's order: those for its panel count; for a
+    picture-book page, only those whose text box holds its words (its beats' words, and the room
+    each line of dialogue takes), else the roomiest one."""
+    options = _page_templates(spec)[len(page)]
+    if spec.format.kind == "comic" or len(options) < 2:
+        return options
+    shown = [beats[i] for panel in page for i in panel if i in beats]
+    words = sum(_words(b) + LINE_BREAK_WORDS * len(b.lines) for b in shown)
+    holds = {t: page_word_capacity(spec, t) for t in options}
+    return [t for t in options if holds[t] >= words] or [max(options, key=lambda t: holds[t])]
+
+
+def _beat_before(groups: list[list[list[str]]], page_index: int, panel_index: int) -> str | None:
+    """The last beat shown before panel `panel_index` of page `page_index` (0-based), if any."""
+    for p in range(page_index, -1, -1):
+        panels = groups[p][:panel_index] if p == page_index else groups[p]
+        for panel in reversed(panels):
+            if panel:
+                return panel[-1]
+    return None
+
+
+def _summary(beat: Beat) -> str:
+    return json.dumps(_beat_summary(beat), ensure_ascii=False)
+
+
 def _pages_listing(
-    numbers: list[int], groups: list[list[list[str]]], beats: dict[str, Beat], choices: dict[int, list[str]]
-) -> tuple[str, bool]:
-    """The pages of a part with their fixed panels and each panel's beats, and whether a panel
-    shows a beat again."""
+    spec: BookSpec, numbers: list[int], groups: list[list[list[str]]], beats: dict[str, Beat]
+) -> tuple[str, bool, bool, list[str]]:
+    """The pages of a part with their fixed panels and each panel's beats; whether a panel shows
+    a beat again, whether a page is wordless, and the templates offered to the pages that choose."""
     rows: list[str] = []
-    again = False
+    again = wordless = False
+    offered: list[str] = []
     seen = {beat_id for page in groups[: numbers[0] - 1] for panel in page for beat_id in panel}
     for number in numbers:
         page = groups[number - 1]
-        options = choices[len(page)]
+        options = _page_options(spec, page, beats)
         head = f"Page {number}: {_plural(len(page), 'panel')}"
         if len(options) > 1:
-            rows.append(f"{head}; choose its template")
+            rows.append(f"{head}; choose its template: {', '.join(f'`{t}`' for t in options)}")
+            offered += [t for t in options if t not in offered]
         else:
             rows.append(f"{head}, template {options[0]} ({_TEMPLATE_HELP.get(options[0], options[0])})")
         for q, panel in enumerate(page, start=1):
+            if not panel:
+                wordless = True
+                before = _beat_before(groups, number - 1, q - 1)
+                rows.append(
+                    f"- Panel {q} shows no beat: a wordless page, with no words. Its picture shows a quiet moment "
+                    f"that continues the beat before it, {before}: {_summary(beats[before])}"
+                    if before in beats
+                    else f"- Panel {q} shows no beat: a wordless page, with no words."
+                )
+                continue
             new = [beat_id for beat_id in panel if beat_id not in seen]
             if not new:
                 again = True
                 rows.append(f"- Panel {q} shows {', '.join(panel)} again (another moment of the same action)")
                 continue
             if len(new) == 1:
-                rows.append(f"- Panel {q} shows {new[0]}: {json.dumps(_beat_summary(beats[new[0]]), ensure_ascii=False)}")
+                rows.append(f"- Panel {q} shows {new[0]}: {_summary(beats[new[0]])}")
             else:
                 rows.append(f"- Panel {q} shows {', '.join(new)}:")
-                rows += [f"  {beat_id}: {json.dumps(_beat_summary(beats[beat_id]), ensure_ascii=False)}" for beat_id in new]
+                rows += [f"  {beat_id}: {_summary(beats[beat_id])}" for beat_id in new]
             seen.update(new)
-    return "\n".join(rows), again
+    return "\n".join(rows), again, wordless, offered
 
 
 def _picture_rules(spec: BookSpec, cover: bool = False) -> str:
@@ -1246,6 +1295,11 @@ def _picture_rules(spec: BookSpec, cover: bool = False) -> str:
     return "\n".join(rows)
 
 
+def _span(numbers: list[int]) -> str:
+    first, last = numbers[0], numbers[-1]
+    return f"page {first}" if first == last else f"pages {first} to {last}"
+
+
 def _plan_part_prompt(
     spec: BookSpec,
     numbers: list[int],
@@ -1255,19 +1309,14 @@ def _plan_part_prompt(
     parts: int,
     previous: tuple[int, str] | None,
 ) -> str:
-    choices = _page_templates(spec)
-    listing, again = _pages_listing(numbers, groups, beats, choices)
-    first, last = numbers[0], numbers[-1]
-    span = f"page {first}" if first == last else f"pages {first} to {last}"
-    choose = sorted({len(groups[n - 1]) for n in numbers if len(choices[len(groups[n - 1])]) > 1})
+    listing, again, wordless, offered = _pages_listing(spec, numbers, groups, beats)
+    span = _span(numbers)
+    first = numbers[0]
     templates = ""
-    if choose:
-        rows = []
-        for count in choose:
-            label = "" if len(choose) == 1 else f" (a page of {_plural(count, 'panel')})"
-            rows.append(f"Choose the `template` of each page{label} among:")
-            rows += [f"- `{t}`: {_TEMPLATE_HELP.get(t, t)}" for t in choices[count]]
-        templates = "\n".join(rows)
+    if offered:
+        templates = "Templates, for the pages that choose one (a page lists those whose text box holds its words):\n" + "\n".join(
+            f"- `{t}`: {_TEMPLATE_HELP.get(t, t)}" for t in offered
+        )
     if previous is None:
         before = "This part opens the book."
     else:
@@ -1279,8 +1328,17 @@ def _plan_part_prompt(
         if spec.places
         else ""
     )
-    template_key = '"template": "...", ' if choose else ""
-    again_note = "\nA panel that shows a beat again shows another moment of its action; its words are on the panel before." if again else ""
+    template_key = '"template": "...", ' if offered else ""
+    again_note = (
+        "\nA panel that shows a beat again shows another moment of its action; its words are on an earlier panel."
+        if again
+        else ""
+    )
+    if wordless:
+        again_note += (
+            "\nA wordless page has no text at all: its picture alone carries the story on, a quiet moment "
+            "right after the beat before it (same place, time and light). Leave `cast` out to use that beat's cast."
+        )
     return f"""\
 Plan part {part} of {parts} of the pages of this book: {span} of {spec.content_pages}.
 The pages and their panels are already laid out; describe the picture of every panel.
@@ -1321,6 +1379,15 @@ Answer with this JSON shape:
 {{"cover": {shape}{f', "back_cover": {shape}' if back else ''}}}"""
 
 
+def _asking_for(what: str, ask: Callable[[], T]) -> T:
+    """`ask()`, its final failure naming what it was asking for: "Pages 9 to 12: ..."."""
+    try:
+        return ask()
+    except PlanningError as exc:
+        message = str(exc)
+        raise PlanningError(f"{what[:1].upper()}{what[1:]}: {message[:1].lower()}{message[1:]}") from exc
+
+
 @dataclass
 class _Part:
     """The pages of a part of the plan, their pictures, and the beats whose words are shown so far."""
@@ -1353,7 +1420,6 @@ def plan_pages(
             "out until they are added or the story is changed: " + "; ".join(problems[:MAX_FEEDBACK_ERRORS])
         )
     groups = group_beats(spec, [b.id for b in draft.beats])
-    choices = _page_templates(spec)
     beats = {b.id: b for b in draft.beats}
     width, height = spec.format.page_sizes[spec.page_size]
     system = _system("a picture-book and comic page designer")
@@ -1369,6 +1435,9 @@ def plan_pages(
                     f"the answer must have exactly {_plural(len(chunk), 'page')} (pages {chunk[0]} to {chunk[-1]}), "
                     f"got {len(raw_pages)}"
                 )
+            numbered = [raw.get("page") if isinstance(raw, dict) else None for raw in raw_pages]
+            if any(n is not None and str(n) != str(p) for n, p in zip(numbered, chunk)):
+                raise ValueError(f"the pages must be numbered {chunk} in this order, got {numbered}")
             shown = None if shown_before is None else set(shown_before)
             pages: list[Page] = []
             illustrations: list[Illustration] = []
@@ -1379,7 +1448,7 @@ def plan_pages(
                 raw_panels = _list(page_in.get("panels"), f"page {p} panels")
                 if len(raw_panels) != len(group):
                     raise ValueError(f"page {p} needs exactly {_plural(len(group), 'panel')}, got {len(raw_panels)}")
-                options = choices[len(group)]
+                options = _page_options(spec, group, beats)
                 template = page_in.get("template") if len(options) > 1 else None
                 if template is None:
                     template = options[0]
@@ -1391,6 +1460,9 @@ def plan_pages(
                     if isinstance(raw_panel, dict) and isinstance(raw_panel.get("illustration"), dict):
                         raw_panel = raw_panel["illustration"]  # the shape of a whole plan, which some models know
                     used = [beats[i] for i in beat_ids]
+                    if not used:  # a wordless page continues the beat before it
+                        before = _beat_before(groups, p - 1, q - 1)
+                        used = [beats[before]] if before in beats else []
                     default_cast: list[CastMember] = []
                     for beat in used:
                         for m in beat.cast:
@@ -1439,14 +1511,14 @@ def plan_pages(
         if progress is not None:
             progress(part, parts)  # a checkpoint: a stopped run asks nothing more
         prompt = _plan_part_prompt(spec, chunk, groups, beats, part, parts - 1, previous)
-        done = ask_json(llm, system, prompt, parse_part(chunk, shown))
+        done = _asking_for(_span(chunk), lambda: ask_json(llm, system, prompt, parse_part(chunk, shown)))
         pages += done.pages
         illustrations += done.illustrations
         shown = done.shown
         previous = (chunk[-1], done.illustrations[-1].description)
     if progress is not None:
         progress(parts, parts)
-    illustrations += ask_json(llm, system, _covers_prompt(spec, draft), parse_covers)
+    illustrations += _asking_for("the covers", lambda: ask_json(llm, system, _covers_prompt(spec, draft), parse_covers))
     plan = PagePlan(pages=pages, illustrations=illustrations)
     errors = validate_plan(spec, draft, plan)
     if errors:  # the parts were each checked: this is a fault of the grouping, not of the model
