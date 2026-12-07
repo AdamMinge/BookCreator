@@ -1,14 +1,11 @@
 .venv/
 books/
-spike/
 __pycache__/
 *.egg-info/
 .superpowers/
 tests/data/
 .env
 
-spikes/local_engine/.venv/
-spikes/**/out/
 src/bookcreator/web_dist/
 web/node_modules/
 test-results/
