@@ -92,6 +92,28 @@ describe('ActivityPanel notice and drawer button', () => {
     expect(region).toBeEmptyDOMElement()
   })
 
+  it('shows the notice in place of the line about what runs, so that the two never run together', async () => {
+    const other: JobRun = { ...run, run_id: 'next', label: 'Designs for Max', done: 1, total: 3 }
+    const { rerender } = render(ActivityPanel, { runs: [run], onaction: vi.fn() })
+    await rerender({ runs: [{ ...run, state: 'complete', done: 12 }, other], onaction: vi.fn() })
+    expect(screen.getByTestId('activity-notice')).toHaveTextContent('Illustrations finished')
+    expect(screen.queryByText('Designs for Max')).not.toBeInTheDocument() // for the moment of the notice
+    expect(screen.queryByText('1 of 3 done')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument() // what can be done stays
+  })
+
+  it('gives every part of the line room to end in an ellipsis, and drops the error when it would be a stump', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/ActivityPanel.svelte'), 'utf8')
+    expect(css).toMatch(/\.current\s*{[^}]*text-overflow:\s*ellipsis/)
+    expect(css).toMatch(/container-type:\s*inline-size/)
+    expect(css).toMatch(/@container[^{]*\(max-width:[^)]*\)\s*{[^}]*\.current[^}]*display:\s*none/)
+  })
+
+  it('ends the last button\'s text at the column edge, not its invisible padding', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/ActivityPanel.svelte'), 'utf8')
+    expect(css).toMatch(/\.toggle\s*{[^}]*margin-inline-end:\s*calc\(-0\.6rem - 1px\)/)
+  })
+
   it('says cancelled and failed in plain words, and says nothing for a run that was never seen going', async () => {
     const { rerender } = render(ActivityPanel, { runs: [{ ...run, state: 'complete', run_id: 'old' }], onaction: vi.fn() })
     expect(screen.getByTestId('activity-notice')).toBeEmptyDOMElement()

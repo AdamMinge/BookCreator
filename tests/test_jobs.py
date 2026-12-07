@@ -1147,9 +1147,42 @@ def test_details_lists_items_with_label_state_error_and_an_open_target_for_a_pic
             {"index": 0, "label": "Page 3, version 2", "state": "complete", "error": None,
              "open": {"step": "illustrations", "id": "ill-1"}},
             {"index": 1, "label": "Cover, version 1", "state": "failed",
-             "error": details["items"][1]["error"], "open": {"step": "illustrations", "id": "ill-2"}},
+             "error": details["items"][1]["error"], "open": None},  # nothing was made: nothing to open
         ]
         assert "refused" in details["items"][1]["error"]
+    finally:
+        queue.close()
+
+
+def test_only_a_picture_that_was_made_or_may_have_been_has_an_open_target(store):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    run_id = asyncio.run(
+        queue.submit_images(
+            "Pictures",
+            [labelled(store, i, f"Page {n}: version 1 of 1") for n, i in enumerate(IDS[:3], 1)],
+            target="illustrations",
+        )
+    )
+    assert provider.started.wait(WAIT)
+    queue.cancel(run_id)
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    try:
+        states = {i["state"]: i["open"] for i in queue.details(run_id)["items"]}
+        assert states["complete"] == {"step": "illustrations", "id": "ill-1"}
+        assert states["cancelled"] is None
+        # a pending item (before it is dropped) is not a picture either
+        from bookcreator.jobs.details import item_view
+        from bookcreator.jobs.records import Item
+
+        waiting = Item(0, "Page 1: version 1 of 1", "illustration/ill-1", state="pending")
+        unclear = Item(1, "Page 2: version 1 of 1", "illustration/ill-2", state="unknown")
+        failed = Item(2, "Page 3: version 1 of 1", "illustration/ill-3", state="failed")
+        run = queue._runs[run_id]
+        assert item_view(run, waiting)["open"] is None
+        assert item_view(run, failed)["open"] is None
+        assert item_view(run, unclear)["open"] == {"step": "illustrations", "id": "ill-2"}
     finally:
         queue.close()
 

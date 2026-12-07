@@ -4,6 +4,9 @@
 import type { RunItem, JobRun } from './types'
 import { hrefFor } from './stores'
 
+/** Below this width the drawer covers the step instead of sitting beside it. */
+export const OVERLAY_QUERY = '(max-width: 1250px)'
+
 export type FilterId = 'running' | 'needs' | 'finished' | 'all'
 
 export const FILTERS: { id: FilterId; label: string }[] = [

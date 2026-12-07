@@ -53,7 +53,8 @@ test('a picture run in the activity drawer: pause, resume, cancel, and open an i
   await expect(timeline).toContainText('Cancelled by you')
   await expect(drawer.locator('.title .state')).toContainText('Cancelled')
   await drawer.getByRole('button', { name: /All runs/ }).click()
-  await drawer.getByRole('button', { name: /^Finished/ }).click() // the story and the plan are there too
+  // the run ended while its details were open: the list is now on Finished, with the focus on its row
+  await expect(drawer.getByRole('button', { name: /^Finished \(/ })).toHaveAttribute('aria-pressed', 'true')
   const cancelled = runs.getByRole('listitem').filter({ hasText: 'Cancelled' })
   await expect(cancelled).toHaveCount(1)
   await expect(page.getByRole('button', { name: /^Activity/ })).not.toContainText(/\d/) // nothing left to do
@@ -78,6 +79,13 @@ test('a picture run in the activity drawer: pause, resume, cancel, and open an i
   await expect(page.getByRole('dialog', { name: 'Review pictures' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog', { name: 'Review pictures' })).toBeHidden()
+  // in a narrow window the drawer covers the step, which is then out of reach of Tab (inert)
+  const mainInert = () => page.locator('main.main').evaluate((el) => (el as unknown as { inert: boolean }).inert)
+  expect(await mainInert()).toBe(false)
+  await page.setViewportSize({ width: 1100, height: 800 })
+  await expect.poll(mainInert).toBe(true)
+  await page.setViewportSize({ width: 1400, height: 900 })
+  await expect.poll(mainInert).toBe(false)
   await page.getByRole('complementary', { name: 'Activity' }).getByRole('button', { name: 'Close activity' }).click()
   await expect(page.getByRole('complementary', { name: 'Activity' })).toBeHidden()
 })

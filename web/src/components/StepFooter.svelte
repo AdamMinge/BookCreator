@@ -10,7 +10,7 @@
 </script>
 
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import { onMount, type Snippet } from 'svelte'
 
   // The bottom of every step, always in view: where the step stands, the other things that can be
   // done, and one primary button for the next thing to do ("Approve story", then "Continue to
@@ -33,9 +33,26 @@
     /** Shown under the buttons (an export's result). */
     children?: Snippet
   } = $props()
+
+  // The footer may wrap to two rows. It tells the page how tall it is (--footer-h), so that a
+  // control that takes the focus is scrolled clear of it, not under it.
+  let footer: HTMLElement
+  onMount(() => {
+    const root = document.documentElement
+    const tell = () => {
+      if (footer.offsetHeight > 0) root.style.setProperty('--footer-h', `${footer.offsetHeight}px`)
+    }
+    tell()
+    const watcher = new ResizeObserver(tell)
+    watcher.observe(footer)
+    return () => {
+      watcher.disconnect()
+      root.style.removeProperty('--footer-h')
+    }
+  })
 </script>
 
-<section class="step-footer" aria-label={label}>
+<section bind:this={footer} class="step-footer" aria-label={label}>
   <div class="row">
     <p class="status">
       {#if statusKind}

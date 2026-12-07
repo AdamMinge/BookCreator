@@ -43,9 +43,9 @@ const detailsOf = (run: JobRun, extra: Partial<RunDetails> = {}): RunDetails => 
   ],
   items: [
     { index: 0, label: 'Page 3, version 2', state: 'complete', error: null, open: { step: 'illustrations', id: 'ill-2' } },
-    { index: 1, label: 'Cover, version 1', state: 'failed', error: 'The picture was refused', open: { step: 'illustrations', id: 'ill-1' } },
+    { index: 1, label: 'Cover, version 1', state: 'failed', error: 'The picture was refused', open: null },
     { index: 2, label: 'Face of Max', state: 'unknown', error: 'long text', open: { step: 'characters', id: 'max' } },
-    { index: 3, label: 'Page 4, version 1', state: 'pending', error: null, open: null },
+    { index: 3, label: 'Page 4, version 1', state: 'pending', error: null, open: null }, // only made or unclear items have one
     { index: 4, label: 'Page 5, version 1', state: 'cancelled', error: null, open: null },
   ],
   ...extra,
@@ -236,6 +236,43 @@ describe('ActivityDrawer', () => {
       expect(screen.getByRole('button', { name: /All runs/ })).toBe(back) // the same view, not a new one
     })
 
+    it('going back finds the run again when it ended under another filter, and Esc then closes the drawer', async () => {
+      const opener = document.createElement('button')
+      opener.textContent = 'Activity'
+      document.body.append(opener)
+      opener.focus()
+      serve({ r1: detailsOf(base) })
+      const onclose = vi.fn(() => unmount())
+      const { unmount, rerender } = render(ActivityDrawer, props([base], { onclose }))
+      await userEvent.click(screen.getByRole('button', { name: /Illustrations/ })) // opened on Running
+      await screen.findByRole('list', { name: 'Timeline' })
+      const done: JobRun = { ...base, state: 'complete', done: 12, ended_at: at(9, 20), seq: 9 }
+      serve({ r1: detailsOf(done) })
+      await rerender(props([done], { onclose }))
+      await screen.findByText('15 min')
+      await userEvent.keyboard('{Escape}')
+      expect(screen.getByRole('list', { name: 'Runs' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Illustrations/ })).toHaveFocus() // the list moved to Finished with it
+      expect(screen.getByRole('button', { name: /^Finished \(/ })).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.keyboard('{Escape}')
+      expect(onclose).toHaveBeenCalledTimes(1)
+      expect(opener).toHaveFocus()
+      opener.remove()
+    })
+
+    it('keeps the keys in the drawer even when the run is in no list at all', async () => {
+      serve({ r1: detailsOf(base) })
+      const onclose = vi.fn()
+      const { rerender } = render(ActivityDrawer, props([base], { onclose }))
+      await userEvent.click(screen.getByRole('button', { name: /Illustrations/ }))
+      await screen.findByRole('list', { name: 'Timeline' })
+      await rerender(props([], { onclose })) // it is gone from the book's list
+      await userEvent.keyboard('{Escape}')
+      expect(screen.getByRole('complementary', { name: 'Activity' }).contains(document.activeElement)).toBe(true)
+      await userEvent.keyboard('{Escape}')
+      expect(onclose).toHaveBeenCalledTimes(1)
+    })
+
     it('says plainly when the run is gone', async () => {
       serve({ r1: new ApiError(404, 'No run r1 in this book.', { code: 'not_found' }) })
       render(ActivityDrawer, props([base]))
@@ -258,6 +295,15 @@ describe('ActivityDrawer', () => {
       await userEvent.keyboard('{Escape}')
       expect(onclose).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('leaves the focus where it is when it only reappears because it was left open', () => {
+    const page = document.createElement('button')
+    document.body.append(page)
+    page.focus()
+    render(ActivityDrawer, props([base], { takeFocus: false }))
+    expect(page).toHaveFocus()
+    page.remove()
   })
 
   it('focus moves into the drawer on open and back on close', async () => {

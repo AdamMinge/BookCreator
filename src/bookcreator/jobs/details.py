@@ -77,7 +77,11 @@ def _subject_step(run: Run) -> Literal["characters", "places"] | None:
 
 
 def _open(run: Run, item: Item) -> dict[str, str] | None:
-    """Where the picture of an item is: its illustration, or the card of its character or place."""
+    """Where the picture of an item is: its illustration, or the card of its character or place.
+    Only an item that was made, or may have been, has one: a waiting, failed or cancelled item has
+    no picture to go to."""
+    if item.state not in ("complete", "unknown"):
+        return None
     kind, _, rest = (item.target or "").partition("/")
     id_ = rest.partition("/")[0]
     if not id_:

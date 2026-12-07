@@ -41,3 +41,29 @@ describe('StepFooter', () => {
     expect(css).toMatch(/\.step-footer\s*{[^}]*position:\s*sticky[^}]*bottom:\s*0/)
   })
 })
+
+describe('StepFooter height', () => {
+  it('tells the page how tall it is (it may wrap to two rows), and forgets it when it goes', () => {
+    let notify: () => void = () => {}
+    const original = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        notify = callback
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver
+    try {
+      const { unmount } = render(StepFooter, { status: 'Ready', label: 'Approval' })
+      const footer = screen.getByRole('region', { name: 'Approval' })
+      Object.defineProperty(footer, 'offsetHeight', { configurable: true, value: 144 })
+      notify()
+      expect(document.documentElement.style.getPropertyValue('--footer-h')).toBe('144px')
+      unmount()
+      expect(document.documentElement.style.getPropertyValue('--footer-h')).toBe('')
+    } finally {
+      globalThis.ResizeObserver = original
+    }
+  })
+})

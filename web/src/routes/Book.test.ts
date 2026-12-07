@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JobRun } from '../lib/types'
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -235,7 +235,8 @@ describe('Book, answers that steps hand up', () => {
       serveBookOnly()
       render(Book, { id: 'moon-rabbit', step: 'places' })
       await screen.findByRole('link', { name: /Layout/ })
-      expect(document.querySelector('nav.crumbs')).toHaveClass('step-column', 'wide')
+      expect(document.querySelector('.crumbs-row .step-column')).toHaveClass('wide')
+      expect(document.querySelector('nav.crumbs')).not.toBeNull()
       expect(document.querySelector('.bottom .step-column')).toHaveClass('wide')
     })
   })
@@ -254,14 +255,14 @@ describe('Book, answers that steps hand up', () => {
     expect(/\.main\s*\{([^}]*)\}/.exec(source)?.[1]).not.toMatch(/display:\s*grid|gap:/)
   })
 
-  it('scrolls a focused control clear of the sticky footer', () => {
-    // jsdom does not lay anything out: the stylesheet says it. The footer is about 4.5rem tall (more
-    // with a result under its buttons); the scroll container leaves at least that much room.
+  it('scrolls a focused control clear of the sticky footer, as tall as it is', () => {
+    // jsdom does not lay anything out: the stylesheet says it. The footer tells its height through
+    // --footer-h (it may wrap to two rows); until it has, a footer of one row with room to spare.
     const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
     const main = /\.main\s*\{([^}]*)\}/.exec(source)?.[1] ?? ''
-    const padding = /scroll-padding-bottom:\s*([\d.]+)rem/.exec(main)
+    const padding = /scroll-padding-bottom:\s*calc\(var\(--footer-h,\s*([\d.]+)rem\)\s*\+\s*([\d.]+)rem\)/.exec(main)
     expect(padding).not.toBeNull()
-    expect(Number(padding?.[1])).toBeGreaterThanOrEqual(5)
+    expect(Number(padding?.[1]) + Number(padding?.[2])).toBeGreaterThanOrEqual(5)
   })
 
   describe('activity drawer', () => {
@@ -307,7 +308,7 @@ describe('Book, answers that steps hand up', () => {
       render(Book, { id: 'moon-rabbit', step: 'settings' })
       const button = await screen.findByRole('button', { name: /^Activity/ })
       expect(button).toHaveTextContent('2')
-      expect(button).toHaveAccessibleName('Activity 2')
+      expect(button).toHaveAccessibleName('Activity, 2 running or needing you')
     })
 
     it('has no count when there is nothing to do', async () => {
@@ -340,6 +341,63 @@ describe('Book, answers that steps hand up', () => {
       expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
     })
 
+    describe('over the step', () => {
+      const asNarrow = (matches: boolean) =>
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }))
+      afterEach(() => vi.unstubAllGlobals())
+      // (a browser reflects the property as the attribute; jsdom has neither, so either shows it)
+      const isInert = (el: Element | null) => (el as (Element & { inert?: boolean }) | null)?.inert === true || !!el?.hasAttribute('inert')
+      const covered = () => [document.querySelector('.crumbs-row'), screen.getByRole('main'), document.querySelector('.bottom')]
+
+      it('makes what the drawer covers inert, so that Tab and the screen reader do not go behind it', async () => {
+        asNarrow(true)
+        serve()
+        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        await userEvent.click(await screen.findByRole('button', { name: 'Activity' }))
+        for (const region of covered()) expect(isInert(region)).toBe(true)
+        expect(isInert(screen.getByRole('navigation', { name: 'Book steps' }).closest('.side'))).toBe(false) // the sidebar is not covered
+        expect(isInert(screen.getByRole('complementary', { name: 'Activity' }).parentElement)).toBe(false)
+        await userEvent.click(screen.getByRole('button', { name: 'Close activity' }))
+        for (const region of covered()) expect(isInert(region)).toBe(false)
+      })
+
+      it('leaves the page alone when the drawer sits beside it', async () => {
+        asNarrow(false)
+        serve()
+        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        await userEvent.click(await screen.findByRole('button', { name: 'Activity' }))
+        for (const region of covered()) expect(isInert(region)).toBe(false)
+      })
+    })
+
+    it('puts the header button beside the breadcrumb, not in it, and points at the drawer only while it exists', async () => {
+      serve()
+      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      const button = await screen.findByRole('button', { name: 'Activity' })
+      expect(screen.getByRole('navigation', { name: 'Breadcrumb' }).contains(button)).toBe(false)
+      expect(button).not.toHaveAttribute('aria-controls')
+      await userEvent.click(button)
+      expect(button).toHaveAttribute('aria-controls', screen.getByRole('complementary', { name: 'Activity' }).parentElement?.id)
+      expect(button.getAttribute('aria-controls')).toBeTruthy()
+    })
+
+    it('does not take the focus when the drawer is only there because it was left open', async () => {
+      serve()
+      window.localStorage.setItem('bookcreator.activity.open', 'true')
+      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      const drawer = await screen.findByRole('complementary', { name: 'Activity' })
+      expect(drawer.contains(document.activeElement)).toBe(false)
+      await userEvent.click(screen.getByRole('button', { name: 'Close activity' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Activity' }))
+      expect(screen.getByRole('complementary', { name: 'Activity' }).contains(document.activeElement)).toBe(true) // asked for: it takes it
+    })
+
+    it('keeps the focus ring of the header button inside the row that holds it', () => {
+      const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
+      const row = /\.crumbs-row\s*\{([^}]*)\}/.exec(source)?.[1] ?? ''
+      expect(Number(/padding:[^;]*\s([\d.]+)rem;/.exec(row)?.[1])).toBeGreaterThanOrEqual(0.4) // bottom padding: 3px ring + 2px offset
+    })
+
     it('leaves the bar to its own component, and holds the same gutter above and below the step', () => {
       const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
       expect(source).not.toMatch(/:global\(\.(bar|runs-wrap)/)
@@ -352,7 +410,7 @@ describe('Book, answers that steps hand up', () => {
 
     it('puts the drawer over the step in a narrow window, which an absolute box does with its grid place reset', () => {
       const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
-      const narrow = /@media \(max-width: 1100px\)\s*\{([\s\S]*?)\n  \}\n/.exec(source)?.[1] ?? ''
+      const narrow = /@media \(max-width: 1250px\)\s*\{([\s\S]*?)\n  \}\n/.exec(source)?.[1] ?? ''
       const slot = /\.drawer-slot\s*\{([^}]*)\}/.exec(narrow)?.[1] ?? ''
       expect(slot).toMatch(/position:\s*absolute/)
       expect(slot).toMatch(/grid-column:\s*auto/) // else the box has the width of the grid column it left
@@ -376,7 +434,7 @@ describe('Book, answers that steps hand up', () => {
     render(App)
     await waitFor(() => expect(window.location.hash).toMatch(/#\/book\/moon-rabbit\/\w+/))
     await new Promise((r) => setTimeout(r, 150))
-    expect(await screen.findByRole('button', { name: 'Activity 1' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Activity, 1 running or needing you' })).toBeInTheDocument()
     expect(vi.mocked(api.get).mock.calls.filter(([p]) => p === '/books/moon-rabbit')).toHaveLength(1) // and the book is not asked for again
   })
 })

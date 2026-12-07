@@ -3,7 +3,7 @@
   import ActivityDrawer from '../components/ActivityDrawer.svelte'
   import ActivityPanel from '../components/ActivityPanel.svelte'
   import Sidebar from '../components/Sidebar.svelte'
-  import { attentionCount, readOpen, writeOpen } from '../lib/activity'
+  import { attentionCount, OVERLAY_QUERY, readOpen, writeOpen } from '../lib/activity'
   import { api, ApiError } from '../lib/api'
   import { message } from '../lib/errors'
   import { jobRequest, watchJobs } from '../lib/jobs'
@@ -29,10 +29,25 @@
   let activityOpen = $state(readOpen())
   const attention = $derived(attentionCount(runs))
   let activityButton = $state<HTMLButtonElement | undefined>()
+  // Opened by the author (not just remembered): the drawer then takes the focus.
+  let activityAsked = $state(false)
   function showActivity(open: boolean): void {
     activityOpen = open
+    activityAsked = open
     writeOpen(open)
   }
+  // Over a narrow window the drawer covers the breadcrumb, the step and the bar: they are inert
+  // then, so that Tab and the screen reader do not go behind it. Beside the step they are not.
+  let overlay = $state(false)
+  onMount(() => {
+    const query = window.matchMedia?.(OVERLAY_QUERY)
+    if (!query) return
+    overlay = query.matches
+    const change = (event: MediaQueryListEvent) => (overlay = event.matches)
+    query.addEventListener('change', change)
+    return () => query.removeEventListener('change', change)
+  })
+  const covered = $derived(overlay && activityOpen)
   /** Closing hands the focus back to what opened the drawer; when that is gone (the drawer was
    * left open last time), to the header button. */
   async function closeActivity(): Promise<void> {
@@ -148,28 +163,31 @@
     <aside class="side">
       <Sidebar bookId={id} step={current} {book} {stepStatus} />
     </aside>
-    <div class="crumbs-row">
-      <nav class="crumbs step-column" class:wide aria-label="Breadcrumb">
+    <div class="crumbs-row" inert={covered}>
+      <div class="step-column head-line" class:wide>
+      <nav class="crumbs" aria-label="Breadcrumb">
         <a href="#/">Library</a>
         <span aria-hidden="true">›</span>
         <span class="book-title"><strong title={book.spec.title}>{book.spec.title}</strong></span>
         {#if book.state.test_mode}
           <span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span>
         {/if}
-        <button
-          type="button"
-          bind:this={activityButton}
-          class="btn small activity-button"
-          aria-expanded={activityOpen}
-          aria-controls="activity-drawer"
-          onclick={() => showActivity(!activityOpen)}
-        >
-          Activity
-          {#if attention > 0}<span class="badge count" title="{attention} running or needing you">{attention}</span>{/if}
-        </button>
       </nav>
+      <button
+        type="button"
+        bind:this={activityButton}
+        class="btn small activity-button"
+        aria-label={attention > 0 ? `Activity, ${attention} running or needing you` : 'Activity'}
+        aria-expanded={activityOpen}
+        aria-controls={activityOpen ? 'activity-drawer' : undefined}
+        onclick={() => showActivity(!activityOpen)}
+      >
+        Activity
+        {#if attention > 0}<span class="badge count" aria-hidden="true">{attention}</span>{/if}
+      </button>
+      </div>
     </div>
-    <main class="main">
+    <main class="main" inert={covered}>
       <div class="step-column" class:wide>
         {#if book.read_only}
           <div class="banner warning read-only" role="status">
@@ -240,14 +258,14 @@
         {/if}
       </div>
     </main>
-    <div class="bottom">
+    <div class="bottom" inert={covered}>
       <div class="step-column" class:wide>
         <ActivityPanel {runs} onaction={jobAction} error={jobError} open={activityOpen} ontoggle={() => showActivity(!activityOpen)} />
       </div>
     </div>
     {#if activityOpen}
       <div class="drawer-slot" id="activity-drawer">
-        <ActivityDrawer bookId={id} {runs} onaction={jobAction} onclose={closeActivity} />
+        <ActivityDrawer bookId={id} {runs} onaction={jobAction} onclose={closeActivity} takeFocus={activityAsked} />
       </div>
     {/if}
   {/if}
@@ -295,13 +313,21 @@
   /* The breadcrumb, the step and the activity bar share one gutter and one centred column. */
   .crumbs-row {
     grid-column: 2;
-    padding: 0.7rem var(--gutter) 0.25rem;
+    /* room under the button for its focus ring (3px and 2px offset): the row clips what is outside */
+    padding: 0.7rem var(--gutter) 0.4rem;
     min-width: 0;
     /* the same gutter as the step's scrollbar takes (see .main), so the three stay in line */
     overflow: hidden;
     scrollbar-gutter: stable;
   }
+  .head-line {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+  }
   .crumbs {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 0.5rem;
@@ -332,7 +358,7 @@
     scrollbar-gutter: stable;
     /* The step's footer is sticky at the bottom: a control that takes the focus is scrolled clear
        of it, not left under it (WCAG 2.4.11). A little more than the footer's height. */
-    scroll-padding-bottom: 7rem;
+    scroll-padding-bottom: calc(var(--footer-h, 5.5rem) + 1.5rem);
     padding: 1rem var(--gutter) 0;
   }
   /* the banner sits in the column, above the step: the space the old grid gap gave it */
@@ -364,7 +390,13 @@
     .crumbs-row {
       padding-top: 0.6rem;
     }
-    /* Too narrow for both: the drawer covers the step, the sidebar stays. */
+    .main {
+      padding-top: 0.75rem;
+    }
+  }
+  /* Too narrow for the step and the drawer side by side: the drawer covers the step, the sidebar
+     stays. (Its grid place is reset: an absolute box would keep the width of the column it left.) */
+  @media (max-width: 1250px) {
     .workspace.with-activity {
       grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
     }
@@ -374,9 +406,6 @@
       position: absolute;
       inset: 0 0 0 var(--sidebar-w);
       z-index: 5;
-    }
-    .main {
-      padding-top: 0.75rem;
     }
   }
   /* Very narrow: numbers only. */

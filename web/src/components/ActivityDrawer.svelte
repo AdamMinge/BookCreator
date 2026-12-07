@@ -7,10 +7,12 @@
     firstFilter,
     formatTime,
     hasUnclear,
+    groupOf,
     inFilter,
     isGoing,
     ITEM_WORDS,
     openHref,
+    OVERLAY_QUERY,
     RUN_WORDS,
     type FilterId,
   } from '../lib/activity'
@@ -28,6 +30,7 @@
     onaction,
     onclose,
     initialFilter,
+    takeFocus = true,
   }: {
     bookId: string
     runs: JobRun[]
@@ -35,6 +38,9 @@
     onclose: () => void
     /** Where it starts (default: what is going, else what needs the author, else everything). */
     initialFilter?: FilterId
+    /** Move the focus into the drawer when it appears (the author opened it). Not when it is only
+     * there because it was left open. */
+    takeFocus?: boolean
   } = $props()
 
   // svelte-ignore state_referenced_locally
@@ -100,10 +106,13 @@
 
   async function back(): Promise<void> {
     const id = selectedId
+    const run = runs.find((r) => r.run_id === id)
     selectedId = null
     sync.answered()
+    // the run may have ended while it was open, and so be in another list than the one shown
+    if (run && !inFilter(filter, run)) filter = groupOf(run)
     await tick()
-    region.querySelector<HTMLElement>(`[data-run="${id}"]`)?.focus()
+    ;(region.querySelector<HTMLElement>(`[data-run="${id}"]`) ?? heading).focus()
   }
 
   function keydown(event: KeyboardEvent): void {
@@ -113,7 +122,7 @@
     else onclose()
   }
 
-  const overlay = () => window.matchMedia?.('(max-width: 1100px)').matches ?? false
+  const overlay = () => window.matchMedia?.(OVERLAY_QUERY).matches ?? false
 
   /** An item's "Open": to its picture or card. Where the address already says so, the step is left
    * for a moment first, so that it takes the focus anew (the picture may have been closed since).
@@ -133,7 +142,7 @@
 
   onMount(() => {
     const before = document.activeElement as HTMLElement | null
-    heading.focus()
+    if (takeFocus) heading.focus()
     return () => {
       if (before?.isConnected) before.focus()
     }

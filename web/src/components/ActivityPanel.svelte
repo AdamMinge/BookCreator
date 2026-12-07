@@ -71,8 +71,10 @@
 <section class="activity" aria-label="Activity summary">
   <div class="bar">
     <p class="notice" aria-live="polite" data-testid="activity-notice">{#if notice}{notice}{/if}</p>
-    <p class="line" aria-live="polite">
-      {#if lead}
+    <p class="line" class:gone={!!notice} aria-live="polite">
+      {#if notice}
+        <!-- the notice has the bar for a moment -->
+      {:else if lead}
         <strong>{lead.label}</strong>
         {#if isGoing(lead)}
           <span>{lead.done} of {lead.total} done</span>
@@ -83,7 +85,7 @@
           {#if lead.error}<span class="error current">{lead.error}</span>{/if}
         {/if}
         {#if others > 0}<span class="muted">{' · '}{others} more</span>{/if}
-      {:else if !notice}
+      {:else}
         <span class="muted">Nothing is running.</span>
       {/if}
     </p>
@@ -110,12 +112,18 @@
     min-width: 0;
   }
   .notice {
+    flex: 1;
+    min-width: 0;
     margin: 0;
     font-size: 0.9rem;
     font-weight: 650;
     color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .notice:empty {
+  .notice:empty,
+  .line.gone {
     display: none;
   }
   .line {
@@ -128,11 +136,28 @@
     white-space: nowrap;
     overflow: hidden;
     font-size: 0.9rem;
+    container-type: inline-size;
   }
-  .current {
+  .line > * {
+    flex: none;
+  }
+  /* what gives way when the line is short does so with an ellipsis, never mid-word */
+  .line > strong,
+  .line > .current {
+    flex: 0 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
+  }
+  /* a stump of an error says nothing: the badge says it */
+  @container (max-width: 34rem) {
+    .current {
+      display: none;
+    }
+  }
+  /* the last button's text ends at the column's edge, not its padding and border */
+  .toggle {
+    margin-inline-end: calc(-0.6rem - 1px);
   }
   .tools {
     display: flex;
