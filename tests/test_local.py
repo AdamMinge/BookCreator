@@ -252,8 +252,8 @@ def test_approved_references_passed_in_order_with_labels(tmp_path):
         assert LOCAL_ROLES == ("canonical", "face")  # one full design and one face per character
         assert roles == [("max", "canonical"), ("max", "face"), ("leo", "canonical"), ("leo", "face")]
         assert (
-            "Reference image 1: max — approved design; Reference image 2: max — face; "
-            "Reference image 3: leo — approved design; Reference image 4: leo — face."
+            "Reference image 1: Max, the person — approved design; Reference image 2: Max, the person — face; "
+            "Reference image 3: Leo, the animal — approved design; Reference image 4: Leo, the animal — face."
         ) in request.prompt
         local_capabilities(ENGINE_ID).check(request, request.options["kinds"])
 

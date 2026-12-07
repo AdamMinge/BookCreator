@@ -2,12 +2,15 @@
 
 Character consistency is the top priority: a scene request carries every present character's
 approved reference images, labeled by character and role in the prompt, and raises `BookError`
-instead of leaving any of them out.
+instead of leaving any of them out. Every prompt names each character with what it is (a person,
+a golden retriever dog, ...), and a scene or cover says exactly who is in it. Everything is said
+as what we want, never as what we do not: the local engine ignores negative wording.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 
 from bookcreator.core.models import BookSpec, Character, Place
@@ -39,6 +42,8 @@ _FIGURE_RULES = (
     "background, no scenery. No character sheet, no multiple poses, no turnaround, no extra "
     "views, no props."
 )
+# A real animal wears nothing, so it has no outfit to show.
+_ANIMAL_FIGURE_RULES = _FIGURE_RULES.replace(", with the full outfit visible,", ",")
 
 
 def aspect_size(aspect: float, provider: str, edge: int = 1024) -> tuple[int, int]:
@@ -63,6 +68,129 @@ def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
     return aspect_size(aspect, _provider(spec), *([edge] if edge else []))
 
 
+# ------------------------------------------------------- what a character is
+
+_KIND_NOUNS = {"human": "a person", "animal": "an animal"}
+# Where the "what it is" part of `looks` ends: a punctuation mark, or a word that starts the
+# details ("A golden retriever dog | with a soft golden coat").
+_WHAT_ENDS = re.compile(
+    r"[,.;:!?()\[\]\u2013\u2014]| - |\s(?:with|who|that|which|whose|wearing|dressed|in|on|of|"
+    r"having|named|called|from)\b",
+    re.IGNORECASE,
+)
+# Leading words that say how old, big or cheerful it is, not what it is.
+_NOT_WHAT = frozenset(
+    "young younger little small tiny big large huge old older elderly tall short slim slender "
+    "thin chubby plump cute sweet happy cheerful friendly playful curious brave shy gentle kind "
+    "lively energetic fluffy adorable lovely beautiful pretty".split()
+)
+_WHAT_WORDS = 4  # at most this many words, the last ones: an English noun phrase ends in its noun
+
+
+def _article(word: str) -> str:
+    return "an" if word[:1].lower() in "aeiou" else "a"
+
+
+def what_it_is(character: Character) -> str:
+    """A short noun phrase for what `character` is: "a golden retriever dog", "a girl".
+
+    Read from the first words of `looks`, which by design starts by saying what it is ("A young
+    golden retriever dog with ..."): an optional leading "<name> is " is skipped; the text must
+    then start with "a", "an" or "the" (anything else says nothing reliable about what it is);
+    it is cut at the first punctuation mark or detail word (with, who, that, wearing, in, of,
+    ...); leading words of age, size or mood (young, little, cheerful, "seven-year-old", ...) are
+    dropped; and at most the last 4 words are kept. The article is kept when nothing was dropped
+    ("a unicorn"), else chosen by the first letter. Without a usable `looks`: "a person" for a
+    human, "an animal" for an animal, "a character" otherwise."""
+    fallback = _KIND_NOUNS.get(character.kind, "a character")
+    text = " ".join(character.looks.split())
+    if character.name and text.lower().startswith(f"{character.name.lower()} is "):
+        text = text[len(character.name) + 4 :]
+    article, _, rest = text.partition(" ")
+    article = article.lower()
+    if article not in ("a", "an", "the"):
+        return fallback
+    words = _WHAT_ENDS.split(rest, maxsplit=1)[0].lower().split()
+    kept = list(words)
+    while kept and (kept[0] in _NOT_WHAT or kept[0].endswith(("-old", "-aged"))):
+        kept.pop(0)
+    kept = kept[-_WHAT_WORDS:]
+    if not kept:
+        return fallback
+    if kept != words or article == "the":
+        article = _article(kept[0])
+    return f"{article} {' '.join(kept)}"
+
+
+def _bare(what: str) -> str:
+    """`what` without its article: "golden retriever dog"."""
+    return what.partition(" ")[2] or what
+
+
+def _noun(character: Character) -> str:
+    """The last word of what it is, its noun: "dog", "person"."""
+    return what_it_is(character).rsplit(" ", 1)[-1]
+
+
+def drawn_as(character: Character) -> str:
+    """How to draw `character`, said to the picture model after its name: what it is, then its
+    `looks` ("a golden retriever dog: A young golden retriever dog with ..."), or its description
+    when `looks` is empty."""
+    what = what_it_is(character)
+    text = " ".join(_plain(character.looks or character.description).split())
+    return f"{what}: {text}" if text else what
+
+
+def _real_animal(character: Character) -> bool:
+    return character.kind == "animal" and character.animal_body == "real"
+
+
+def _body_line(character: Character) -> str:
+    """"Ruby is a real dog: on four legs, ..." for a real animal; nothing for anyone else."""
+    if not _real_animal(character):
+        return ""
+    noun = _noun(character)
+    return (
+        f"{character.name} is a real {_bare(what_it_is(character))}: on four legs, with "
+        f"{_article(noun)} {noun}'s head, body and paws, and no clothes."
+    )
+
+
+def _label(character: Character) -> str:
+    """How a reference image names its character: "Ruby, the dog"."""
+    return f"{character.name}, the {_noun(character)}"
+
+
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _cast_line(characters: list[Character]) -> str:
+    """Exactly who is in the picture, and who of them is a person, said as what is there."""
+    if not characters:
+        return "There are no characters and no people in this picture."
+    count = len(characters)
+    who = _and([f"{c.name} ({what_it_is(c)})" for c in characters])
+    line = f"Exactly {count} character{'s' if count > 1 else ''} in this picture: {who}."
+    people = [c.name for c in characters if c.kind == "human"]
+    if not people:
+        return f"{line} There are no people in this picture."
+    if len(people) == 1:
+        return f"{line} {people[0]} is the only person in it."
+    return f"{line} {_and(people)} are the only people in it."
+
+
+def _names_for_ids(text: str, characters: list[Character]) -> str:
+    """`text` with each character's id, as a whole word in any case, replaced by its name (older
+    plans name characters by id: "ruby runs" becomes "Ruby runs"; "maximum" keeps its "max")."""
+    names = {c.id: c.name for c in characters}
+    if not names:
+        return text
+    ids = "|".join(re.escape(i) for i in sorted(names, key=len, reverse=True))
+    pattern = re.compile(rf"(?<![\w-])({ids})(?![\w-])", re.IGNORECASE)
+    return pattern.sub(lambda m: names[m.group(1).lower()], text)
+
+
 # --------------------------------------------------------------------- helpers
 
 
@@ -84,12 +212,18 @@ def _style_line(spec: BookSpec, provider: str) -> str:
     return f"Art style: {text}" if text else ""
 
 
-def _reference_line(references: list[Reference], labels: dict[str, str] | None = None) -> str:
-    """"Reference image 1: max — face; ...". `labels` words a role differently for these
-    references (a place's photo is a photo of the real place, not of a person)."""
-    labels = labels or {}
+def _reference_line(
+    references: list[Reference],
+    labels: dict[str, str] | None = None,
+    names: dict[str, str] | None = None,
+) -> str:
+    """"Reference image 1: Max, the person — face; ...". `labels` words a role differently for
+    these references (a place's photo is a photo of the real place, not of a person); `names`
+    gives the words for a subject id (characters: "Ruby, the dog"); others show their id."""
+    labels, names = labels or {}, names or {}
     items = [
-        f"Reference image {i}: {ref.character_id} — {labels.get(ref.role) or _role_label(ref.role)}"
+        f"Reference image {i}: {names.get(ref.character_id, ref.character_id)} — "
+        f"{labels.get(ref.role) or _role_label(ref.role)}"
         for i, ref in enumerate(references, 1)
     ]
     return "; ".join(items) + "."
@@ -131,16 +265,16 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
     ]
     width, height = _size(spec, 2 / 3)
 
+    outfit = _outfit_text(character, character.default_outfit)
     lines = [
         _style_line(spec, provider),
-        f"Character design of {character.name} ({character.kind})"
-        + (f": {character.description}" if character.description else ""),
-        f"Outfit ({character.default_outfit}): {_outfit_text(character, character.default_outfit)}",
-        _FIGURE_RULES,
+        f"Character design of {character.name}, {drawn_as(character)}.",
+        _body_line(character) or f"Outfit ({character.default_outfit}): {outfit}",
+        _ANIMAL_FIGURE_RULES if _real_animal(character) else _FIGURE_RULES,
     ]
     if photos:
         lines += [
-            _reference_line(photos),
+            _reference_line(photos, names={character.id: _label(character)}),
             "Use the photos only to capture the real face, hair and build; do not copy their "
             "background, clothes or pose.",
         ]
@@ -233,12 +367,18 @@ def view_request(
     brief = _VIEW_BRIEFS.get(role, f"the {_role_label(role)} view")
     width, height = _size(spec, 1.0 if role == "face" else 2 / 3)
 
+    outfit = _outfit_text(character, character.default_outfit)
+    same = (
+        "face, body and colours"
+        if _real_animal(character)
+        else "face, hair, body, colours and outfit"
+    )
     lines = [
         _style_line(spec, provider),
-        _reference_line([reference]),
-        f"Draw {character.name} ({character.kind}): {brief}. It must be exactly the character in "
-        "Reference image 1: same face, hair, body, colours and outfit.",
-        f"Outfit ({character.default_outfit}): {_outfit_text(character, character.default_outfit)}",
+        _reference_line([reference], names={character.id: _label(character)}),
+        f"Draw {character.name}, {drawn_as(character)}.",
+        f"Show {brief}. It must be exactly the character in Reference image 1: same {same}.",
+        _body_line(character) or f"Outfit ({character.default_outfit}): {outfit}",
         "Draw ONE single figure only, on a plain light grey background, no scenery; no "
         "character sheet, no multiple poses, no props.",
     ]
@@ -396,8 +536,9 @@ def scene_request(
     changes: set[str] = set()  # characters wearing something other than their default outfit
     done: set[str] = set()
     for character, outfit_text, outfit in members:
-        # The references show the default outfit, so any other outfit is a change of clothes.
-        changed = outfit != character.default_outfit
+        # The references show the default outfit, so any other outfit is a change of clothes;
+        # a real animal wears nothing at all.
+        changed = outfit != character.default_outfit and not _real_animal(character)
         if changed:
             changes.add(character.id)
         wearing = (
@@ -406,8 +547,8 @@ def scene_request(
             else f"Wearing ({outfit})"
         )
         described.append(
-            f"- {character.id} ({character.name}, {character.kind}): {character.description}. "
-            f"{wearing}: {outfit_text}"
+            f"- {character.name} — {drawn_as(character)}. "
+            + (_body_line(character) or f"{wearing}: {outfit_text}")
         )
         if character.id in done:
             continue
@@ -428,9 +569,19 @@ def scene_request(
         framing = "A calm back-cover illustration with open space"
     else:
         framing = "A picture-book scene"
-    lines = [_style_line(spec, provider), f"{framing}: {illustration.description}"]
+    cast = list({c.id: c for c, _, _ in members}.values())  # each character once, in order
+    lines = [
+        _style_line(spec, provider),
+        f"{framing}: {_names_for_ids(illustration.description, cast)}",
+        _cast_line(cast),
+    ]
     if described:
-        lines += ["Characters in this picture:", *described, _reference_line(character_references)]
+        names = {c.id: _label(c) for c in cast}
+        lines += [
+            "Characters in this picture:",
+            *described,
+            _reference_line(character_references, names=names),
+        ]
         if changes:
             lines.append(
                 "Each character must have the same face, body and identity as in its own "

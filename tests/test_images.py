@@ -38,8 +38,10 @@ from bookcreator.images.prompts import (
     NO_TEXT,
     aspect_size,
     design_request,
+    drawn_as,
     scene_request,
     view_request,
+    what_it_is,
 )
 from bookcreator.presets.loader import list_formats, list_styles
 
@@ -428,10 +430,11 @@ def test_scene_request_includes_every_cast_member_labeled(store):
     for ref in request.references:
         assert Path(ref.path).is_absolute() and ref.sha256 == sha256_file(Path(ref.path))
     p = request.prompt
-    assert "Reference image 1: max — face; Reference image 2: max — full body;" in p
-    assert "Reference image 4: leo — face" in p and "Reference image 6: leo — three-quarter view" in p
-    assert "max (Max, human): A tall boy with red hair" in p and "blue pyjamas" in p
-    assert "leo (Leo, animal): A small yellow dog" in p and "Max and Leo splash in a puddle" in p
+    assert "Reference image 1: Max, the person — face; Reference image 2: Max, the person — full body;" in p
+    assert "Reference image 4: Leo, the animal — face" in p
+    assert "Reference image 6: Leo, the animal — three-quarter view" in p
+    assert "- Max — a person: A tall boy with red hair" in p and "blue pyjamas" in p
+    assert "- Leo — an animal: A small yellow dog" in p and "Max and Leo splash in a puddle" in p
     assert p.endswith(NO_TEXT)
     assert request.operation == "scene" and (request.width, request.height) == (1536, 1024)
     assert request.options["fingerprint"] == illustration_fingerprint(store, "ill-both")
@@ -529,7 +532,7 @@ def test_photos_not_sent_to_openai_without_opt_in(tmp_path):
     with photo_store(tmp_path / "b", "openai", use_photos_with_openai=True) as store:
         request = design_request(store.spec, store, "max")
         assert [(r.character_id, r.role) for r in request.references] == [("max", "photo")]
-        assert "Reference image 1: max — photo of the real person" in request.prompt
+        assert "Reference image 1: Max, the person — photo of the real person" in request.prompt
         assert request.prompt.endswith(NO_TEXT)
     with photo_store(tmp_path / "c", "local") as store:  # local never leaves the machine
         assert len(design_request(store.spec, store, "max").references) == 1
@@ -544,7 +547,7 @@ def test_view_request_only_canonical_reference(store, tmp_path):
     ref = request.references[0]
     assert (ref.character_id, ref.role) == ("max", "canonical")
     assert ref.path == str(store.path(candidate.path)) and ref.sha256 == candidate.fingerprint
-    assert "Reference image 1: max — approved design" in request.prompt
+    assert "Reference image 1: Max, the person — approved design" in request.prompt
     assert "whole body" in request.prompt and "ONE single figure" in request.prompt
     assert request.prompt.endswith(NO_TEXT) and request.operation == "view"
     assert request.options["role"] == "body"
@@ -584,7 +587,8 @@ def test_aspect_size():
 def test_scene_prompt_calls_a_non_default_outfit_a_change_of_clothes(store):
     prompt = scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS).prompt  # Max in pyjamas, Leo as usual
     assert "Wearing (pj), a change of clothes from the reference images: blue pyjamas" in prompt
-    assert "Wearing (everyday): " in prompt  # Leo keeps the outfit of his references
+    leo = next(line for line in prompt.splitlines() if line.startswith("- Leo"))
+    assert "change of clothes" not in leo  # Leo (a real animal, in no clothes) is as in his references
     assert "same face, body and identity" in prompt
     # no longer demands the references' outfit from a character who is wearing something else
     assert "colours and outfit" not in prompt
@@ -606,3 +610,224 @@ def test_the_wording_is_provider_neutral_and_the_fingerprints_do_not_move(store,
     for request in (openai, local):
         assert "plain light grey background, no scenery" in request.prompt
         assert "light background" not in request.prompt.replace("light grey background", "")
+
+
+# ------------------------------------------- the cast: names, what each one is, nobody else
+
+RUBY_LOOKS = "A golden retriever dog with a golden coat"
+
+
+def wr_spec(tmp_path, provider="openai", ruby_body="real", places=()) -> BookSpec:
+    """Wika (a human, with a Polish description and no `looks`), Ruby (an animal with `looks`)
+    and Max (a human whose id is a word inside "maximum")."""
+    spec = make_spec(tmp_path, provider)
+    return spec.model_copy(update={
+        "characters": [
+            Character(id="wika", name="Wika", description="Dziewczynka z warkoczykami",
+                      outfits={"everyday": "a yellow raincoat"}),
+            Character(id="ruby", name="Ruby", kind="animal", description="Dog Girl - Golden Retriever",
+                      looks=RUBY_LOOKS, animal_body=ruby_body, outfits={"everyday": "a red scarf"}),
+            Character(id="max", name="Max", description="A tall boy with red hair"),
+        ],
+        "places": list(places),
+    })  # fmt: skip
+
+
+def wr_plan(*extra: Illustration) -> PagePlan:
+    def ill(iid, description, *ids, kind="scene"):
+        return Illustration(id=iid, kind=kind, description=description, aspect_ratio=1.0,
+                            cast=[CastMember(character_id=c, outfit="everyday") for c in ids])  # fmt: skip
+
+    illustrations = [
+        ill("both", "wika and ruby slide down together, laughing", "wika", "ruby"),
+        ill("dog", "ruby sniffs the flowers by wika's swing", "ruby"),
+        ill("nobody", "An empty meadow"),
+        ill("speed", "ruby runs to maximum speed past Max and RUBY", "ruby", "max"),
+        ill("cover", "wika hugs ruby", "wika", "ruby", kind="cover"),
+        *extra,
+    ]
+    pages = [
+        Page(id=f"pg{n}", template="image_above_text",
+             panels=[Panel(id=f"pn{n}", beat_ids=[f"b{n}"], illustration_id=i.id)])
+        for n, i in enumerate(illustrations, 1)
+    ]  # fmt: skip
+    return PagePlan(pages=pages, illustrations=illustrations)
+
+
+@pytest.fixture
+def wr(tmp_path):
+    s = BookStore.create(tmp_path / "wr-book", wr_spec(tmp_path))
+    s.save_revision("plan", wr_plan())
+    for cid in ("wika", "ruby", "max"):
+        approve(s, cid)
+    yield s
+    s.close()
+
+
+def wr_prompt(store, iid) -> str:
+    return scene_request(store.spec, store, iid, capabilities=OPENAI_CAPS).prompt
+
+
+def test_what_it_is_reads_the_first_words_of_looks_and_falls_back_to_the_kind():
+    def c(kind="human", looks="", name="Ruby"):
+        return Character(id="c", name=name, kind=kind, looks=looks)
+
+    assert what_it_is(c("animal", "A young golden retriever dog with a soft wavy golden coat")) == (
+        "a golden retriever dog"
+    )
+    assert what_it_is(c("animal", RUBY_LOOKS)) == "a golden retriever dog"
+    assert what_it_is(c(looks="A seven-year-old girl, small for her age, with two braids.")) == "a girl"
+    assert what_it_is(c(looks="A tall slender woman in a long coat")) == "a woman"
+    assert what_it_is(c("animal", "An orange cat; a white tip on its tail")) == "an orange cat"
+    assert what_it_is(c("animal", "Ruby is a fluffy little puppy who loves sticks")) == "a puppy"
+    assert what_it_is(c("other", "A unicorn of shining silver")) == "a unicorn"  # the article is kept
+    # Looks that do not start like "a ..." say nothing reliable about what it is: the kind says it.
+    assert what_it_is(c("animal", "Golden fur, floppy ears and a red collar.")) == "an animal"
+    assert what_it_is(c(looks="Has two braids and a yellow raincoat")) == "a person"
+    assert what_it_is(c("human")) == "a person"
+    assert what_it_is(c("animal")) == "an animal"
+    assert what_it_is(c("other")) == "a character"
+    # A long run of words before the first break keeps only its last few (the noun ends it).
+    long = "A cheerful round-faced freckled red-haired curly little girl wearing a hat"
+    assert what_it_is(c(looks=long)) == "a red-haired curly little girl"
+
+
+def test_drawn_as_puts_what_it_is_before_the_looks_and_falls_back_to_the_description():
+    ruby = Character(id="ruby", name="Ruby", kind="animal", description="Pies", looks=RUBY_LOOKS + ".")
+    assert drawn_as(ruby) == f"a golden retriever dog: {RUBY_LOOKS}"
+    plain = Character(id="wika", name="Wika", description="Dziewczynka z warkoczykami.")
+    assert drawn_as(plain) == "a person: Dziewczynka z warkoczykami"
+    assert drawn_as(Character(id="x", name="X", kind="other")) == "a character"
+
+
+def test_scene_prompt_introduces_characters_by_name_and_what_they_are(wr):
+    p = wr_prompt(wr, "both")
+    assert f"- Ruby — a golden retriever dog: {RUBY_LOOKS}." in p
+    assert "- Wika — a person: Dziewczynka z warkoczykami." in p  # no looks: the description
+    assert "- ruby (Ruby, animal)" not in p and "(Ruby, animal)" not in p and "(Wika, human)" not in p
+
+
+def test_scene_prompt_states_exact_cast(wr):
+    p = wr_prompt(wr, "both")
+    assert (
+        "Exactly 2 characters in this picture: Wika (a person) and Ruby (a golden retriever dog). "
+        "Wika is the only person in it."
+    ) in p
+    dog = wr_prompt(wr, "dog")
+    assert "Exactly 1 character in this picture: Ruby (a golden retriever dog)." in dog
+    assert "There are no people in this picture." in dog and "only person" not in dog
+    nobody = wr_prompt(wr, "nobody")
+    assert "There are no characters and no people in this picture." in nobody
+    assert "Exactly" not in nobody
+    # covers and back covers follow the same rules
+    assert "Exactly 2 characters in this picture" in wr_prompt(wr, "cover")
+    # two people
+    spec = wr.spec.model_copy(deep=True)
+    wr.save_revision("plan", wr_plan(Illustration(
+        id="three", description="all three", aspect_ratio=1.0,
+        cast=[CastMember(character_id=c, outfit="everyday") for c in ("wika", "max", "ruby")],
+    )))  # fmt: skip
+    three = scene_request(spec, wr, "three", capabilities=OPENAI_CAPS).prompt
+    assert "Exactly 3 characters in this picture: Wika (a person), Max (a person) and Ruby" in three
+    assert "Wika and Max are the only people in it." in three
+
+
+def test_real_animal_line(wr, tmp_path):
+    p = wr_prompt(wr, "both")
+    line = next(line for line in p.splitlines() if line.startswith("- Ruby"))
+    assert (
+        "Ruby is a real golden retriever dog: on four legs, with a dog's head, body and paws, "
+        "and no clothes."
+    ) in line
+    assert "Wearing" not in line and "a red scarf" not in line  # a real animal wears nothing
+    assert "Wearing (everyday): a yellow raincoat" in p  # Wika keeps her outfit line
+
+    with BookStore.create(tmp_path / "storybook", wr_spec(tmp_path, ruby_body="storybook")) as s:
+        s.save_revision("plan", wr_plan())
+        for cid in ("wika", "ruby", "max"):
+            approve(s, cid)
+        story = wr_prompt(s, "both")
+    assert "Ruby is a real" not in story and "on four legs" not in story and "no clothes" not in story
+    assert f"- Ruby — a golden retriever dog: {RUBY_LOOKS}. Wearing (everyday): a red scarf" in story
+
+
+def test_ids_become_names_whole_words_only(wr):
+    p = wr_prompt(wr, "speed")
+    assert "A picture-book scene: Ruby runs to maximum speed past Max and Ruby" in p
+    assert "Ruby slide" not in wr_prompt(wr, "dog")  # only that picture's own words
+    assert "Ruby sniffs the flowers by wika's swing" in wr_prompt(wr, "dog")  # not in the cast: as is
+    assert "A picture-book scene: Wika and Ruby slide down together, laughing" in wr_prompt(wr, "both")
+    assert "A picture-book cover illustration with a clear focal point: Wika hugs Ruby" in wr_prompt(wr, "cover")
+
+
+def test_reference_labels_use_names(wr):
+    p = wr_prompt(wr, "both")
+    assert "Reference image 1: Wika, the person — face; Reference image 2: Wika, the person — full body;" in p
+    assert "Reference image 4: Ruby, the dog — face" in p
+    assert not re.search(r"Reference images? \d+: (wika|ruby)\b", p)
+
+
+def test_design_prompt_uses_looks_and_body_line(wr):
+    ruby = design_request(wr.spec, wr, "ruby").prompt
+    assert f"Character design of Ruby, a golden retriever dog: {RUBY_LOOKS}." in ruby
+    assert "Ruby is a real golden retriever dog: on four legs" in ruby
+    assert "a red scarf" not in ruby and "full outfit" not in ruby
+    assert "ONE single figure" in ruby and "plain light grey background, no scenery" in ruby
+    wika = design_request(wr.spec, wr, "wika").prompt
+    assert "Character design of Wika, a person: Dziewczynka z warkoczykami." in wika
+    assert "Outfit (everyday): a yellow raincoat" in wika and "on four legs" not in wika
+
+
+def test_view_prompt_uses_looks_and_body_line(wr, tmp_path):
+    candidate = wr.add_candidate(Target(kind="design", id="ruby"), make_png(tmp_path / "r.png", "gold"), {})
+    ruby = view_request(wr.spec, wr, "ruby", candidate.id, "body").prompt
+    assert "Reference image 1: Ruby, the dog — approved design" in ruby
+    assert f"Draw Ruby, a golden retriever dog: {RUBY_LOOKS}." in ruby
+    assert "Ruby is a real golden retriever dog: on four legs" in ruby and "a red scarf" not in ruby
+    assert "same face, body and colours" in ruby and "outfit" not in ruby.lower()
+    candidate = wr.add_candidate(Target(kind="design", id="wika"), make_png(tmp_path / "w.png", "pink"), {})
+    wika = view_request(wr.spec, wr, "wika", candidate.id, "face").prompt
+    assert "Draw Wika, a person: Dziewczynka z warkoczykami." in wika
+    assert "same face, hair, body, colours and outfit" in wika and "Outfit (everyday): a yellow raincoat" in wika
+
+
+def test_empty_looks_falls_back_to_description(wr):
+    p = wr_prompt(wr, "both")
+    assert "Wika — a person: Dziewczynka z warkoczykami" in p
+    assert "Dog Girl" not in p  # Ruby has looks: her description is not used
+
+
+def test_a_full_scene_prompt_stays_short(tmp_path):
+    """Three characters with long `looks` and two places fit the local engine's text length."""
+    from bookcreator.core.models import Place
+
+    looks = ("A young golden retriever dog with a soft wavy golden coat, floppy ears, dark brown "
+             "eyes, a black nose, a feathery tail that never stops wagging, big soft paws and a red "
+             "collar with a small round silver tag; slim and quick, always bouncing about on the "
+             "grass in the park, chasing every ball and leaf that blows past. ")  # fmt: skip
+    assert 290 <= len(looks) <= 320
+    spec = wr_spec(tmp_path, "local", places=[
+        Place(id="hill", name="Hill", description="A grassy hill with a long red slide on top and an old oak tree beside it."),
+        Place(id="sled", name="Sled", kind="thing", description="A small wooden sled with red runners and a rope."),
+    ])  # fmt: skip
+    spec.characters = [c.model_copy(update={"looks": looks}) for c in spec.characters]
+    with BookStore.create(tmp_path / "long", spec) as s:
+        s.save_revision("plan", wr_plan(Illustration(
+            id="full", description="wika, max and ruby slide down the hill together on the sled, laughing",
+            aspect_ratio=1.5, places=["hill", "sled"],
+            cast=[CastMember(character_id=c, outfit="everyday") for c in ("wika", "max", "ruby")],
+        )))  # fmt: skip
+        for cid in ("wika", "ruby", "max"):
+            approve(s, cid)
+        for pid in ("hill", "sled"):
+            rel = f"places/{pid}/look.png"
+            make_png(s.root / rel, "green")
+            s.state.references[pid] = ReferenceSet(
+                revision="r1", files={"canonical": rel}, hashes={"canonical": sha256_file(s.root / rel)},
+                fingerprint=reference_inputs_fingerprint(s, pid),
+            )  # fmt: skip
+        s.save_state()
+        # three reference images per character: more labels than the local engine's two
+        prompt = scene_request(s.spec, s, "full", capabilities=OPENAI_CAPS).prompt
+    assert "Places and things in this picture:" in prompt and prompt.count(looks.strip()) == 3
+    assert len(prompt) <= 3000, len(prompt)
