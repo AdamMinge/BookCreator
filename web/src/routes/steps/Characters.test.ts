@@ -483,6 +483,59 @@ describe('A card waits for its own saves', () => {
   })
 })
 
+describe('A failed edit is not forgotten by a later one', () => {
+  /** The description's PUT answers with `description`; every other field saves. */
+  function putsWith(description: () => Promise<BookPayload>) {
+    vi.mocked(api.put).mockImplementation(async (_path, body) =>
+      body && typeof body === 'object' && 'description' in body ? description() : bookWith(),
+    )
+  }
+
+  async function failDescriptionThenSaveRole() {
+    const box = screen.getByLabelText('What they look like')
+    await userEvent.clear(box)
+    await userEvent.type(box, 'Short hair')
+    await userEvent.type(screen.getByLabelText('Role in the story'), 'The brave one') // the box loses the focus: its save fails
+    await userEvent.tab() // the role saves
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { role: 'The brave one' }))
+    await new Promise((r) => setTimeout(r, 30))
+  }
+
+  it('refuses to generate designs when an earlier edit still fails, although a later one saved', async () => {
+    serve(everyRole())
+    putsWith(() => Promise.reject(new ApiError(409, 'Another window changed this book.')))
+    vi.mocked(api.post).mockResolvedValue({ run_id: 'r1' })
+    show(bookWith())
+    await failDescriptionThenSaveRole()
+    const card = screen.getByRole('article', { name: 'Max' })
+    expect(within(card).queryByText('Saved')).not.toBeInTheDocument() // the description is not saved
+    expect(within(card).getByText(/Could not save/)).toBeInTheDocument()
+    const before = vi.mocked(api.put).mock.calls.filter(([, b]) => 'description' in (b as object)).length
+    await userEvent.click(screen.getByRole('button', { name: 'Generate designs' }))
+    const look = screen.getByRole('region', { name: 'How Max looks' })
+    expect(await within(look).findByRole('alert')).toHaveTextContent('could not be saved')
+    // it was sent again before refusing
+    expect(vi.mocked(api.put).mock.calls.filter(([, b]) => 'description' in (b as object)).length).toBeGreaterThan(before)
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('sends the failed edit again, and generates designs after it saved', async () => {
+    serve(everyRole())
+    let tries = 0
+    putsWith(() => (tries++ === 0 ? Promise.reject(new ApiError(409, 'Another window changed this book.')) : Promise.resolve(bookWith())))
+    vi.mocked(api.post).mockResolvedValue({ run_id: 'r1' })
+    show(bookWith())
+    await failDescriptionThenSaveRole()
+    await userEvent.click(screen.getByRole('button', { name: 'Generate designs' }))
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/designs', {}))
+    const resent = vi.mocked(api.put).mock.calls.findLastIndex(([, b]) => (b as { description?: string }).description === 'Short hair')
+    expect(tries).toBe(2)
+    expect(vi.mocked(api.put).mock.invocationCallOrder[resent]).toBeLessThan(vi.mocked(api.post).mock.invocationCallOrder[0])
+    const card = screen.getByRole('article', { name: 'Max' })
+    expect(within(card).getByText('Saved')).toBeInTheDocument()
+  })
+})
+
 describe('Keeping the old look', () => {
   const staleBook = () =>
     bookWith({

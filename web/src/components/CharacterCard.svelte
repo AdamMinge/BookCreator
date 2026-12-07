@@ -78,15 +78,32 @@
     return next
   }
 
-  /** Wait until every save of the card has landed. Throws, with the reason, if the last one failed:
-  nothing is made or approved from an edit the server does not have. */
-  async function flush(): Promise<void> {
+  // Field edits whose save failed, with the value the author typed. A later save of another field
+  // does not make them saved: they stay here, and the card reads "Could not save", until that field
+  // saves. `flush` sends them again before anything is made from the card.
+  let failed = $state<Record<string, unknown>>({})
+  let failedWhy = $state<string | null>(null)
+  const unsavedFields = $derived(Object.keys(failed).length > 0)
+  const shownState = $derived<SaveStateName>(saveState === 'saving' || !unsavedFields ? saveState : 'error')
+  const shownError = $derived(saveState === 'error' ? saveError : unsavedFields ? failedWhy : null)
+
+  async function settled(): Promise<void> {
     let tail: Promise<unknown>
     do {
       tail = chain
       await tail
     } while (tail !== chain) // a save queued meanwhile is waited for too
-    if (saveState === 'error') throw new Error(`Your last edit could not be saved: ${saveError ?? 'unknown problem'}`)
+  }
+
+  /** Wait until every save of the card has landed, sending failed field edits again. Throws, with
+  the reason, if one still fails: nothing is made or approved from an edit the server does not have. */
+  async function flush(): Promise<void> {
+    await settled()
+    if (unsavedFields) {
+      await save({ ...failed })
+      await settled()
+    }
+    if (unsavedFields) throw new Error(`Your last edit could not be saved: ${failedWhy ?? 'unknown problem'}`)
   }
 
   /** Send `request`; its answer is the book as the server now has it. */
@@ -97,7 +114,20 @@
       return payload
     })
 
-  const save = (fields: Record<string, unknown>) => send(() => api.put<BookPayload>(mine, fields))
+  /** Save some fields of the card. A field that fails is remembered until it saves. */
+  const save = (fields: Record<string, unknown>) =>
+    queue(async () => {
+      try {
+        const payload = await api.put<BookPayload>(mine, fields)
+        onbook(payload)
+        failed = Object.fromEntries(Object.entries(failed).filter(([key]) => !(key in fields)))
+        return payload
+      } catch (e) {
+        failed = { ...failed, ...fields }
+        failedWhy = errorMessage(e)
+        throw e
+      }
+    })
 
   function saveName(): void {
     if (!name.trim()) {
@@ -186,7 +216,7 @@
     <h3>{character.name}</h3>
     <span class="badge {badge.kind}">{badge.text}</span>
     <span class="grow"></span>
-    <SaveState state={saveState} message={saveError} />
+    <SaveState state={shownState} message={shownError} />
   </header>
   {#if status === 'stale' && reason}
     <p class="banner warning reason" role="status">{reason} Make the pictures again and approve them, or keep the old look.</p>
