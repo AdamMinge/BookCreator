@@ -1830,3 +1830,150 @@ def test_a_remake_that_does_not_come_back_keeps_the_best_try_and_replays_as_made
     [replayed] = [r for r in RunLog(store.root / "jobs").load_all() if r.run_id == run_id]
     assert (replayed.items[0].state, replayed.items[0].candidate, replayed.requests) == ("complete", kept.id, 4)
     assert replayed.check is True and replayed.items[0].check == kept.metadata["check"]
+
+
+# ------------------------------------------------- the check and other runs (one gate for all)
+
+
+class WatchedChecker(RecordingChecker):
+    """Says whether a check is in flight right now (`checking`)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.checking = False
+
+    def check(self, png_path, cast, *, illustration_id=None):
+        self.checking = True
+        try:
+            return super().check(png_path, cast, illustration_id=illustration_id)
+        finally:
+            self.checking = False
+
+
+class WatchedPictures(GpuPictures):
+    def __init__(self, order, **kwargs):
+        super().__init__(order, **kwargs)
+        self.checker = None
+        self.overlaps = 0  # pictures made while a check was in flight
+
+    def generate(self, request):
+        if self.checker is not None and self.checker.checking:
+            self.overlaps += 1
+        return super().generate(request)
+
+
+@pytest.mark.parametrize("how", ["pause", "cancel"])
+def test_a_run_queued_behind_a_check_waits_until_the_checker_is_back_and_released(store, how):
+    order: list[str] = []
+    pictures = WatchedPictures(order)
+    checker = WatchedChecker(order, gate={1})
+    pictures.checker = checker
+    queue = checking_queue(store, pictures, checker, order)
+    first = submit_checked(queue, ["ill-1"], store)
+    assert checker.started.wait(WAIT)  # run A's check is in flight
+    second = asyncio.run(queue.submit_images("More", [work(store, "ill-2")]))
+    (queue.pause if how == "pause" else queue.cancel)(first)
+    time.sleep(0.3)
+    try:
+        assert order.count("make") == 1  # run B has not started: the checker still has the card
+        checker.proceed.set()
+        assert queue.wait_idle(WAIT)
+        assert pictures.overlaps == 0
+        after = order[order.index("check"):]
+        assert after == ["check", "release(checker)", "unload", "make", "release(images)"]
+        assert run_of(queue, second)["state"] == "complete"
+        # paused with nothing left to do, it is done; cancelled, it stays cancelled
+        assert run_of(queue, first)["state"] == ("complete" if how == "pause" else "cancelled")
+        assert check_of(store, "ill-1") == [{"status": "passed", "problems": [], "tries": 1}]
+    finally:
+        checker.proceed.set()
+        queue.close()
+
+
+class PromptGatedProvider(GatedProvider):
+    """Holds the request whose prompt is `held` until the test opens the gate; others go through."""
+
+    def __init__(self, held, **kwargs):
+        super().__init__(**kwargs)
+        self.held = held
+
+    def generate(self, request):
+        with self._count_lock:
+            self.active += 1
+        try:
+            if request.prompt == self.held:
+                self.started.set()
+                assert self.proceed.wait(WAIT), "the test never opened the gate"
+            return FakeImageProvider.generate(self, request)
+        finally:
+            with self._count_lock:
+                self.active -= 1
+
+
+def test_a_check_never_starts_while_another_runs_picture_request_is_in_flight(store):
+    pictures = PromptGatedProvider("draw ill-1")  # a remote provider: requests run side by side
+    checker = RecordingChecker([], on_check=lambda number: seen.append(pictures.active))
+    seen: list[int] = []
+    queue = checking_queue(store, pictures, checker)
+    first = asyncio.run(queue.submit_images("Designs", [work(store, "ill-1")]))
+    assert pictures.started.wait(WAIT)
+    queue.pause(first)  # its request stays in flight
+    second = submit_checked(queue, ["ill-2"], store)
+    deadline = time.monotonic() + WAIT
+    while not candidates(store, "ill-2") and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.3)
+    try:
+        assert checker.checked == []  # made, but not checked while run A's request is out
+        assert pictures.released == 0  # nor is the provider let go under it
+        pictures.proceed.set()
+        assert queue.wait_idle(WAIT)
+        assert seen == [0]
+        assert check_of(store, "ill-2") == [{"status": "passed", "problems": [], "tries": 1}]
+        assert run_of(queue, second)["state"] == "complete"
+        assert len(candidates(store, "ill-1")) == 1  # run A's request landed
+    finally:
+        pictures.proceed.set()
+        queue.close()
+
+
+def test_controls_answer_at_once_while_the_checker_is_being_asked_for(store):
+    asking = threading.Event()
+    answer = threading.Event()
+    checker = RecordingChecker([])
+
+    def slow_factory():  # a readiness probe of a slow engine
+        asking.set()
+        assert answer.wait(WAIT)
+        return checker
+
+    pictures = GpuPictures([])
+    queue = checking_queue(store, pictures, checker, factory=slow_factory)
+    run_id = submit_checked(queue, IDS[:2], store)
+    assert asking.wait(WAIT)
+    try:
+        started = time.monotonic()
+        done = threading.Event()
+
+        def controls():
+            queue.snapshot()
+            queue.pause(run_id)
+            queue.details(run_id)
+            done.set()
+
+        threading.Thread(target=controls, daemon=True).start()
+        assert done.wait(2.0), "the controls waited for the checker"
+        assert time.monotonic() - started < 2.0
+        assert pictures.calls == 0  # nothing is made before the run knows whether it is checked
+        answer.set()
+        assert queue.wait_idle(WAIT)
+        assert run_of(queue, run_id)["state"] == "paused"
+        queue.resume(run_id)
+        assert queue.wait_idle(WAIT)
+        assert [iid for iid, _ in checker.checked] == IDS[:2]
+        assert run_of(queue, run_id)["state"] == "complete"
+        phases = [e["phase"] for e in log_events(store, run_id) if e["event"] == "phase"]
+        assert phases == ["making", "checking"]
+    finally:
+        answer.set()
+        queue.close()

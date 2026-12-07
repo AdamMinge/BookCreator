@@ -86,7 +86,9 @@ CHECK_FAILED = "The picture could not be checked"
 NOT_CHECKED: dict[str, Any] = {"status": "not_checked", "problems": []}
 
 IntSetting = int | Callable[[], int]
-Action = Literal["make", "check", "remake"]  # what a worker does with an item
+# What the loop does with a task: a worker makes, checks or remakes an item; "prepare" is the loop
+# itself asking for a run's picture checker (outside the lock: it may ask the engine).
+Action = Literal["make", "check", "remake", "prepare"]
 _KEEP: Any = object()  # "leave the run's error as it is"
 
 
@@ -200,6 +202,7 @@ class JobQueue:
         self._gpu_handed_over = False  # `before_local_gpu` was called for this provider
         self._checker_factory = checker_factory
         self._checker: Any = None  # the picture checker that may hold the graphics card
+        self._checking = False  # a check is in flight: nothing else starts (one model on the card)
         self._releasing = False
         self._stopping = False  # quitting: nothing new starts
         self._interrupted = False  # quitting with "cancel" killed the (local) work in flight
@@ -662,7 +665,7 @@ class JobQueue:
                     if idle_checker is not None:
                         self._gpu_handed_over = False
                     self._releasing = True
-                else:
+                elif task[2] != "prepare":
                     self._inflight += 1
             if task is None:
                 # the batch is over (or paused): free the GPU worker or HTTP client, and the checker
@@ -675,6 +678,9 @@ class JobQueue:
                     self._cond.notify_all()
                 continue
             run, item, action = task
+            if action == "prepare":
+                self._prepare_checks(run)
+                continue
             threading.Thread(
                 target=self._work, args=(run, item, action), name="bookcreator-job-item", daemon=True
             ).start()
@@ -682,8 +688,13 @@ class JobQueue:
     def _next_locked(self) -> tuple[Run, Item, Action] | None:
         """The next item to start, and what to do with it, if any may start now. Runs go strictly
         one after another; a run's checks and remakes come after all its items are made, one at
-        a time."""
-        if self._stopping:
+        a time.
+
+        One gate for the whole queue, whatever run the work is of (a paused or cancelled run's
+        work in flight still finishes): nothing starts while a check is in flight, and a check or
+        a remake starts only when nothing else is in flight. So the checker and the picture model
+        never hold the card together, and the provider is never let go under a request."""
+        if self._stopping or self._checking:
             return None
         for run in self._runs.values():
             if run.state not in LIVE_STATES:
@@ -691,16 +702,17 @@ class JobQueue:
             running = run.count("running") + sum(i.busy for i in run.items)
             item = next((i for i in run.items if i.state == "pending"), None)
             action: Action = "make"
+            if run.kind == "images" and self._wants_checker_locked(run):
+                return run, item, "prepare"  # type: ignore[return-value]
             if item is None:
-                if running:
-                    return None
+                if running or (self._inflight and any(i.stage for i in run.items)):
+                    return None  # its checks and remakes wait for what is in flight
                 found = self._next_check_locked(run)
                 if found is None:
                     self._settle_locked(run)
                     continue
                 item, action = found
             if run.kind == "images":
-                self._start_checks_locked(run)
                 if action != "check" and not self._ensure_provider_locked(run):
                     continue
                 serial = getattr(self._provider, "serial", False)
@@ -712,6 +724,7 @@ class JobQueue:
                 item.state = "running"  # written down as such with the request, right before it
             else:
                 item.busy = True
+                self._checking = action == "check"
             if run.state != "running":
                 self._set_run_locked(run, "running", None)
             else:
@@ -737,24 +750,35 @@ class JobQueue:
 
     # ------------------------------------------------------------ the picture check
 
-    def _start_checks_locked(self, run: Run) -> None:
-        """The first time a picture run starts in this session: ask for its picture checker (the
-        setting is read once, here). A run that started checked says so in its log ("making")."""
+    def _wants_checker_locked(self, run: Run) -> bool:
+        """True the first time a picture run with something to check starts in this session: its
+        picture checker is to be asked for (`_prepare_checks`; the setting is read once, then)."""
         if run.check_started:
-            return
+            return False
         run.check_started = True
         if run.check is False or self._checker_factory is None or not any(i.checkable for i in run.items):
             run.check = bool(run.check)
-            return
+            return False
+        return True
+
+    def _prepare_checks(self, run: Run) -> None:
+        """Ask for the run's picture checker, on the loop thread and outside the lock (it may ask
+        the engine over HTTP), so pause, cancel and the rest answer meanwhile. Nothing of the run
+        starts before it is known; a run that starts checked says so in its log ("making")."""
         try:
-            run.checker = self._checker_factory()
+            checker = self._checker_factory() if self._checker_factory is not None else None
         except Exception:
             log.warning("The picture checker could not be made; pictures are not checked", exc_info=True)
-            run.checker = None
-        if run.check is None:  # a new run (one resumed after a restart keeps what it was)
-            run.check = run.checker is not None
-            if run.check:
-                self._phase_locked(run, "making", 1, len(run.items))
+            checker = None
+        with self._cond:
+            if self._closed:
+                return
+            run.checker = checker
+            if run.check is None:  # a new run (one resumed after a restart keeps what it was)
+                run.check = checker is not None
+                if run.check and run.state not in FINAL_STATES:
+                    self._phase_locked(run, "making", 1, len(run.items))
+            self._cond.notify_all()
 
     def _phase_locked(self, run: Run, phase: CheckPhase, tries: int, count: int) -> None:
         run.phase, run.phase_try = phase, tries
@@ -925,6 +949,8 @@ class JobQueue:
         finally:
             with self._cond:
                 item.busy = False
+                if action == "check":
+                    self._checking = False
                 if action != "make" and run.state in FINAL_STATES:
                     item.stage = None
                 self._inflight -= 1
