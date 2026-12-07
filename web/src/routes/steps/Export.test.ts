@@ -158,7 +158,8 @@ describe('Export', () => {
   it('says when the computer has nothing to open a file with', async () => {
     vi.mocked(api.post).mockRejectedValue(new ApiError(409, 'This computer has no program to open that with.', { code: 'cannot_open' }))
     show({ exports: [exportInfo({})] })
-    await userEvent.click(await screen.findByRole('button', { name: 'Open the PDF' }))
+    const list = await screen.findByRole('list', { name: 'Exports' })
+    await userEvent.click(within(list).getByRole('button', { name: 'Open the PDF' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('no program to open')
   })
 
@@ -166,7 +167,7 @@ describe('Export', () => {
     show({ readOnly: true, issues: [soft], exports: [exportInfo({})] })
     expect(await screen.findByRole('button', { name: 'Export the book' })).toBeDisabled()
     expect(screen.getByRole('checkbox', { name: /Draft/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Open the PDF' })).toBeEnabled()
+    for (const button of screen.getAllByRole('button', { name: 'Open the PDF' })) expect(button).toBeEnabled()
     expect(screen.getByText(/open read-only/i)).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Warnings' })).toBeInTheDocument()
   })
@@ -184,5 +185,86 @@ describe('Export', () => {
     serve({ exports: [exportInfo({})] })
     await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ state: 'complete', done: 3 })], onbook: vi.fn() })
     expect(await screen.findByRole('list', { name: 'Exports' })).toBeInTheDocument()
+  })
+
+  it('shows Your PDF is ready under the button after export', async () => {
+    serve({ exports: [] })
+    const { rerender } = render(Export, { bookId: 'moon-rabbit', book: book(), runs: [run({})], onbook: vi.fn() })
+    const footer = await screen.findByRole('region', { name: 'Make the PDF' })
+    expect(within(footer).getByRole('progressbar', { name: 'Export progress' })).toBeInTheDocument()
+    serve({ exports: [exportInfo({})] })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run({ state: 'complete', done: 3 })], onbook: vi.fn() })
+    const ready = await within(footer).findByText('Your PDF is ready')
+    expect(ready.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite')
+    vi.mocked(api.post).mockResolvedValue({ opened: 'x' })
+    await userEvent.click(within(footer).getByRole('button', { name: 'Open the PDF' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/open-path', { path: 'exports/20261206-101500/book.pdf' })
+    await userEvent.click(within(footer).getByRole('button', { name: 'Show in folder' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/open-path', { path: 'exports/20261206-101500' })
+    // the primary button is right above it, in the same footer
+    expect(within(footer).getByRole('button', { name: 'Export the book' })).toHaveClass('primary')
+  })
+
+  it('says when the last PDF no longer matches the book', async () => {
+    show({ exports: [exportInfo({ up_to_date: false })] })
+    const footer = await screen.findByRole('region', { name: 'Make the PDF' })
+    expect(await within(footer).findByText(/Your last PDF is out of date/)).toBeInTheDocument()
+    expect(within(footer).queryByText('Your PDF is ready')).not.toBeInTheDocument()
+  })
+
+  it('groups identical dpi warnings', async () => {
+    const softOn = (n: number): CheckIssue => ({ ...soft, message: `Page ${n}: the picture is 512x512 px, about 120 dpi. It will print softer.`, target: `illustration/ill-${n}`, page_id: `page-${n}` })
+    const font: CheckIssue = { ...soft, code: 'missing_glyph', message: 'The book font has no glyph for ☃ on page-2', step: 'layout', target: 'page/page-2' }
+    show({ issues: [softOn(1), softOn(2), softOn(3), font] })
+    const warnings = await screen.findByRole('group', { name: 'Warnings' })
+    expect(within(warnings).getByText('3 pictures will print a little soft')).toBeInTheDocument()
+    const details = warnings.querySelector('details')
+    expect(details).not.toBeNull()
+    expect(details).not.toHaveAttribute('open')
+    expect(within(details as HTMLElement).getAllByRole('listitem')).toHaveLength(3)
+    // nothing to do in another step about a soft picture: no link for them; the font note keeps its own
+    expect(within(warnings).getAllByRole('link')).toHaveLength(1)
+    expect(within(warnings).getByRole('link')).toHaveAccessibleName(/Layout/)
+  })
+
+  it('calls what an export noted notes, and accepted pictures are not marked as done', async () => {
+    show({ issues: [accepted], exports: [exportInfo({ issues: [soft, accepted] })] })
+    const list = await screen.findByRole('list', { name: 'Exports' })
+    expect(within(list).getByText('2 notes')).toBeInTheDocument()
+    expect(list).not.toHaveTextContent('problem')
+    const badge = within(await screen.findByRole('group', { name: 'Accepted as is and notes' })).getByText('Accepted as is')
+    expect(badge).not.toHaveClass('done')
+  })
+
+  it('keeps the newest checks when an older request answers last', async () => {
+    let answerOld!: (v: ChecksView) => void
+    const old = new Promise<ChecksView>((resolve) => (answerOld = resolve))
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith('/exports')) return { exports: [] }
+      return path.includes('draft=true') ? checks([staleImage], true) : old
+    })
+    render(Export, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn() })
+    await userEvent.click(screen.getByRole('checkbox', { name: /Draft/ })) // a newer request, for a draft
+    expect(await screen.findByRole('heading', { name: 'Checks for a draft' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Export a draft' })).toBeEnabled())
+    answerOld(checks([staleImage])) // the final-book checks, asked first, answer last
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.getByRole('button', { name: 'Export a draft' })).toBeEnabled()
+    expect(screen.queryByText(/must be fixed before the final export/)).not.toBeInTheDocument()
+  })
+
+  it('drops the error of an older check that fails after a newer one answered', async () => {
+    let failOld!: (e: Error) => void
+    const old = new Promise<ChecksView>((_, reject) => (failOld = reject))
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith('/exports')) return { exports: [] }
+      return path.includes('draft=true') ? checks([], true) : old
+    })
+    render(Export, { bookId: 'moon-rabbit', book: book(), runs: [], onbook: vi.fn() })
+    await userEvent.click(screen.getByRole('checkbox', { name: /Draft/ }))
+    expect(await screen.findByRole('heading', { name: 'Checks for a draft' })).toBeInTheDocument()
+    failOld(new Error('too late'))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(screen.queryByText('too late')).not.toBeInTheDocument()
   })
 })
