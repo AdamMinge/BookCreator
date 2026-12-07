@@ -236,6 +236,12 @@ describe('Export', () => {
     expect(badge).not.toHaveClass('done')
   })
 
+  it('counts the warnings in the footer as warnings, the word the list heads them with', async () => {
+    show({ issues: [soft, accepted] })
+    const footer = await screen.findByRole('region', { name: 'Make the PDF' })
+    await waitFor(() => expect(footer).toHaveTextContent('Ready to export, with 1 warning below.'))
+  })
+
   it('keeps the newest checks when an older request answers last', async () => {
     let answerOld!: (v: ChecksView) => void
     const old = new Promise<ChecksView>((resolve) => (answerOld = resolve))

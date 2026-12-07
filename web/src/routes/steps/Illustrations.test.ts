@@ -772,6 +772,13 @@ describe('One primary action', () => {
     expect(primaries()).toEqual(['Generate all'])
   })
 
+  it('does not ask to mark the pilot OK once every picture is chosen or kept', async () => {
+    const all = ['cover', 'ill-1-1'].map((id, i) => ill(id, i ? 'Page 1' : 'Cover', { status: i ? 'accepted' : 'fresh', selected: chosen(id), candidate_count: 1 }))
+    show({ view: view({ illustrations: all, remaining: [], pilot: { ids: ['ill-1-1'], ok: false, count: 3 } }) })
+    expect(await screen.findByRole('button', { name: 'Continue to Layout →' })).toBeInTheDocument()
+    expect(screen.queryByText(/mark the pilot OK/)).not.toBeInTheDocument()
+  })
+
   it('goes on to Layout once every picture is chosen', async () => {
     window.location.hash = '#/book/moon-rabbit/illustrations'
     const all = ['cover', 'ill-1-1'].map((id, i) => ill(id, i ? 'Page 1' : 'Cover', { status: 'fresh', selected: chosen(id), candidate_count: 1 }))

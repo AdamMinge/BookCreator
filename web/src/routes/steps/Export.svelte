@@ -76,7 +76,7 @@
       (!checks
         ? 'Checking the book…'
         : warnings > 0
-          ? `Ready to export, with ${notes(warnings)} below.`
+          ? `Ready to export, with ${warnings} ${warnings === 1 ? 'warning' : 'warnings'} below.`
           : 'Ready to export.'),
   )
 

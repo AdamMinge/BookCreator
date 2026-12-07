@@ -235,7 +235,7 @@
       <p class="muted hint">
         Start with a pilot: a few pictures that show the characters in different scenes. Check that they look right before the whole book is made.
       </p>
-    {:else if !pilotOk}
+    {:else if !pilotOk && chosenCount < all.length}
       <p class="muted hint">Choose the picture you like for each pilot scene, then mark the pilot OK to make the rest.</p>
     {/if}
     {#if batching}
