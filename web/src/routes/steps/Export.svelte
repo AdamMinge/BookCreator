@@ -70,7 +70,10 @@
           ? `${errors} ${errors === 1 ? 'error must' : 'errors must'} be fixed before the final export. A draft can always be made.`
           : null,
   )
-  const notes = (n: number) => `${n} ${n === 1 ? 'note' : 'notes'}`
+  // An export's row counts what the footer counts: warnings. Accepted pictures are not warnings.
+  const word = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  const warningsOf = (item: ExportInfo) => item.issues.filter((i) => i.severity === 'warning').length
+  const acceptedOf = (item: ExportInfo) => item.issues.filter((i) => i.code === 'accepted_image').length
   const status = $derived(
     reason ??
       (!checks
@@ -139,7 +142,8 @@
               <strong>{when(item.created_at) || item.name}</strong>
               {#if item.draft}<span class="badge attention">Draft</span>{/if}
               <span class="badge" class:done={item.up_to_date}>{item.up_to_date ? 'Up to date' : 'Out of date'}</span>
-              {#if item.issues.length > 0}<span class="muted">{notes(item.issues.length)}</span>{/if}
+              {#if warningsOf(item) > 0}<span class="muted">{word(warningsOf(item), 'warning', 'warnings')}</span>{/if}
+              {#if acceptedOf(item) > 0}<span class="muted">{word(acceptedOf(item), 'picture accepted as it is', 'pictures accepted as they are')}</span>{/if}
             </div>
             <div class="buttons">
               {#if item.files.pdf}<button type="button" class="btn small" onclick={() => open(item.files.pdf)}>Open the PDF</button>{/if}

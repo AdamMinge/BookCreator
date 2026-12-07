@@ -142,6 +142,26 @@ describe('ReviewDrawer', () => {
     expect(within(drawer).getByRole('region', { name: 'Page 1 in detail' })).toBeInTheDocument()
   })
 
+  it('keys pressed in a comparison do not move the review behind it', async () => {
+    show()
+    const drawer = screen.getByRole('dialog', { name: 'Review pictures' })
+    await shown('Page 1')
+    await within(drawer).findByRole('button', { name: 'Choose version 3' })
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Compare…' }))
+    const marks = within(drawer).getAllByRole('checkbox', { name: 'Compare' })
+    await userEvent.click(marks[0])
+    await userEvent.click(marks[1])
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Compare 2 side by side' }))
+    const compare = screen.getByRole('dialog', { name: 'Compare pictures' })
+    for (const key of ['{ArrowRight}', '{ArrowRight}', '2', '{Enter}']) await userEvent.keyboard(key)
+    expect(within(drawer).getByText('1 of 4')).toBeInTheDocument() // still on page 1
+    expect(api.post).not.toHaveBeenCalled() // and nothing was chosen
+    await userEvent.keyboard('{Escape}') // closes the comparison only, not the review
+    expect(screen.queryByRole('dialog', { name: 'Compare pictures' })).not.toBeInTheDocument()
+    expect(compare).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Review pictures' })).toBeInTheDocument()
+  })
+
   it('Escape closes it', async () => {
     const { onclose } = show()
     await shown('Page 1')

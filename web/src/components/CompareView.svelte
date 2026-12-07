@@ -19,11 +19,33 @@
     return () => before?.focus?.()
   })
 
+  function focusable(): HTMLElement[] {
+    // in the order of the page (a list of selectors alone does not promise it everywhere)
+    return [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [href]')].sort((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    )
+  }
+
+  // A modal keeps its keys: Escape closes it, Tab goes round its own controls, and nothing it
+  // handles (or could mean something to) reaches a review or a dialog behind it.
   function keydown(event: KeyboardEvent): void {
+    event.stopPropagation()
     if (event.key === 'Escape') {
       event.preventDefault()
-      event.stopPropagation()
       onclose()
+    } else if (event.key === 'Tab') {
+      const items = focusable()
+      if (items.length === 0) return
+      const first = items[0]
+      const last = items[items.length - 1]
+      const inside = dialog.contains(document.activeElement) && document.activeElement !== dialog
+      if (event.shiftKey && (!inside || document.activeElement === first)) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+        event.preventDefault()
+        first.focus()
+      }
     }
   }
 </script>

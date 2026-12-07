@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -196,5 +199,21 @@ describe('Book, answers that steps hand up', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Add character' }))
     await new Promise((r) => setTimeout(r, 30))
     expect(titleShown()).toBe('First')
+  })
+
+  it('shows the Places & things step', async () => {
+    serve()
+    render(Book, { id: 'moon-rabbit', step: 'places' })
+    expect(await screen.findByRole('heading', { level: 1, name: 'Places & things' })).toBeInTheDocument()
+  })
+
+  it('scrolls a focused control clear of the sticky footer', () => {
+    // jsdom does not lay anything out: the stylesheet says it. The footer is about 4.5rem tall (more
+    // with a result under its buttons); the scroll container leaves at least that much room.
+    const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
+    const main = /\.main\s*\{([^}]*)\}/.exec(source)?.[1] ?? ''
+    const padding = /scroll-padding-bottom:\s*([\d.]+)rem/.exec(main)
+    expect(padding).not.toBeNull()
+    expect(Number(padding?.[1])).toBeGreaterThanOrEqual(5)
   })
 })

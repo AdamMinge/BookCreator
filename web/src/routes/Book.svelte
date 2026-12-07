@@ -251,6 +251,9 @@
   }
   .main {
     overflow-y: auto;
+    /* The step's footer is sticky at the bottom: a control that takes the focus is scrolled clear
+       of it, not left under it (WCAG 2.4.11). A little more than the footer's height. */
+    scroll-padding-bottom: 7rem;
     padding: 1rem 2rem 0;
     display: grid;
     gap: 1rem;

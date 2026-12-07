@@ -227,13 +227,28 @@ describe('Export', () => {
     expect(within(warnings).getByRole('link')).toHaveAccessibleName(/Layout/)
   })
 
-  it('calls what an export noted notes, and accepted pictures are not marked as done', async () => {
-    show({ issues: [accepted], exports: [exportInfo({ issues: [soft, accepted] })] })
+  it('counts an export\'s warnings as the footer does, and accepted pictures apart, never as notes', async () => {
+    show({ issues: [soft, accepted], exports: [exportInfo({ issues: [soft, soft, accepted] })] })
     const list = await screen.findByRole('list', { name: 'Exports' })
-    expect(within(list).getByText('2 notes')).toBeInTheDocument()
-    expect(list).not.toHaveTextContent('problem')
+    expect(within(list).getByText('2 warnings')).toBeInTheDocument()
+    expect(within(list).getByText('1 picture accepted as it is')).toBeInTheDocument()
+    expect(list).not.toHaveTextContent(/note|problem/)
     const badge = within(await screen.findByRole('group', { name: 'Accepted as is and notes' })).getByText('Accepted as is')
     expect(badge).not.toHaveClass('done')
+  })
+
+  it('says nothing about warnings for an export that had none', async () => {
+    show({ exports: [exportInfo({ issues: [] })] })
+    const list = await screen.findByRole('list', { name: 'Exports' })
+    expect(list).not.toHaveTextContent(/warning|accepted/)
+  })
+
+  it('keeps Export the book as the one primary when an up-to-date PDF exists', async () => {
+    show({ exports: [exportInfo({ up_to_date: true })] })
+    const footer = await screen.findByRole('region', { name: 'Make the PDF' })
+    await within(footer).findByText('Your PDF is ready')
+    const primaries = within(footer).getAllByRole('button').filter((b) => b.classList.contains('primary'))
+    expect(primaries.map((b) => b.textContent)).toEqual(['Export the book'])
   })
 
   it('counts the warnings in the footer as warnings, the word the list heads them with', async () => {
