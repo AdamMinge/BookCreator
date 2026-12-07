@@ -728,3 +728,10 @@ describe('An edit refused on the card is not sent again', () => {
     expect(api.put).toHaveBeenCalledTimes(1) // "Maxi" was not sent again
   })
 })
+
+describe('A link to a character', () => {
+  it('focuses the card it points at', async () => {
+    render(Characters, { bookId: 'moon-rabbit', book: bookWith(), runs: [], onbook: vi.fn(), focus: 'character/max' })
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Max' })).toHaveFocus())
+  })
+})

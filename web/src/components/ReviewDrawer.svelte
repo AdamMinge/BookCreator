@@ -13,6 +13,7 @@
     openId = $bindable(),
     characters,
     places = [],
+    staleBy = null,
     readOnly,
     runs,
     onbook,
@@ -29,6 +30,8 @@
     characters: Character[]
     /** The book's places and things. */
     places?: Place[]
+    /** Whose new look made which pictures out of date. */
+    staleBy?: Record<string, string[]> | null
     readOnly: boolean
     runs: JobRun[]
     onbook: (payload: BookPayload) => void
@@ -184,6 +187,7 @@
         info={current}
         {characters}
         {places}
+        {staleBy}
         {readOnly}
         {runs}
         {onbook}

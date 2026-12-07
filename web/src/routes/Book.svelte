@@ -153,6 +153,7 @@
           bookId={id}
           {book}
           {runs}
+          {focus}
           onbook={adoptBook}
         />
       {:else if current === 'places'}
@@ -160,6 +161,7 @@
           bookId={id}
           {book}
           {runs}
+          {focus}
           onbook={adoptBook}
         />
       {:else if current === 'story'}

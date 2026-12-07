@@ -2,8 +2,10 @@
   import PlaceCard from '../../components/PlaceCard.svelte'
   import StepFooter from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
+  import { tick } from 'svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
+  import { focusTarget } from '../../lib/focus'
   import { continueTo } from '../../lib/steps'
   import { isApproved } from '../../lib/subjects'
   import type { BookPayload, JobRun, PlaceKind } from '../../lib/types'
@@ -13,7 +15,22 @@
     book,
     runs,
     onbook,
-  }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void } = $props()
+    focus = null,
+  }: {
+    bookId: string
+    book: BookPayload
+    runs: JobRun[]
+    onbook: (payload: BookPayload) => void
+    /** A link asked for a card ("place/garden", "character/max"): it takes the focus. */
+    focus?: string | null
+  } = $props()
+
+  let focused: string | null = null
+  $effect(() => {
+    if (!focus || focus === focused) return
+    focused = focus
+    void tick().then(() => focusTarget(focus))
+  })
 
   const NAME_MAX = 80
 
@@ -81,7 +98,13 @@
     <p class="muted empty">Nothing here yet. You can skip this step, or add the first one above.</p>
   {/each}
 
-  <StepFooter status={footerStatus} primary={lead === null ? continueTo(bookId, 'places') : undefined} />
+  <!-- The step is optional and never blocks: going on is always there, as the one primary once every
+       item is approved, and otherwise as a secondary, while the lead card holds the primary. -->
+  <StepFooter
+    status={footerStatus}
+    primary={lead === null ? continueTo(bookId, 'places') : undefined}
+    secondary={lead === null ? [] : [continueTo(bookId, 'places')]}
+  />
 </section>
 
 <style>

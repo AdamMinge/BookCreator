@@ -269,6 +269,7 @@
         items={view.illustrations}
         characters={book.spec.characters}
         places={book.spec.places}
+        {staleBy}
         {readOnly}
         {runs}
         {onbook}

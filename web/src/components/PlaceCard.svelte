@@ -107,6 +107,7 @@
 <SubjectCard
   {bookId}
   name={place.name}
+  focusKey="place/{place.id}"
   kindLabel={place.kind === 'thing' ? 'Thing' : 'Place'}
   {status}
   {reason}

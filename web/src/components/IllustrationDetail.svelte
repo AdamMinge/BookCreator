@@ -6,6 +6,7 @@
   import { createAutosave } from '../lib/autosave'
   import { message } from '../lib/errors'
   import { isLive, runKey, runsFor } from '../lib/stepRuns'
+  import { hrefFor } from '../lib/stores'
   import { createViewSync } from '../lib/viewSync'
   import type {
     BookPayload,
@@ -16,6 +17,7 @@
     IllustrationsView,
     JobRun,
     Place,
+    Step,
   } from '../lib/types'
   import CandidateGrid from './CandidateGrid.svelte'
 
@@ -24,6 +26,7 @@
     info,
     characters,
     places = [],
+    staleBy = null,
     readOnly,
     runs,
     onbook,
@@ -38,6 +41,8 @@
     characters: Character[]
     /** The places and things the book declares: any of them can be put in the picture. */
     places?: Place[]
+    /** Going back: whose new look made which pictures out of date (subject id to picture ids). */
+    staleBy?: Record<string, string[]> | null
     readOnly: boolean
     runs: JobRun[]
     onbook: (payload: BookPayload) => void
@@ -217,6 +222,22 @@
     edits.schedule()
   }
 
+  // Ids of places the picture still names although the book no longer declares them (an older plan
+  // brought back after the place was removed): shown by id so they can be taken out.
+  const removedPlaces = $derived(placeIds.filter((id) => !places.some((p) => p.id === id)))
+
+  // The looks that made this picture out of date: each links to its card.
+  const blamed = $derived(
+    Object.entries(staleBy ?? {})
+      .filter(([key, ids]) => key !== '_other' && ids.includes(info.id))
+      .flatMap(([key]) => {
+        const character = characters.find((c) => c.id === key)
+        if (character) return [{ id: key, name: character.name, step: 'characters', label: 'Characters', focus: `character/${key}` }]
+        const place = places.find((p) => p.id === key)
+        return place ? [{ id: key, name: place.name, step: 'places', label: 'Places & things', focus: `place/${key}` }] : []
+      }),
+  )
+
   function togglePlace(id: string): void {
     placeIds = placeIds.includes(id) ? placeIds.filter((p) => p !== id) : [...placeIds, id]
     edits.schedule()
@@ -262,6 +283,12 @@
       <button type="button" class="btn small" disabled={disabled} onclick={accept}>Accept as is</button>
     </div>
     <p class="muted hint">Make new versions to replace it, or accept it as it is. Accepting holds only for this picture, as things are now.</p>
+    {#each blamed as subject (subject.id)}
+      <p class="hint">
+        <a href={hrefFor({ name: 'book', id: bookId, step: subject.step as Step, focus: subject.focus })}>Open {subject.name} in {subject.label}</a>
+        to make the look again or keep the old one.
+      </p>
+    {/each}
   {/if}
 
   <div class="block">
@@ -335,13 +362,16 @@
           </select>
         </div>
       {/if}
-      {#if places.length > 0}
+      {#if places.length > 0 || removedPlaces.length > 0}
         <div class="things" role="group" aria-labelledby="things-{info.id}">
           <span id="things-{info.id}" class="muted label">Places and things</span>
           {#each places as place (place.id)}
             <button type="button" class="chip" aria-pressed={placeIds.includes(place.id)} onclick={() => togglePlace(place.id)}>
               {place.name}
             </button>
+          {/each}
+          {#each removedPlaces as id (id)}
+            <button type="button" class="chip" aria-pressed="true" onclick={() => togglePlace(id)}>{id} (removed)</button>
           {/each}
         </div>
       {/if}

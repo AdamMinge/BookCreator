@@ -198,11 +198,21 @@ describe('Places & things', () => {
     expect(window.location.hash).toBe('#/book/moon-rabbit/story')
   })
 
-  it('offers no way on while a place still needs its look, and the card has the primary', async () => {
+  it('still offers Continue to Story, as a secondary action, while a place needs its look', async () => {
+    window.location.hash = '#/book/moon-rabbit/places'
     serve({})
     show(bookWith([garden]))
-    expect(screen.queryByRole('button', { name: /Continue to/ })).not.toBeInTheDocument()
+    const next = screen.getByRole('button', { name: 'Continue to Story →' })
+    expect(next).not.toHaveClass('primary') // the card's action is the one primary
     expect(await screen.findByRole('button', { name: 'Generate looks' })).toHaveClass('primary')
+    expect(screen.getAllByRole('button').filter((b) => b.classList.contains('primary'))).toHaveLength(1)
+    await userEvent.click(next)
+    expect(window.location.hash).toBe('#/book/moon-rabbit/story')
+  })
+
+  it('focuses the card a link points at', async () => {
+    render(Places, { bookId: 'moon-rabbit', book: bookWith([garden, teddy], { garden: 'fresh', teddy: 'fresh' }), runs: [], onbook: vi.fn(), focus: 'place/teddy' })
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Teddy' })).toHaveFocus())
   })
 })
 

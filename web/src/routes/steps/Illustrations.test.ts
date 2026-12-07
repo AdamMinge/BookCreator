@@ -853,6 +853,55 @@ describe('Places and things in a picture', () => {
     expect(within(chips).getByRole('button', { name: 'Teddy' })).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('shows a place the book no longer declares, named by its id and marked removed, and lets it be unticked', async () => {
+    open(one({ places: ['teddy', 'shed'] }))
+    const where = await detail()
+    const chips = within(where).getByRole('group', { name: 'Who and what is in it' })
+    const stray = within(chips).getByRole('button', { name: 'shed (removed)' })
+    expect(stray).toHaveAttribute('aria-pressed', 'true')
+    vi.mocked(api.put).mockResolvedValue(one({ places: ['teddy'] }))
+    await userEvent.click(stray)
+    expect(within(chips).queryByRole('button', { name: 'shed (removed)' })).not.toBeInTheDocument()
+    await userEvent.click(within(where).getByRole('button', { name: 'Generate more' })) // saves the edit first
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/ill-1-1', { places: ['teddy'] })
+  })
+
+  it('shows the removed place even when the book declares no place at all', async () => {
+    serve(one({ places: ['shed'] }), lists())
+    const payload = book() // no places declared
+    render(Illustrations, { bookId: 'moon-rabbit', book: payload, runs: [], onbook: vi.fn() })
+    const where = await detail()
+    expect(within(where).getByRole('button', { name: 'shed (removed)' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  describe('a picture that is out of date because a look changed', () => {
+    const staleView = (staleBy: Record<string, string[]>) =>
+      view({
+        illustrations: [ill('ill-1-1', 'Page 1', { status: 'stale', selected: chosen('a'), candidate_count: 1, places: ['garden'], stale_reason: 'The look of Garden changed after this picture was made.' })],
+        stale_by: staleBy,
+      })
+
+    it('links to the place or thing, in Places & things, focused on its card', async () => {
+      open(staleView({ garden: ['ill-1-1'] }))
+      const where = await detail()
+      const link = within(where).getByRole('link', { name: 'Open Garden in Places & things' })
+      expect(link).toHaveAttribute('href', '#/book/moon-rabbit/places?focus=place%2Fgarden')
+    })
+
+    it('links to the character, in Characters, focused on their card', async () => {
+      open(staleView({ max: ['ill-1-1'] }))
+      const where = await detail()
+      const link = within(where).getByRole('link', { name: 'Open Max in Characters' })
+      expect(link).toHaveAttribute('href', '#/book/moon-rabbit/characters?focus=character%2Fmax')
+    })
+
+    it('has no link when no look is named, or the name is for another picture', async () => {
+      open(staleView({ garden: ['ill-2-1'], _other: ['ill-1-1'] }))
+      const where = await detail()
+      expect(within(where).queryByRole('link')).not.toBeInTheDocument()
+    })
+  })
+
   it('names the cast and the places in one group, with the cast first', async () => {
     open(one())
     const where = await detail()

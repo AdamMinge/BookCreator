@@ -15,6 +15,7 @@
   let {
     bookId,
     name,
+    focusKey = undefined,
     kindLabel,
     status,
     reason = null,
@@ -41,6 +42,8 @@
   }: {
     bookId: string
     name: string
+    /** What a link to this card names ("place/garden"): the card can be focused by it. */
+    focusKey?: string
     /** What kind of subject it is, for its badge ("Character", "Place"). */
     kindLabel: string
     status: ItemStatus | undefined
@@ -99,7 +102,7 @@
   const inPictures = $derived(usedIn.length === 0 ? null : `in ${usedIn.length} ${usedIn.length === 1 ? 'picture' : 'pictures'}`)
 </script>
 
-<article class="card subject" class:folded={!open} aria-label={name}>
+<article class="card subject" class:folded={!open} aria-label={name} data-focus={focusKey} tabindex="-1">
   <header>
     <h3>{name}</h3>
     <span class="badge kind">{kindLabel}</span>
@@ -183,6 +186,10 @@
     padding: 1.1rem 1.25rem 1.25rem;
     display: grid;
     gap: 1rem;
+  }
+  .subject:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
   }
   .subject.folded {
     padding: 0.7rem 1.25rem;

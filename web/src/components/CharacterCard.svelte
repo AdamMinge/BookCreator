@@ -154,6 +154,7 @@
 <SubjectCard
   {bookId}
   name={character.name}
+  focusKey="character/{character.id}"
   kindLabel="Character"
   {status}
   {reason}

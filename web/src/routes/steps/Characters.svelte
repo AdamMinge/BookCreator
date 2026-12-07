@@ -2,8 +2,10 @@
   import CharacterCard from '../../components/CharacterCard.svelte'
   import StepFooter from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
+  import { tick } from 'svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
+  import { focusTarget } from '../../lib/focus'
   import { continueTo } from '../../lib/steps'
   import { isApproved } from '../../lib/subjects'
   import type { BookPayload, JobRun } from '../../lib/types'
@@ -13,7 +15,22 @@
     book,
     runs,
     onbook,
-  }: { bookId: string; book: BookPayload; runs: JobRun[]; onbook: (payload: BookPayload) => void } = $props()
+    focus = null,
+  }: {
+    bookId: string
+    book: BookPayload
+    runs: JobRun[]
+    onbook: (payload: BookPayload) => void
+    /** A link asked for a card ("place/garden", "character/max"): it takes the focus. */
+    focus?: string | null
+  } = $props()
+
+  let focused: string | null = null
+  $effect(() => {
+    if (!focus || focus === focused) return
+    focused = focus
+    void tick().then(() => focusTarget(focus))
+  })
 
   let newName = $state('')
   let message = $state<string | null>(null)
