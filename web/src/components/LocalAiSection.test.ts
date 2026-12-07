@@ -120,10 +120,16 @@ describe('Local AI engine', () => {
 
   it('says when it uses the Ollama already on this computer', async () => {
     vi.mocked(api.get).mockResolvedValueOnce(
-      engine({ state: 'running', source: 'system', message: 'Using the Ollama already running on this computer.' }),
+      engine({
+        state: 'running',
+        source: 'system',
+        message: 'Using the Ollama already running on this computer; its own settings decide what it sends online.',
+      }),
     )
     render(LocalAiSection, { checkPictures: true })
-    expect(await screen.findByText(/Using the Ollama already running on this computer/)).toBeInTheDocument()
+    expect(
+      await screen.findByText('Using the Ollama already running on this computer; its own settings decide what it sends online.'),
+    ).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Install \(1\.7/ })).toBeNull()
     expect(screen.getByText('Picture checker')).toBeInTheDocument()
   })

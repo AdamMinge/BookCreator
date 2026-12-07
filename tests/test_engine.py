@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import signal
 import socket
 import tarfile
 import threading
@@ -369,6 +370,10 @@ def test_system_ollama_is_used_when_app_engine_not_installed(tmp_path, http):
     engine = LocalEngine(tmp_path / "cache", system_url=system.url, spawner=spawner)
     status = engine.status()
     assert status["state"] == "running" and status["source"] == "system"
+    assert status["message"] == (
+        "Using the Ollama already running on this computer; its own settings decide what it "
+        "sends online."
+    )
     assert engine.ensure_running() == system.url and spawner.started == []
     engine.stop()  # never stops an Ollama the app did not start
     assert engine.status()["source"] == "system"
@@ -651,3 +656,42 @@ def test_supervisor_stops_serve_when_asked_or_when_the_app_goes(tmp_path, http, 
         engine._proc.wait()
     wait_for(lambda: not _alive(pid))
     engine.stop()
+
+
+def _children(pid: int) -> list[int]:
+    try:
+        return [int(p) for p in Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
+    except OSError:
+        return []
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_supervisor_ends_with_its_child_on_a_signal(signum):
+    import subprocess
+    import sys
+
+    supervisor = subprocess.Popen(
+        [sys.executable, "-I", "-m", "bookcreator.engine.runtime", "supervise", "/bin/sleep", "300"],
+        stdin=subprocess.PIPE,  # kept open: only the signal may end it
+    )
+    try:
+        wait_for(lambda: _children(supervisor.pid))
+        child = _children(supervisor.pid)[0]
+        time.sleep(0.3)  # the supervisor is waiting on its child by now
+        supervisor.send_signal(signum)
+        supervisor.wait(5)  # raises TimeoutExpired if it hangs
+        wait_for(lambda: not _alive(child), timeout=5)
+    finally:
+        if supervisor.poll() is None:
+            supervisor.kill()
+            supervisor.wait()
+
+
+def test_engine_env_turns_off_everything_that_goes_online_unasked(tmp_path, monkeypatch):
+    # Ollama v0.40.21: OLLAMA_NO_CLOUD gates the model-recommendations fetch at start, the
+    # show-cache cloud hydration and cloud models; the author's own value cannot turn it back on.
+    monkeypatch.setenv("OLLAMA_NO_CLOUD", "0")
+    env = runtime.engine_env(5000, tmp_path / "models", tmp_path / "home")
+    for name, value in runtime.ENGINE_SWITCHES.items():
+        assert env[name] == value
+    assert runtime.ENGINE_SWITCHES["OLLAMA_NO_CLOUD"] == "1"

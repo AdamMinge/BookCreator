@@ -49,6 +49,20 @@ ENGINE_SHA256 = "cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7
 ENGINE_BYTES = 1_678_084_821
 
 SYSTEM_URL = "http://127.0.0.1:11434"  # an Ollama the author runs themselves
+SYSTEM_MESSAGE = (
+    "Using the Ollama already running on this computer; its own settings decide what it sends "
+    "online."
+)
+
+# Ollama's switches for what it would send online without being asked. In v0.40.21 (read in
+# its source: envconfig/config.go, server/model_recommendations.go,
+# server/model_show_cache.go) OLLAMA_NO_CLOUD stops the model-recommendations fetch from
+# ollama.com at start (and every few hours), the cloud hydration of the model-show cache and
+# cloud models. We found no update check or telemetry in the server's code (the updater is in
+# Ollama's desktop app, which we do not use). Checked by hand: with it, `serve` opened no connection
+# off 127.0.0.1 over a start, tags, show, a generate and a minute idle. A pull the author
+# starts still goes to the registry, as it must.
+ENGINE_SWITCHES = {"OLLAMA_NO_CLOUD": "1"}
 ENGINE_DIR = "engine"  # in the cache folder
 MODELS_DIR = "engine-models"  # in the cache folder
 LOG_FILE = "ollama.log"
@@ -102,7 +116,7 @@ def engine_env(port: int, models_dir: Path, home: Path) -> dict[str, str]:
     env = {k: v for k, v in without_secrets().items() if not k.startswith("OLLAMA_")}
     env["OLLAMA_HOST"] = f"127.0.0.1:{port}"
     env["OLLAMA_MODELS"] = str(models_dir)
-    env["OLLAMA_NO_CLOUD"] = "1"
+    env.update(ENGINE_SWITCHES)
     env["HOME"] = str(home)
     return env
 
@@ -278,7 +292,7 @@ class LocalEngine:
                 **base,
                 "state": "running",
                 "source": "system",
-                "message": "Using the Ollama already running on this computer.",
+                "message": SYSTEM_MESSAGE,
                 "installed": False,
             }
         return {**base, "state": "not_installed", "message": note, "installed": False}
@@ -587,21 +601,16 @@ def _die_with_parent() -> None:
 
 def supervise(argv: list[str]) -> int:
     """Run `argv` (`ollama serve`) and stop it when our stdin closes (the app is gone or asked)
-    or when we are told to stop. If we are killed outright, the kernel stops it too."""
-    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent)  # noqa: PLW1509
+    or when we get SIGTERM or SIGINT. If we are killed outright, the kernel stops it too.
 
-    def stop_child() -> None:
-        if child.poll() is None:
-            child.terminate()
-            try:
-                child.wait(10)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait()
+    Only the main thread ever waits on the child, and only with `poll()`: the signal handler and
+    the stdin watcher just raise a flag (a handler that waited on the child would deadlock with
+    a main thread already blocked in `wait()`)."""
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, preexec_fn=_die_with_parent)  # noqa: PLW1509
+    stop = threading.Event()
 
     def on_signal(signum: int, frame: Any) -> None:
-        stop_child()
-        os._exit(0)
+        stop.set()
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
@@ -611,11 +620,21 @@ def supervise(argv: list[str]) -> int:
             while sys.stdin.readline():
                 pass
         finally:
-            stop_child()
-            os._exit(0)
+            stop.set()
 
     threading.Thread(target=watch, daemon=True).start()
-    return child.wait()
+    while child.poll() is None and not stop.is_set():
+        stop.wait(0.2)
+    if child.poll() is not None:
+        return int(child.returncode)
+    child.terminate()
+    deadline = time.monotonic() + 10
+    while child.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
