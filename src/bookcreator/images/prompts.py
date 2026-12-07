@@ -72,11 +72,18 @@ def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
 
 _KIND_NOUNS = {"human": "a person", "animal": "an animal"}
 # Where the "what it is" part of `looks` ends: a punctuation mark, or a word that starts the
-# details ("A golden retriever dog | with a soft golden coat").
+# details ("A golden retriever dog | with a soft golden coat"). A word with a digit and a word
+# in -ing ("holding", "sitting") end it too; see `what_it_is`.
 _WHAT_ENDS = re.compile(
-    r"[,.;:!?()\[\]\u2013\u2014]| - |\s(?:with|who|that|which|whose|wearing|dressed|in|on|of|"
-    r"having|named|called|from)\b",
+    r"[,.;:!?()\[\]\u2013\u2014]| - |\s(?:with|without|who|that|which|whose|wearing|dressed|in|"
+    r"on|of|having|named|called|from|and|or|but|about|aged|like|to|for|at|by|plus|while|as|"
+    r"near|under|over)\b",
     re.IGNORECASE,
+)
+# Nouns in -ing, which do not end the "what it is" part as "holding" or "sitting" do.
+_ING_NOUNS = frozenset(
+    "duckling gosling starling fledgling nestling hatchling yearling sibling darling earthling "
+    "king viking halfling changeling dumpling pudding".split()
 )
 # Leading words that say how old, big or cheerful it is, not what it is.
 _NOT_WHAT = frozenset(
@@ -95,22 +102,31 @@ def what_it_is(character: Character) -> str:
     """A short noun phrase for what `character` is: "a golden retriever dog", "a girl".
 
     Read from the first words of `looks`, which by design starts by saying what it is ("A young
-    golden retriever dog with ..."): an optional leading "<name> is " is skipped; the text must
-    then start with "a", "an" or "the" (anything else says nothing reliable about what it is);
-    it is cut at the first punctuation mark or detail word (with, who, that, wearing, in, of,
-    ...); leading words of age, size or mood (young, little, cheerful, "seven-year-old", ...) are
-    dropped; and at most the last 4 words are kept. The article is kept when nothing was dropped
+    golden retriever dog with ..."): an optional leading "<name> is " or "<name>, " is skipped;
+    the text must then start with "a", "an" or "the" (anything else says nothing reliable about
+    what it is); it is cut at the first punctuation mark, detail or joining word (with, who,
+    that, wearing, in, of, and, or, about, aged, like, to, ...), word with a digit, or word in
+    -ing after the first (except nouns such as "duckling"); leading words of age, size or mood
+    (young, little, cheerful, "seven-year-old", ...) are dropped; and at most the last 4 words
+    are kept. The article is kept when nothing was dropped
     ("a unicorn"), else chosen by the first letter. Without a usable `looks`: "a person" for a
     human, "an animal" for an animal, "a character" otherwise."""
     fallback = _KIND_NOUNS.get(character.kind, "a character")
     text = " ".join(character.looks.split())
-    if character.name and text.lower().startswith(f"{character.name.lower()} is "):
-        text = text[len(character.name) + 4 :]
+    if character.name:
+        text = re.sub(rf"^{re.escape(character.name)}(?:\s+is|,)\s+", "", text, flags=re.I)
     article, _, rest = text.partition(" ")
     article = article.lower()
     if article not in ("a", "an", "the"):
         return fallback
-    words = _WHAT_ENDS.split(rest, maxsplit=1)[0].lower().split()
+    words = []
+    for word in _WHAT_ENDS.split(rest, maxsplit=1)[0].lower().split():
+        ages = word.endswith(("-old", "-aged"))  # "seven-year-old", dropped below
+        if any(ch.isdigit() for ch in word) and not ages:
+            break  # "A boy aged 7", "A cat 3 years old"
+        if words and word.endswith("ing") and word not in _ING_NOUNS:
+            break  # "A brown bear holding a honey pot"
+        words.append(word)
     kept = list(words)
     while kept and (kept[0] in _NOT_WHAT or kept[0].endswith(("-old", "-aged"))):
         kept.pop(0)
@@ -145,15 +161,85 @@ def _real_animal(character: Character) -> bool:
     return character.kind == "animal" and character.animal_body == "real"
 
 
+# How a real animal's body is drawn, by a word of what it is: on four legs with paws or hooves,
+# a bird, a fish or sea animal, or legless. Any other animal gets a line without a leg count.
+_BODIES: dict[str, str] = {
+    **dict.fromkeys(
+        "dog puppy pup hound retriever terrier poodle labrador spaniel collie shepherd beagle "
+        "dachshund husky pug corgi bulldog dalmatian cat kitten kitty fox wolf bear cub rabbit "
+        "bunny hare mouse rat hamster squirrel hedgehog chipmunk raccoon badger otter beaver mole "
+        "skunk ferret weasel lion tiger leopard cheetah panther elephant rhino rhinoceros hippo "
+        "hippopotamus panda koala".split(),
+        "paws",
+    ),
+    **dict.fromkeys(
+        "horse pony foal donkey mule zebra cow calf bull ox goat sheep lamb ram pig piglet deer "
+        "fawn reindeer moose elk camel llama alpaca giraffe unicorn antelope gazelle buffalo "
+        "bison".split(),
+        "hooves",
+    ),
+    **dict.fromkeys(
+        "bird parrot owl chicken chick hen rooster duck duckling goose gosling robin eagle penguin "
+        "swan pigeon dove sparrow crow raven magpie flamingo peacock stork heron hawk falcon "
+        "budgie canary toucan woodpecker starling seagull gull turkey ostrich".split(),
+        "bird",
+    ),
+    **dict.fromkeys(
+        "fish goldfish shark dolphin whale seahorse salmon trout carp koi clownfish".split(),
+        "fish",
+    ),
+    **dict.fromkeys("snake serpent worm earthworm slug snail".split(), "legless"),
+}
+
+
+def _body(character: Character) -> tuple[str, str]:
+    """(kind of body, its word) for what the character is: the last word of `what_it_is` found
+    in `_BODIES` (the noun comes last: "golden retriever dog"), or ("", "") if none is."""
+    for word in reversed(_bare(what_it_is(character)).split()):
+        word = word.rsplit("-", 1)[-1]
+        if word in _BODIES:
+            return _BODIES[word], word
+    return "", ""
+
+
+def four_legged(character: Character) -> bool:
+    """True when the picture must show `character` on four legs: a real animal (not a storybook
+    one) of a kind known to walk on four legs (a dog, a cat, a horse, ...). Unknown kinds, birds,
+    fish and snakes are False."""
+    return _real_animal(character) and _body(character)[0] in ("paws", "hooves")
+
+
 def _body_line(character: Character) -> str:
-    """"Ruby is a real dog: on four legs, ..." for a real animal; nothing for anyone else."""
+    """"Ruby is a real dog: on four legs, ..." for a real animal, worded for its kind of body;
+    nothing for anyone else."""
     if not _real_animal(character):
         return ""
-    noun = _noun(character)
-    return (
-        f"{character.name} is a real {_bare(what_it_is(character))}: on four legs, with "
-        f"{_article(noun)} {noun}'s head, body and paws, and no clothes."
-    )
+    what = _bare(what_it_is(character))
+    body, noun = _body(character)
+    if body in ("paws", "hooves"):
+        shape = f"on four legs, with {_article(noun)} {noun}'s head, body and {body}"
+    elif body == "bird":
+        shape = "with wings, a beak and feathers"
+    elif body == "fish":
+        shape = "with fins, swimming"
+    elif body == "legless":
+        shape = f"with {_article(noun)} {noun}'s head and a long legless body"
+    else:
+        shape = f"with the head, body and feet of a real {what}, moving like one"
+    return f"{character.name} is a real {what}: {shape}, and no clothes."
+
+
+def _accessories(character: Character, outfit: str) -> str:
+    """What a real animal has on, from its outfit's own words ("Accessories: a red collar");
+    nothing when the outfit has none."""
+    text = " ".join(character.outfits.get(outfit, "").split())
+    return f"Accessories: {text}" if text else ""
+
+
+def _real_animal_lines(character: Character, outfit: str) -> str:
+    """A real animal's body line, then what it has on."""
+    lines = (_body_line(character), _accessories(character, outfit))
+    return " ".join(line for line in lines if line)
 
 
 def _label(character: Character) -> str:
@@ -269,7 +355,9 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
     lines = [
         _style_line(spec, provider),
         f"Character design of {character.name}, {drawn_as(character)}.",
-        _body_line(character) or f"Outfit ({character.default_outfit}): {outfit}",
+        _real_animal_lines(character, character.default_outfit)
+        if _real_animal(character)
+        else f"Outfit ({character.default_outfit}): {outfit}",
         _ANIMAL_FIGURE_RULES if _real_animal(character) else _FIGURE_RULES,
     ]
     if photos:
@@ -378,7 +466,9 @@ def view_request(
         _reference_line([reference], names={character.id: _label(character)}),
         f"Draw {character.name}, {drawn_as(character)}.",
         f"Show {brief}. It must be exactly the character in Reference image 1: same {same}.",
-        _body_line(character) or f"Outfit ({character.default_outfit}): {outfit}",
+        _real_animal_lines(character, character.default_outfit)
+        if _real_animal(character)
+        else f"Outfit ({character.default_outfit}): {outfit}",
         "Draw ONE single figure only, on a plain light grey background, no scenery; no "
         "character sheet, no multiple poses, no props.",
     ]
@@ -548,7 +638,11 @@ def scene_request(
         )
         described.append(
             f"- {character.name} — {drawn_as(character)}. "
-            + (_body_line(character) or f"{wearing}: {outfit_text}")
+            + (
+                _real_animal_lines(character, outfit)
+                if _real_animal(character)
+                else f"{wearing}: {outfit_text}"
+            )
         )
         if character.id in done:
             continue

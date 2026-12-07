@@ -39,6 +39,7 @@ from bookcreator.images.prompts import (
     aspect_size,
     design_request,
     drawn_as,
+    four_legged,
     scene_request,
     view_request,
     what_it_is,
@@ -739,7 +740,8 @@ def test_real_animal_line(wr, tmp_path):
         "Ruby is a real golden retriever dog: on four legs, with a dog's head, body and paws, "
         "and no clothes."
     ) in line
-    assert "Wearing" not in line and "a red scarf" not in line  # a real animal wears nothing
+    assert "Wearing" not in line  # a real animal wears no outfit...
+    assert line.endswith("and no clothes. Accessories: a red scarf")  # ...but keeps what it has on
     assert "Wearing (everyday): a yellow raincoat" in p  # Wika keeps her outfit line
 
     with BookStore.create(tmp_path / "storybook", wr_spec(tmp_path, ruby_body="storybook")) as s:
@@ -771,7 +773,7 @@ def test_design_prompt_uses_looks_and_body_line(wr):
     ruby = design_request(wr.spec, wr, "ruby").prompt
     assert f"Character design of Ruby, a golden retriever dog: {RUBY_LOOKS}." in ruby
     assert "Ruby is a real golden retriever dog: on four legs" in ruby
-    assert "a red scarf" not in ruby and "full outfit" not in ruby
+    assert "Accessories: a red scarf" in ruby and "Outfit (" not in ruby and "full outfit" not in ruby
     assert "ONE single figure" in ruby and "plain light grey background, no scenery" in ruby
     wika = design_request(wr.spec, wr, "wika").prompt
     assert "Character design of Wika, a person: Dziewczynka z warkoczykami." in wika
@@ -783,7 +785,8 @@ def test_view_prompt_uses_looks_and_body_line(wr, tmp_path):
     ruby = view_request(wr.spec, wr, "ruby", candidate.id, "body").prompt
     assert "Reference image 1: Ruby, the dog — approved design" in ruby
     assert f"Draw Ruby, a golden retriever dog: {RUBY_LOOKS}." in ruby
-    assert "Ruby is a real golden retriever dog: on four legs" in ruby and "a red scarf" not in ruby
+    assert "Ruby is a real golden retriever dog: on four legs" in ruby
+    assert "Accessories: a red scarf" in ruby and "Outfit (" not in ruby
     assert "same face, body and colours" in ruby and "outfit" not in ruby.lower()
     candidate = wr.add_candidate(Target(kind="design", id="wika"), make_png(tmp_path / "w.png", "pink"), {})
     wika = view_request(wr.spec, wr, "wika", candidate.id, "face").prompt
@@ -831,3 +834,86 @@ def test_a_full_scene_prompt_stays_short(tmp_path):
         prompt = scene_request(s.spec, s, "full", capabilities=OPENAI_CAPS).prompt
     assert "Places and things in this picture:" in prompt and prompt.count(looks.strip()) == 3
     assert len(prompt) <= 3000, len(prompt)
+
+
+@pytest.mark.parametrize(
+    ("looks", "expected"),
+    [
+        ("A brown bear holding a honey pot", "a brown bear"),
+        ("A girl about seven years old, with braids", "a girl"),
+        ("A tabby cat sitting on a wall", "a tabby cat"),
+        ("A boy aged 7 with red hair", "a boy"),
+        ("Ruby, a golden retriever with a red collar", "a golden retriever"),
+        ("A golden retriever dog and Wika's best friend", "a golden retriever dog"),
+        ("A white rabbit or maybe a hare", "a white rabbit"),
+        ("A puppy like a little cloud", "a puppy"),
+        ("A cat 3 years old", "a cat"),
+        ("A yellow duckling paddling about", "a yellow duckling"),  # an -ing noun is kept
+        ("A lion king to his friends", "a lion king"),
+    ],
+)
+def test_what_it_is_ends_at_the_noun_whatever_follows_it(looks, expected):
+    assert what_it_is(Character(id="ruby", name="Ruby", kind="animal", looks=looks)) == expected
+
+
+def real_animal(looks, name="Pip", body="real"):
+    return Character(id="pip", name=name, kind="animal", looks=looks, animal_body=body)
+
+
+def body_line_of(character) -> str:
+    from bookcreator.images.prompts import _body_line
+
+    return _body_line(character)
+
+
+def test_the_real_animal_line_fits_the_animal():
+    dog = body_line_of(real_animal("A golden retriever dog with a red collar", "Ruby"))
+    assert dog == (
+        "Ruby is a real golden retriever dog: on four legs, with a dog's head, body and paws, "
+        "and no clothes."
+    )
+    horse = body_line_of(real_animal("A brown horse with a white blaze"))
+    assert horse == "Pip is a real brown horse: on four legs, with a horse's head, body and hooves, and no clothes."
+    parrot = body_line_of(real_animal("A green parrot with a red tail"))
+    assert parrot == "Pip is a real green parrot: with wings, a beak and feathers, and no clothes."
+    assert "four legs" not in parrot and "paws" not in parrot
+    fish = body_line_of(real_animal("An orange goldfish with long fins"))
+    assert fish == "Pip is a real orange goldfish: with fins, swimming, and no clothes."
+    snake = body_line_of(real_animal("A green snake with yellow spots"))
+    assert "four legs" not in snake and "legless" in snake and snake.endswith("and no clothes.")
+    glorp = body_line_of(real_animal("A glorp with three eyes"))
+    assert glorp == (
+        "Pip is a real glorp: with the head, body and feet of a real glorp, moving like one, "
+        "and no clothes."
+    )
+    assert "legs" not in glorp
+    # without looks, "an animal" is an unknown species: the generic line
+    assert "with the head, body and feet of a real animal" in body_line_of(real_animal(""))
+    # the noun is found among the words, not only at the end
+    assert "paws" in body_line_of(real_animal("A golden retriever with a red collar"))
+    assert body_line_of(real_animal("A green parrot", body="storybook")) == ""
+
+
+def test_four_legged_is_true_only_for_a_real_animal_of_a_four_legged_kind():
+    assert four_legged(real_animal("A golden retriever dog"))
+    assert four_legged(real_animal("A brown horse"))  # hooves are still four legs
+    assert not four_legged(real_animal("A green parrot"))
+    assert not four_legged(real_animal("An orange goldfish"))
+    assert not four_legged(real_animal("A green snake"))
+    assert not four_legged(real_animal("A glorp"))  # unknown: no leg count is asked for
+    assert not four_legged(real_animal(""))
+    assert not four_legged(real_animal("A golden retriever dog", body="storybook"))  # stands upright
+    assert not four_legged(Character(id="w", name="W", looks="A dog-like girl"))  # a person
+
+
+def test_a_real_animal_without_outfit_text_has_no_accessories_line(wr, tmp_path):
+    spec = wr_spec(tmp_path)
+    spec.characters[1] = spec.characters[1].model_copy(update={"outfits": {"everyday": ""}})
+    with BookStore.create(tmp_path / "bare", spec) as s:
+        s.save_revision("plan", wr_plan())
+        for cid in ("wika", "ruby", "max"):
+            approve(s, cid)
+        prompt = wr_prompt(s, "both")
+        design = design_request(s.spec, s, "ruby").prompt
+    assert "Accessories" not in prompt and "Accessories" not in design
+    assert "everyday" not in next(line for line in prompt.splitlines() if line.startswith("- Ruby"))
