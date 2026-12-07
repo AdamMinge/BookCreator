@@ -439,3 +439,164 @@ schema as `format`; that was not tried. The fixed planner was not rerun on Qwen3
 - Beats stay short of their targets, and the length re-ask does not fix it.
 - The narration copies the outline summaries.
 - The Qwen3.5 comic is thinner now (fewer lines a beat).
+
+## Follow-up experiments (2026-12-07, after the rerun)
+
+**Script.** `scripts/spike_story_followup.py`, run by hand. It reuses `spike_story_models`
+(engine, recording backend, books). Its variants monkeypatch planner prompt functions inside the
+script; `src/` is not changed.
+
+**Set-up.** The engine, cache and GPU rules are the same as above. The GPU was free (41 MiB), and
+the engine was stopped after every run.
+
+**Inputs.**
+- A works on the rerun's Qwen3.5 Polish `story.json`.
+- C reuses the rerun's outlines for both books, so only the story step changes.
+
+Results are in `/tmp/claude-1000/s/169074202270/scratchpad/story-spike/followup/`.
+
+### A. A Polish language-fix pass
+
+**Set-up.**
+- The rerun's Qwen3.5 Polish story was sent in parts of 4 beats.
+- The prompt is in English. It asks for fixes to grammar, spelling, case and gender agreement,
+  non-words, calques and unnatural phrasing, and for any mention of beats or the outline to be
+  removed.
+- It must keep the meaning, names, speakers and line counts, the length within ±15%, the dog's
+  sound-only lines, and the tone (no morals added).
+- The answer has the same shape: `{"beats":[{"id","narration","lines":[{"speaker","text"}]}]}`.
+
+**Results.**
+
+| Model | Valid answers (same ids, speakers and line counts) | Length after / before | Time |
+|---|---|---|---|
+| Bielik v3.1, temperature 0.2, no `format`, whole book (3 parts) | 3/3 first try | 0.97–1.00 | 95 s, or about 8 s a beat, plus a model swap |
+| Qwen3.5 9B, temperature 0.2, JSON mode, part 1 only (b1–b4) | 1/1 first try | 0.91–1.02 | 16 s, or about 4 s a beat (about 50 s a book) |
+
+Neither model added morals or changed the story.
+
+**Bielik's fixes: correct, but timid.** It changed little and fixed 6 of the 17 errors in the
+story text. The premise and arc errors ("psiem", "zagrzążają", "stawa się") are in the outline,
+which the fix pass does not see and which no reader sees.
+
+| Before | After Bielik | |
+|---|---|---|
+| "Jest tu nikogo!" | "Nikogo tu nie ma!" | fixed |
+| "ciemne jak obszar" | "ciemne jak smoła" | fixed |
+| "ucha mi się duszą" | "uszy mi się duszą" | half fixed; still an odd idiom |
+| "zanim buty nam pękną" | "zanim buty nam przemokną" | fixed |
+| "pestka: Hrrrff... grumble..." | "Hrrrff..." | fixed |
+| "Nie mogę tego lubić" | "Nie mogę tego polubić" | still odd |
+| "który czuł pies w beatcie b3" | unchanged | **missed**, even though the prompt asked |
+| "chwyci Pestkę", "Pestka liznie" | unchanged | missed (should be "chwyta", "liże") |
+| "mruczy niezadowolony", "a on drży" (Pestka is a female dog) | unchanged | missed |
+| "Buty Pestki" (a dog in boots), "szybciej niż nigdy", "wskazuje dół", "siada na korycie" | unchanged | missed |
+| "Woof! Woof!" (not a Polish sound), "Hau! W dół! Tam!" (words) | unchanged | missed |
+
+**Qwen3.5 fixing its own text (b1–b4): bolder.**
+
+- "mruczy niezadowolony" → "mruczy niezadowolona" (agreement fixed).
+- "Woof! Woof!" → "Hau! Hau!".
+- "Nie mogę tego lubić" → "Nie lubię tego!".
+- "Jest tu nikogo!" → "Tu nikogo nie ma!".
+- "grumble" removed.
+- "ciemne jak obszar" was fixed by dropping the simile ("niebo robi się ciemne").
+
+That is 6 of 6 errors in the part. b5–b12 (the meta leak, "chwyci", "liznie") were not tried.
+
+### B. Bielik with a JSON schema as `format`
+
+The engine refused both requests: a tiny two-field schema, and a page-plan part schema (4 pages,
+each with panels of description and cast). Both got 400 "Failed to initialize samplers:
+std::exception", the same error as `format: "json"`. The engine (Ollama 0.40.21's llama-server)
+cannot build any grammar sampler for this GGUF, so Bielik never got to write. **Bielik cannot come
+back through a schema with this engine.** It took 2 minutes.
+
+### C. Length and copying prompt variants on Qwen3.5 (same outlines)
+
+The variants:
+
+- **C1.** "at least N sentences (at least L words; the most H)", with N the top of the range. For
+  a comic: "at least N lines".
+- **C2.** C1, plus each summary shown under "what happens (do not copy these words; write the
+  scene: what they see, do, say and feel)", plus "Never mention beats, beat ids or the outline in
+  the story text."
+- **C3.** C2 in parts of 2 beats. For comics, also "When two or more characters who can speak are
+  in the beat, write at least 3 lines."
+- **C0.** Today's prompt, rerun as a control.
+
+"Copied" counts the beats whose narration repeats 8 or more words in a row from their outline
+summary.
+
+| Book (beats) | Variant | In target | Words a beat | Lines a beat | Copied | Valid first | Retries / length re-asks | Story time |
+|---|---|---|---|---|---|---|---|---|
+| Polish (12), target 44–67 | rerun | 0/12 | 33.4 | 1.5 | 9 | 3/3 | 0 / 3 | 146 s |
+| | C0 | 0/12 | 24.8 | 1.33 | 8 | 3/3 | 0 / 3 | 136 s |
+| | C1 | 0/12 | 30.6 | 1.58 | 10 | 3/3 | 0 / 3 | 142 s |
+| | C2 | 0/12 | 28.1 | 1.25 | **5** | 3/3 | 0 / 3 | 136 s |
+| | C3 | 0/12 | 30.4 | 1.75 | 9 | 6/6 | 1 / 5 | 151 s |
+| English comic (first 12 of 40), target 26–53 | rerun | 4/12 | 24.1 | 2.0 | 2 | 4/4 | 0 / 2 | 95 s |
+| | C0 | 4/12 | 23.9 | 2.0 | 3 | 4/4 | 0 / 3 | 111 s |
+| | C1 | 7/12 | 28.5 | 3.08 | 0 | 4/4 | 0 / 0 | 79 s |
+| | C2 | 6/12 | 26.8 | 2.92 | 1 | 3/4 | 1 / 1 | 106 s |
+| | **C3** | **10/12** | 28.8 | 2.67 | **0** | 6/6 | 0 / 1 | 93 s |
+
+**Polish: no variant reached the word target.** The reason is visible in the text. Qwen does write
+the sentences it is asked for: 4.6 to 5.9 sentences a beat in C1–C3. But its Polish sentences,
+dialogue included, average 5–6 words, not the 13 words a sentence that `SENTENCE_WORDS` assumes.
+So "5 sentences" yields about 30 words.
+
+- C2 halved the copying (5 beats against 8–10), but the narration still opens with a paraphrase of
+  the summary. The summaries are themselves two Polish narration sentences, so copying them is
+  the easy way.
+- C2 is not richer. It adds similes ("Deszcz uderza w zieloną kurtkę jak tysiąc małych kamieni")
+  and new errors ("oślepia Ola"). It pads by giving Ola two lines in a row instead of a reply:
+  "ola: To tylko huk, prawda? Nie boimy się!" / "ola: Musimy być silni jak góry!".
+- C3 costs 15 s more for no gain on the Polish book.
+- No variant mentioned beats or ids in the text. The rerun's one leak ("w beatcie b3") did not
+  recur, but C0 had none either, so one sample proves little.
+
+**Comic: C3 is clearly better.** It hit the target 10/12 against 4/12, with no copying and 2.7
+lines a beat. It was also faster than C0 (93 s against 111 s), because fewer beats were sent back.
+The text is richer, not padded. The voices are sharper:
+
+> leo: Statistically improbable, Maya. But possible.
+> mr-harlow: Old debts don't rot, boy. Not in this town.
+> leo: Wait. He wasn't angry. He was scared.
+
+C1 got more lines but padded them into clipped one-liners: "maya: Third time tonight!" / "leo:
+It's not random." / "maya: It's a glitch." / "leo: Or someone inside."
+
+### Recommendations
+
+**(a) A Polish fix pass: yes, with the story model itself (Qwen3.5), not Bielik.**
+
+- Qwen's pass in JSON mode fixed every error in the part tested.
+- It keeps lines and speakers, and costs about 4 s a beat (about 50 s for a 12-page book) with no
+  model swap.
+- Bielik's pass is valid and safe but timid: it fixed 6 of 17 errors, missed the meta leak and the
+  gender agreement, and costs 95 s plus a swap of a model that runs partly on the CPU.
+- Use the same check as here: same ids, speakers and line counts, and length within ±15%. Fall
+  back to the original part if the check fails.
+- The pass does not make the Polish clean. A human read-through is still needed.
+- Add a cheap code check, whatever the pass: text that mentions "beat"/"b\d+" or an English sound
+  word in a Polish book is sent back.
+
+**(b) Bielik cannot come back through a schema with this engine.** Every grammar (`"json"` or a
+schema) gets 400 "Failed to initialize samplers". Revisit only with a newer engine release.
+
+**(c) Prompt variant:**
+
+- **Comics:** adopt **C3**: parts of 2 beats, the "what happens (do not copy…)" label, the
+  "never mention beats" rule, and "at least 3 lines when two or more speakers are in the beat".
+- **Picture books:** adopt the **C2** label and rule, and keep parts of 4. They halve the copying
+  and cost nothing.
+- **Do not** adopt "at least N sentences" as the fix for Polish length. The model already writes
+  N sentences; they are short.
+
+Also for the Polish book:
+
+- Count sentences of narration only, or set `SENTENCE_WORDS` per language (about 6 for Qwen's
+  Polish with dialogue), or lower the picture-book targets.
+- Consider writing the outline's beat summaries in English, as planning notes the writer cannot
+  paste into the Polish text. That was not tried.
