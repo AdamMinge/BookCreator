@@ -281,3 +281,81 @@ export function readPdf(path: string): { pages: number; text: string } {
   const out = execFileSync('uv', ['run', 'python', '-I', '-c', script, path], { cwd: join(import.meta.dirname, '..', '..'), encoding: 'utf8' })
   return JSON.parse(out.trim().split('\n').pop() as string)
 }
+
+// ------------------------------------------------------------------------------ places & things
+
+/** A 1x1 PNG: a photo the intake accepts (it is decoded and stored again with only the picture in it). */
+const PHOTO = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
+/** Adds a place or a thing on the Places & things step; the description is saved when its box loses the focus. */
+export async function addPlace(
+  page: Page,
+  name: string,
+  options: { kind?: 'Place' | 'Thing'; description: string; photo?: boolean },
+): Promise<void> {
+  await step(page, 'Places & things')
+  await page.getByRole('radio', { name: options.kind ?? 'Place' }).check()
+  await page.getByLabel('New place or thing').fill(name)
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  const it = card(page, name)
+  await expect(it).toBeVisible()
+  const field = it.getByLabel('What it looks like')
+  await field.fill(options.description)
+  await field.blur()
+  if (options.photo) {
+    await it.locator('input[type="file"]').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: PHOTO })
+    await expect(it.getByRole('img', { name: 'Reference 1' })).toBeVisible()
+  }
+}
+
+/** Looks, a choice and approval for one place or thing; `pick` is the look chosen (1 is the first). */
+export async function approvePlace(page: Page, name: string, pick = 1): Promise<void> {
+  const it = card(page, name)
+  await it.getByRole('button', { name: 'Generate looks' }).click()
+  const look = it.getByRole('button', { name: new RegExp(`^Choose look ${pick}$`) })
+  await expect(look).toBeVisible()
+  await look.click()
+  await expect(look).toHaveAttribute('aria-pressed', 'true')
+  await it.getByRole('button', { name: 'Approve look' }).click()
+  await expect(it.getByText('Approved', { exact: true }).first()).toBeVisible()
+}
+
+/** Opens the card of an approved place or thing (it is one row until then). */
+export async function openPlace(page: Page, name: string): Promise<Locator> {
+  await step(page, 'Places & things')
+  const it = card(page, name)
+  const edit = it.getByRole('button', { name: 'Edit', exact: true })
+  if (await edit.isVisible()) await edit.click()
+  await expect(it.getByLabel('What it looks like')).toBeVisible()
+  return it
+}
+
+/** "Use in scenes": ticks the pictures called `labels` and saves, once. */
+export async function useInScenes(page: Page, name: string, labels: string[]): Promise<void> {
+  const it = await openPlace(page, name)
+  await it.getByRole('button', { name: /Use in scenes/ }).click()
+  const group = it.getByRole('group', { name: 'Use in scenes' })
+  for (const label of labels) await group.getByRole('checkbox', { name: new RegExp(`^${label}\\b`) }).check()
+  await group.getByRole('button', { name: 'Save' }).click()
+  await expect(group.getByText(/^Saved\./)).toBeVisible()
+}
+
+/** Changes what a place or thing looks like, as an author going back would. */
+export async function changePlaceDescription(page: Page, name: string, description: string): Promise<Locator> {
+  const it = await openPlace(page, name)
+  const field = it.getByLabel('What it looks like')
+  await field.fill(description)
+  await field.blur()
+  return it
+}
+
+/** The pictures (and how many versions each has) as the server has them now. */
+export async function versionsByPicture(page: Page): Promise<Record<string, number>> {
+  const made = await madeSoFar(page)
+  return Object.fromEntries(made.illustrations.map((i) => [i.id, i.candidate_count]))
+}
+
+export { confirmBatch, illustrationCards }
