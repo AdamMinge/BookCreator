@@ -10,7 +10,9 @@ no text; covers, title page and dedication are not content pages.
 The writer is told the book's genre and readers (`story.genres`). The outline has a shape (a want,
 an obstacle, stakes, turning points, setups that pay off, a character who changes). The story is
 written a few beats at a time (`CHUNK_BEATS`), so each request stays small enough for a local
-model; each beat has a length in words that its page or panel can hold (`word_targets`).
+model; each beat has a length in words that its page or panel can hold (`word_targets`). The
+pages, their panels and the beats each panel shows are decided in code (`group_beats`); the model
+describes the pictures a few pages at a time (`PLAN_CHUNK_PAGES`), then the covers.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from bookcreator.core.models import (
     StoryDraft,
 )
 from bookcreator.core.store import BookError
-from bookcreator.core.validate import story_problems, validate_plan
+from bookcreator.core.validate import story_problems, subject_problems, validate_plan
 from bookcreator.images.prompts import what_it_is
 from bookcreator.render.geometry import COMIC_CAPTION_BAND
 from bookcreator.story.capacity import (
@@ -338,23 +340,49 @@ SUBPLOT_PAGES = 16  # a picture book of this many content pages or more gets a s
 SUBPLOT_COMIC_BEATS = 30  # and so does a comic of about this many beats or more
 
 
+COMIC_BEATS_PER_PAGE = 2.5  # a comic outline is asked for about this many beats a page
+
+
 def _comic_beat_range(spec: BookSpec) -> tuple[int, int]:
     c = _comic(spec)
     return spec.content_pages * c.panels_min, spec.content_pages * c.panels_max
 
 
+def comic_beat_target(spec: BookSpec) -> int:
+    """The beats a comic outline is asked for: about `COMIC_BEATS_PER_PAGE` a page, within the
+    format's range (one beat per panel, from the fewest panels a page may have to the most).
+    A model left to pick in the range picked its ends (the story model spike)."""
+    low, high = _comic_beat_range(spec)
+    return min(max(round(spec.content_pages * COMIC_BEATS_PER_PAGE), low), high)
+
+
 def _outline_size(spec: BookSpec) -> str:
     if spec.format.kind == "comic":
         low, high = _comic_beat_range(spec)
-        return f"between {low} and {high} beats (about one beat per panel)"
-    return f"about {spec.content_pages} beats (about one beat per page)"
+        return f"about {comic_beat_target(spec)} beats (between {low} and {high}; about one beat per panel)"
+    pages = spec.content_pages
+    return f"about {pages} beats (at least {pages}; about one beat per page)"
+
+
+def _outline_count_error(spec: BookSpec, count: int) -> str | None:
+    """Why an outline of `count` beats cannot be laid out, or None: a comic's beats must fit its
+    panels (`_comic_beat_range`), and each picture-book page needs a beat of its own (more beats
+    than pages is fine: consecutive beats share a page)."""
+    if spec.format.kind == "comic":
+        low, high = _comic_beat_range(spec)
+        if not low <= count <= high:
+            return f"the outline has {count} beats; write between {low} and {high}"
+        return None
+    if count < spec.content_pages:
+        return f"the outline has {count} beats; write at least {spec.content_pages}, one for each page"
+    return None
 
 
 def _wants_subplot(spec: BookSpec) -> bool:
     """A longer book has room for a subplot: 16 content pages or more, or a comic of about 30
-    beats or more (the middle of the beats it may have)."""
+    beats or more (the beats its outline is asked for)."""
     if spec.format.kind == "comic":
-        return sum(_comic_beat_range(spec)) // 2 >= SUBPLOT_COMIC_BEATS
+        return comic_beat_target(spec) >= SUBPLOT_COMIC_BEATS
     return spec.content_pages >= SUBPLOT_PAGES
 
 
@@ -441,6 +469,7 @@ Beat ids are lowercase letters, digits and hyphens (b1, b2, ...) and unique."""
         if not outline.beats:
             raise ValueError("the outline needs at least one beat")
         _reject(_id_errors("outline beat", [b.id for b in outline.beats]))
+        _reject([e for e in [_outline_count_error(spec, len(outline.beats))] if e])
         return outline.model_copy(update={"setups": _usable_setups(setups, [b.id for b in outline.beats])})
 
     return ask_json(llm, system, prompt, parse)
@@ -517,22 +546,21 @@ class ComicBudget:
 
 
 def comic_budget(spec: BookSpec, beats: int) -> ComicBudget | None:
-    """The budget of a comic beat, for a story of `beats` beats: one beat per panel, on pages of as
-    many panels as the beats per page (within the format's panel range and templates). The
-    smallest panel of that page decides, so no beat is asked for more than its panel holds.
-    None for a book that has no comic templates."""
-    counts = sorted(int(t.split("_")[1]) for t in spec.format.templates if t.startswith("comic_"))
-    if not counts:
+    """The budget of a comic beat, for a story of `beats` beats: one beat per panel, on the pages
+    `group_beats` makes of them. The smallest panel of those pages decides, so no beat is asked
+    for more than its panel holds. None for a book that has no comic page to put them on."""
+    if spec.format.kind != "comic":
         return None
-    c = _comic(spec)
-    per_page = min(max(round(beats / spec.content_pages), c.panels_min), c.panels_max)
-    n = min(counts, key=lambda k: (abs(k - per_page), k))
-    template = f"comic_{n}"
+    try:
+        groups = group_beats(spec, [f"b{i}" for i in range(1, max(beats, 1) + 1)])
+    except PlanningError:
+        return None
     panels = []
-    for index in range(n):
-        bubbles, words = panel_bubble_budget(spec, template, index)
-        ceiling = min(bubbles * AVERAGE_BUBBLE_WORDS, page_word_capacity(spec, template, index))
-        panels.append(ComicBudget(template, bubbles, words, ceiling))
+    for template in sorted({f"comic_{len(page)}" for page in groups}):
+        for index in range(int(template.split("_")[1])):
+            bubbles, words = panel_bubble_budget(spec, template, index)
+            ceiling = min(bubbles * AVERAGE_BUBBLE_WORDS, page_word_capacity(spec, template, index))
+            panels.append(ComicBudget(template, bubbles, words, ceiling))
     return min(panels, key=lambda p: (p.ceiling, p.bubbles))
 
 
@@ -995,38 +1023,6 @@ def reconcile_bubbles(
     return out
 
 
-def _listed(counts: list[int]) -> str:
-    return ", ".join(str(c) for c in counts[:-1]) + f" and {counts[-1]}" if len(counts) > 1 else str(counts[0])
-
-
-def _bubbles_note(spec: BookSpec, template: str) -> str:
-    """How many speech bubbles each panel of a comic template holds, in reading order."""
-    count = int(template.split("_")[1])
-    counts = [panel_bubble_budget(spec, template, i)[0] for i in range(count)]
-    if count == 1:
-        return f"; its panel holds at most {counts[0]} speech bubbles"
-    return f"; its panels hold at most {_listed(counts)} speech bubbles, in order"
-
-
-def _page_help(spec: BookSpec) -> str:
-    comic = spec.format.kind == "comic"
-    rows = [
-        f"- `{t}`: {_TEMPLATE_HELP[t]}" + (_bubbles_note(spec, t) if comic and t.startswith("comic_") else "")
-        for t in spec.format.templates
-    ]
-    if comic:
-        c = _comic(spec)
-        rule = (
-            f"Every page is a comic page: `comic_N` has exactly N panels, and N must be between "
-            f"{c.panels_min} and {c.panels_max}.\n"
-            "A panel shows one bubble per line of dialogue of its beats, and holds the speech bubbles "
-            "listed above: put a beat with a long conversation on a panel that holds all its lines, "
-            "and do not put beats together on a panel when their lines add up to more."
-        )
-    else:
-        rule = "Every page has exactly 1 panel."
-    return "Allowed templates:\n" + "\n".join(rows) + "\n" + rule
-
 def _beat_summary(beat: Beat) -> dict:
     summary = {
         "id": beat.id,
@@ -1099,97 +1095,360 @@ def _first_bubbles(
     return default_bubbles(panel_id, lines, caption, _rtl(spec), panel_bubble_shape(spec, template, index))
 
 
-def plan_pages(spec: BookSpec, draft: StoryDraft, llm: TextBackend) -> PagePlan:
-    """Group beats into pages and panels, describe every picture, and add the cover (and back cover).
+# ------------------------------------------------------------- pages grouped in code
 
-    The answer is checked with `validate_plan`, so a plan that breaks a rule is sent back. Panel text
-    comes from the story's beats. Comic panels get one first-guess bubble per line, in reading order.
-    """
-    problems = story_problems(spec, draft.beats)
-    if problems:
+PLAN_CHUNK_PAGES = 4  # pages whose pictures one request of the page plan describes
+
+
+def _page_templates(spec: BookSpec) -> dict[int, list[str]]:
+    """Panel count -> the format's templates for a page of that many panels, in the format's
+    order: comic pages within the format's panel range, or a picture-book page of one picture.
+    Never a spread: an automatic plan makes none (the author may still choose one)."""
+    comic = spec.format.kind == "comic"
+    c = _comic(spec)
+    out: dict[int, list[str]] = {}
+    for template in spec.format.templates:
+        if template == "spread" or template.startswith("comic_") != comic:
+            continue
+        count = int(template.split("_")[1]) if comic else 1
+        if comic and not c.panels_min <= count <= c.panels_max:
+            continue
+        out.setdefault(count, []).append(template)
+    return out
+
+
+def _runs(items: list[str], parts: int) -> list[list[str]]:
+    """`items` in order, cut into `parts` runs of consecutive items as even as possible. With
+    fewer items than parts, an item fills several runs in a row."""
+    n = len(items)
+    if n >= parts:
+        return [items[i * n // parts : (i + 1) * n // parts] for i in range(parts)]
+    return [[items[i * n // parts]] for i in range(parts)]
+
+
+def _panel_counts(total: int, pages: int, counts: list[int]) -> list[int]:
+    """Panels on each page: about `total` in all, each page one of `counts` (sorted), as even as
+    possible: the two counts either side of the average, the fuller pages spread through the book."""
+    average = total / pages
+    low = max((c for c in counts if c <= average), default=counts[0])
+    high = min((c for c in counts if c >= average), default=counts[-1])
+    if low == high:
+        return [low] * pages
+    fuller = min(max(round((total - pages * low) / (high - low)), 0), pages)
+    return [high if (i + 1) * fuller // pages > i * fuller // pages else low for i in range(pages)]
+
+
+def group_beats(spec: BookSpec, beat_ids: list[str]) -> list[list[list[str]]]:
+    """Pages -> panels -> the beat ids each panel shows, in story order: decided here, not by
+    the model (no local model kept a comic's page count).
+
+    There are exactly `content_pages` pages and no spreads. A picture-book page has one picture
+    and one beat, or consecutive beats when there are more beats than pages. A comic page has
+    between `panels_min` and `panels_max` panels (counts the format has a template for), as
+    evenly as possible, one beat to a panel: a panel shows consecutive beats when there are more
+    beats than the pages hold, and a beat fills consecutive panels when there are fewer (its
+    words go on the first). Raises `PlanningError` when the beats cannot be laid out."""
+    pages = spec.content_pages
+    ids = list(beat_ids)
+    templates = _page_templates(spec)
+    if not ids:
+        raise PlanningError("The story has no beats to lay out.")
+    if spec.format.kind != "comic":
+        if 1 not in templates:
+            raise PlanningError(
+                "This format has no page template for one picture, so its pages cannot be planned automatically."
+            )
+        if len(ids) < pages:
+            raise PlanningError(
+                f"The story has {len(ids)} beats for {pages} pages: each page needs a beat of its own. "
+                "Make a longer outline, or give the book fewer pages."
+            )
+        return [[run] for run in _runs(ids, pages)]
+    counts = sorted(templates)
+    if not counts:
+        c = _comic(spec)
         raise PlanningError(
-            "The story uses characters, outfits, places or things the book does not declare, so it cannot be laid "
-            "out until they are added or the story is changed: " + "; ".join(problems[:MAX_FEEDBACK_ERRORS])
+            f"This comic format has no page template with {c.panels_min} to {c.panels_max} panels, "
+            "so its pages cannot be planned automatically."
         )
-    width, height = spec.format.page_sizes[spec.page_size]
-    back = spec.format.front_matter.back_cover
+    total = min(max(len(ids), pages * counts[0]), pages * counts[-1])
+    per_page = _panel_counts(total, pages, counts)
+    panels = _runs(ids, sum(per_page))
+    out, start = [], 0
+    for count in per_page:
+        out.append(panels[start : start + count])
+        start += count
+    return out
+
+
+# ------------------------------------------------------------------ the page plan
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _pages_listing(
+    numbers: list[int], groups: list[list[list[str]]], beats: dict[str, Beat], choices: dict[int, list[str]]
+) -> tuple[str, bool]:
+    """The pages of a part with their fixed panels and each panel's beats, and whether a panel
+    shows a beat again."""
+    rows: list[str] = []
+    again = False
+    seen = {beat_id for page in groups[: numbers[0] - 1] for panel in page for beat_id in panel}
+    for number in numbers:
+        page = groups[number - 1]
+        options = choices[len(page)]
+        head = f"Page {number}: {_plural(len(page), 'panel')}"
+        if len(options) > 1:
+            rows.append(f"{head}; choose its template")
+        else:
+            rows.append(f"{head}, template {options[0]} ({_TEMPLATE_HELP.get(options[0], options[0])})")
+        for q, panel in enumerate(page, start=1):
+            new = [beat_id for beat_id in panel if beat_id not in seen]
+            if not new:
+                again = True
+                rows.append(f"- Panel {q} shows {', '.join(panel)} again (another moment of the same action)")
+                continue
+            if len(new) == 1:
+                rows.append(f"- Panel {q} shows {new[0]}: {json.dumps(_beat_summary(beats[new[0]]), ensure_ascii=False)}")
+            else:
+                rows.append(f"- Panel {q} shows {', '.join(new)}:")
+                rows += [f"  {beat_id}: {json.dumps(_beat_summary(beats[beat_id]), ensure_ascii=False)}" for beat_id in new]
+            seen.update(new)
+    return "\n".join(rows), again
+
+
+def _picture_rules(spec: BookSpec, cover: bool = False) -> str:
+    """How to write a picture: a panel's (in story order, after the picture before it) or a cover's."""
+    what = "each cover" if cover else "each panel's picture"
+    rows = [
+        f"For {what} write `description` in English: the setting, the action, the mood and the\n"
+        "composition; never ask for any text in the picture."
+    ]
+    if cover:
+        rows.append(
+            f'Name each character with what it is ("{_name_example(spec)}"), give each visible character a pose '
+            "that suits its body (a real animal moves like that animal), and state the place, time of day, "
+            "weather and light."
+        )
+        rows.append('`cast` lists who is visible, each {"character_id": <declared id>, "outfit": <outfit id>}.')
+    else:
+        rows.append(
+            f'Name each character with what it is on first mention ("{_name_example(spec)}"), give each visible '
+            "character a pose that suits its body (a real animal moves like that animal), and state the place, "
+            "time of day, weather and light, kept the same as the previous picture unless the story moves on."
+        )
+        rows.append(
+            '`cast` lists who is visible, each {"character_id": <declared id>, "outfit": <outfit id>}; '
+            "everyone who speaks in the panel is in it."
+        )
+    return "\n".join(rows)
+
+
+def _plan_part_prompt(
+    spec: BookSpec,
+    numbers: list[int],
+    groups: list[list[list[str]]],
+    beats: dict[str, Beat],
+    part: int,
+    parts: int,
+    previous: tuple[int, str] | None,
+) -> str:
+    choices = _page_templates(spec)
+    listing, again = _pages_listing(numbers, groups, beats, choices)
+    first, last = numbers[0], numbers[-1]
+    span = f"page {first}" if first == last else f"pages {first} to {last}"
+    choose = sorted({len(groups[n - 1]) for n in numbers if len(choices[len(groups[n - 1])]) > 1})
+    templates = ""
+    if choose:
+        rows = []
+        for count in choose:
+            label = "" if len(choose) == 1 else f" (a page of {_plural(count, 'panel')})"
+            rows.append(f"Choose the `template` of each page{label} among:")
+            rows += [f"- `{t}`: {_TEMPLATE_HELP.get(t, t)}" for t in choices[count]]
+        templates = "\n".join(rows)
+    if previous is None:
+        before = "This part opens the book."
+    else:
+        before = f"The picture just before this part (page {previous[0]}): {previous[1]}"
+    places = ', "places": ["..."]' if spec.places else ""
     places_note = (
         " `places` lists the declared places and things visible, by id (never invent one); "
         "leave `places` out to use those of the panel's beats."
         if spec.places
         else ""
     )
-    system = _system("a picture-book and comic page designer")
-    # the cover and back cover are told like a picture: they may name places too
-    cover_shape = '{"description": "...", "cast": []' + (', "places": []' if spec.places else '') + '}'
-    prompt = f"""\
-Plan the pages of this book from its finished story script.
+    template_key = '"template": "...", ' if choose else ""
+    again_note = "\nA panel that shows a beat again shows another moment of its action; its words are on the panel before." if again else ""
+    return f"""\
+Plan part {part} of {parts} of the pages of this book: {span} of {spec.content_pages}.
+The pages and their panels are already laid out; describe the picture of every panel.
 
 {_with(_book_block(spec), _characters_block(spec), _places_block(spec))}
 
-{_page_help(spec)}
+{_with(templates, before)}
 
-Story beats, in order:
-{_dump([_beat_summary(b) for b in draft.beats])}
+The pages, and the story beats each panel shows:
+{listing}
 
-Make exactly {spec.content_pages} content pages (a `spread` counts as 2; covers are extra and not counted).
-Every beat must appear in exactly one panel, in story order. A panel lists the beat ids it shows;
-a panel may show several consecutive beats. Each panel gets one picture.
-For each picture write `description` in English: the setting, the action, the mood and the
-composition; never ask for any text in the picture.
-Name each character with what it is on first mention ("{_name_example(spec)}"), give each visible character a pose that suits its body (a real animal moves like that animal), and state the place, time of day, weather and light, kept the same as the previous picture unless the story moves on.
-`cast` lists who is visible, each {{"character_id": <declared id>, "outfit": <outfit id>}}; everyone who speaks in the panel is in it.
-Leave `cast` out to use the cast of the panel's beats.{places_note}
-Also describe the front cover{' and the back cover' if back else ''} the same way.
+{_picture_rules(spec)}
+Leave `cast` out to use the cast of the panel's beats.{places_note}{again_note}
+
+Answer with this JSON shape, with exactly {_plural(len(numbers), 'page')} ({span}) in order, each with exactly its panels in order:
+{{"pages": [{{"page": {first}, {template_key}"panels": [{{"description": "...", "cast": [{{"character_id": "...", "outfit": "..."}}]{places}}}]}}]}}"""
+
+
+def _covers_prompt(spec: BookSpec, draft: StoryDraft) -> str:
+    back = spec.format.front_matter.back_cover
+    shape = '{"description": "...", "cast": []' + (', "places": []' if spec.places else "") + "}"
+    story = []
+    if draft.outline.premise_line:
+        story.append(f"Premise line: {draft.outline.premise_line}")
+    story += [f"- {b.id}: {b.summary}" for b in draft.outline.beats]
+    places_note = " `places` lists the declared places and things visible, by id (never invent one)." if spec.places else ""
+    return f"""\
+Plan the covers of this book: describe the front cover{' and the back cover' if back else ''}. Its pages are planned already.
+
+{_with(_book_block(spec), _characters_block(spec), _places_block(spec))}
+
+The story in short:
+{chr(10).join(story) or '(no outline)'}
+
+{_picture_rules(spec, cover=True)}{places_note}
 
 Answer with this JSON shape:
-{{"pages": [{{"template": "{spec.format.templates[0]}", "panels": [{{"beats": ["b1"],
- "illustration": {{"description": "...", "cast": [{{"character_id": "...", "outfit": "..."}}]{', "places": ["..."]' if spec.places else ''}}}}}]}}],
- "cover": {cover_shape}{f', "back_cover": {cover_shape}' if back else ''}}}"""
+{{"cover": {shape}{f', "back_cover": {shape}' if back else ''}}}"""
 
+
+@dataclass
+class _Part:
+    """The pages of a part of the plan, their pictures, and the beats whose words are shown so far."""
+
+    pages: list[Page]
+    illustrations: list[Illustration]
+    shown: set[str] | None
+
+
+def plan_pages(
+    spec: BookSpec,
+    draft: StoryDraft,
+    llm: TextBackend,
+    progress: Callable[[int, int], None] | None = None,
+) -> PagePlan:
+    """The page plan: the pages and panels and the beats each shows come from `group_beats`; the
+    model describes the pictures (and picks a page's template where the format has a choice), in
+    parts of `PLAN_CHUNK_PAGES` pages, then the cover (and back cover) in a last small request.
+
+    Each part carries the book, its characters and places, its own beats, and the picture just
+    before it (for continuity). A part that breaks a rule (unknown characters, outfits or places,
+    the wrong number of pages or panels) is asked again alone, by `ask_json`. Panel text comes
+    from the story's beats; whoever speaks in a panel is in its picture; comic panels get one
+    first-guess bubble per line, in reading order. The whole plan passes `validate_plan`.
+    `progress(part, parts)` is called before each request, the covers included."""
+    problems = story_problems(spec, draft.beats)
+    if problems:
+        raise PlanningError(
+            "The story uses characters, outfits, places or things the book does not declare, so it cannot be laid "
+            "out until they are added or the story is changed: " + "; ".join(problems[:MAX_FEEDBACK_ERRORS])
+        )
+    groups = group_beats(spec, [b.id for b in draft.beats])
+    choices = _page_templates(spec)
     beats = {b.id: b for b in draft.beats}
+    width, height = spec.format.page_sizes[spec.page_size]
+    system = _system("a picture-book and comic page designer")
+    numbers = list(range(1, len(groups) + 1))
+    chunks = [numbers[i : i + PLAN_CHUNK_PAGES] for i in range(0, len(numbers), PLAN_CHUNK_PAGES)]
+    parts = len(chunks) + 1  # and the covers
 
-    def parse(data: object) -> PagePlan:
+    def parse_part(chunk: list[int], shown_before: set[str] | None) -> Callable[[object], _Part]:
+        def parse(data: object) -> _Part:
+            raw_pages = _list(_obj(data, "the answer").get("pages"), "pages")
+            if len(raw_pages) != len(chunk):
+                raise ValueError(
+                    f"the answer must have exactly {_plural(len(chunk), 'page')} (pages {chunk[0]} to {chunk[-1]}), "
+                    f"got {len(raw_pages)}"
+                )
+            shown = None if shown_before is None else set(shown_before)
+            pages: list[Page] = []
+            illustrations: list[Illustration] = []
+            errors: list[str] = []
+            for p, raw_page in zip(chunk, raw_pages):
+                group = groups[p - 1]
+                page_in = _obj(raw_page, f"page {p}")
+                raw_panels = _list(page_in.get("panels"), f"page {p} panels")
+                if len(raw_panels) != len(group):
+                    raise ValueError(f"page {p} needs exactly {_plural(len(group), 'panel')}, got {len(raw_panels)}")
+                options = choices[len(group)]
+                template = page_in.get("template") if len(options) > 1 else None
+                if template is None:
+                    template = options[0]
+                elif template not in options:
+                    errors.append(f"page {p}: template {template} is not one of {', '.join(options)}")
+                    template = options[0]
+                panels: list[Panel] = []
+                for q, (beat_ids, raw_panel) in enumerate(zip(group, raw_panels), start=1):
+                    if isinstance(raw_panel, dict) and isinstance(raw_panel.get("illustration"), dict):
+                        raw_panel = raw_panel["illustration"]  # the shape of a whole plan, which some models know
+                    used = [beats[i] for i in beat_ids]
+                    default_cast: list[CastMember] = []
+                    for beat in used:
+                        for m in beat.cast:
+                            if all(m.character_id != d.character_id for d in default_cast):
+                                default_cast.append(m)
+                    # the places of the panel's beats, in order of first appearance
+                    default_places = list(dict.fromkeys(place for beat in used for place in beat.places))
+                    description, cast, places = _illustration(
+                        spec, raw_panel, f"panel {p}.{q}", default_cast, default_places)
+                    narration, lines = panel_text(beats, beat_ids, shown)
+                    cast = _with_speakers(spec, cast, lines)
+                    panel_id, illustration_id = f"panel-{p}-{q}", f"ill-{p}-{q}"
+                    errors += subject_problems(spec, f"illustration {illustration_id}", cast=cast, places=places)
+                    illustrations.append(Illustration(
+                        id=illustration_id, description=description, cast=cast, places=places,
+                        aspect_ratio=_aspect(template, q - 1, width, height)))
+                    panels.append(Panel(
+                        id=panel_id, beat_ids=list(beat_ids), illustration_id=illustration_id,
+                        narration=narration, lines=lines,
+                        bubbles=_first_bubbles(spec, template, q - 1, panel_id, lines, bool(narration))))
+                pages.append(Page(id=f"page-{p}", template=template, panels=panels))
+            _reject(errors)
+            return _Part(pages, illustrations, shown)
+
+        return parse
+
+    def parse_covers(data: object) -> list[Illustration]:
         body = _obj(data, "the answer")
-        pages: list[Page] = []
-        illustrations: list[Illustration] = []
-        shown: set[str] | None = set() if spec.format.kind == "comic" else None  # beats whose words are on a panel
-        for p, raw_page in enumerate(_list(body.get("pages"), "pages"), start=1):
-            page_in = _obj(raw_page, f"page {p}")
-            template = page_in.get("template")
-            panels: list[Panel] = []
-            for q, raw_panel in enumerate(_list(page_in.get("panels"), f"page {p} panels"), start=1):
-                panel_in = _obj(raw_panel, f"panel {p}.{q}")
-                beat_ids = _list(panel_in.get("beats"), f"panel {p}.{q} beats")
-                used = [beats[i] for i in beat_ids if i in beats]
-                default_cast: list[CastMember] = []
-                for beat in used:
-                    for m in beat.cast:
-                        if all(m.character_id != d.character_id for d in default_cast):
-                            default_cast.append(m)
-                # the places of the panel's beats, in order of first appearance
-                default_places = list(dict.fromkeys(place for beat in used for place in beat.places))
-                description, cast, places = _illustration(
-                    spec, panel_in.get("illustration"), f"panel {p}.{q}", default_cast, default_places)
-                narration, lines = panel_text(beats, beat_ids, shown)
-                cast = _with_speakers(spec, cast, lines)
-                panel_id = f"panel-{p}-{q}"
-                illustration_id = f"ill-{p}-{q}"
-                illustrations.append(Illustration(
-                    id=illustration_id, description=description, cast=cast, places=places,
-                    aspect_ratio=_aspect(str(template), q - 1, width, height)))
-                panels.append(Panel(
-                    id=panel_id, beat_ids=beat_ids, illustration_id=illustration_id,
-                    narration=narration, lines=lines,
-                    bubbles=_first_bubbles(spec, str(template), q - 1, panel_id, lines, bool(narration))))
-            pages.append(Page(id=f"page-{p}", template=template, panels=panels))
-        for kind, key, ill_id in [("cover", "cover", "cover")] + ([("back_cover", "back_cover", "back-cover")] if back else []):
+        keys = [("cover", "cover", "cover")]
+        if spec.format.front_matter.back_cover:
+            keys.append(("back_cover", "back_cover", "back-cover"))
+        out, errors = [], []
+        for kind, key, ill_id in keys:
             description, cast, places = _illustration(spec, body.get(key), key.replace("_", " "), [], [])
-            illustrations.append(Illustration(
-                id=ill_id, kind=kind, description=description, cast=cast, places=places,
-                aspect_ratio=round(width / height, 3)))
-        plan = PagePlan(pages=pages, illustrations=illustrations)
-        _reject(validate_plan(spec, draft, plan))
-        return plan
+            errors += subject_problems(spec, f"illustration {ill_id}", cast=cast, places=places)
+            out.append(Illustration(id=ill_id, kind=kind, description=description, cast=cast, places=places,
+                                    aspect_ratio=round(width / height, 3)))
+        _reject(errors)
+        return out
 
-    return ask_json(llm, system, prompt, parse)
+    pages: list[Page] = []
+    illustrations: list[Illustration] = []
+    shown: set[str] | None = set() if spec.format.kind == "comic" else None  # beats whose words are on a panel
+    previous: tuple[int, str] | None = None
+    for part, chunk in enumerate(chunks, start=1):
+        if progress is not None:
+            progress(part, parts)  # a checkpoint: a stopped run asks nothing more
+        prompt = _plan_part_prompt(spec, chunk, groups, beats, part, parts - 1, previous)
+        done = ask_json(llm, system, prompt, parse_part(chunk, shown))
+        pages += done.pages
+        illustrations += done.illustrations
+        shown = done.shown
+        previous = (chunk[-1], done.illustrations[-1].description)
+    if progress is not None:
+        progress(parts, parts)
+    illustrations += ask_json(llm, system, _covers_prompt(spec, draft), parse_covers)
+    plan = PagePlan(pages=pages, illustrations=illustrations)
+    errors = validate_plan(spec, draft, plan)
+    if errors:  # the parts were each checked: this is a fault of the grouping, not of the model
+        raise PlanningError("The planned pages break a rule: " + "; ".join(errors[:MAX_FEEDBACK_ERRORS]))
+    return plan

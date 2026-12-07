@@ -201,20 +201,23 @@ def _commit_generated_plan(book: OpenBook, plan: PagePlan) -> None:
 
 
 async def generate_plan(book: OpenBook) -> str:
+    """Plan job: the pages are planned a few at a time, then the covers; the run reports the
+    part it is on (`{"part": n, "parts": m}`), which the Pages step shows, and stops between parts
+    when it is cancelled, paused or the app quits."""
     draft = book.store.current_story()
     if draft is None or not draft.beats:
         raise Conflict("no_story", "Write the story first, then plan its pages.")
     spec, story = book.store.spec.model_copy(deep=True), draft.model_copy(deep=True)
 
-    def run() -> Any:
-        return _asking(lambda: planner.plan_pages(spec, story, _llm(book)))
+    def run(report) -> Any:
+        return _asking(lambda: planner.plan_pages(spec, story, _llm(book), progress=report))
 
     def commit(plan: Any) -> None:
         # The story may have been edited while this ran: the plan lands with its current text.
         with book.write_lock:  # the story may change between following it and saving
             _commit_generated_plan(book, plan)
 
-    return await _submit(book, "Pages", "plan", run, commit)
+    return await _submit(book, "Pages", "plan", run, commit, reports=True)
 
 
 # ------------------------------------------------------------- edits and history

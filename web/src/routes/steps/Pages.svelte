@@ -38,6 +38,8 @@
   const mine = $derived(runsFor(runs, 'plan'))
   const generating = $derived(isLive(mine))
   const failure = $derived(lastFailure(mine))
+  // the part of the plan the live run is on: the pages a few at a time, then the covers
+  const part = $derived(mine.findLast((r) => r.state === 'running' && r.progress)?.progress ?? null)
   const locked = $derived(readOnly || generating)
 
   let view = $state<PlanView | null>(null)
@@ -232,7 +234,7 @@
     <div class="banner error" role="alert">The last try did not work: {failure} Your current plan was kept.</div>
   {/if}
   {#if generating}
-    <p class="banner" role="status" aria-label="Plan progress">Planning the pages… They appear here when they are ready.</p>
+    <p class="banner" role="status" aria-label="Plan progress">{#if part}Planning the pages, part {part.part} of {part.parts}…{:else}Planning the pages…{/if} They appear here when they are ready.</p>
   {/if}
 
   <div class="card controls">

@@ -21,12 +21,6 @@ from bookcreator.settings.secrets import Secrets
 from bookcreator.testing.fakes import VaryingImageProvider
 
 
-def _json_after(marker: str, text: str) -> Any:
-    start = text.index(marker) + len(marker)
-    value, _ = json.JSONDecoder().raw_decode(text[start:].lstrip())
-    return value
-
-
 # Sentences that make a fake picture-book page as long as the writer was asked for.
 _FILLER = [
     "The sun is warm and the grass is soft.",
@@ -54,8 +48,10 @@ class FakeStoryLLM:
             return self._outline(user)
         if "of the story script for this book" in user:
             return self._story(user)
-        if "Plan the pages of this book" in user:
-            return self._pages(user)
+        if "of the pages of this book" in user:
+            return self._plan_part(user)
+        if "Plan the covers of this book" in user:
+            return self._covers(user)
         if "tell an illustrator how to draw this character" in user:
             return "A friendly character with a round face, warm brown eyes and a soft smile."
         return "OK"
@@ -72,11 +68,11 @@ class FakeStoryLLM:
         return found
 
     def _outline(self, user: str) -> str:
-        count = int((re.search(r"about (\d+) beats", user) or re.search(r"between (\d+) and", user)).group(1))
+        count = int(re.search(r"about (\d+) beats", user).group(1))
         if "(kind: comic)" in user:  # two panels to a page, so that the comic pages have panels to lay out
             pages = int(re.search(r"Content pages: exactly (\d+)", user).group(1))
-            high = int(re.search(r"between \d+ and (\d+) beats", user).group(1))
-            count = min(high, max(count, 2 * pages))
+            low, high = (int(x) for x in re.search(r"between (\d+) and (\d+)", user).groups())
+            count = min(high, max(low, 2 * pages))
         count = max(1, count)
         return json.dumps(
             {
@@ -131,43 +127,29 @@ class FakeStoryLLM:
             )
         return json.dumps({"beats": beats})
 
-    def _pages(self, user: str) -> str:
-        beats = _json_after("Story beats, in order:", user)
-        wanted = int(re.search(r"Make exactly (\d+) content pages", user).group(1))
-        template = re.search(r'"template": "([a-z_0-9]+)"', user).group(1)
-        per_page = [[] for _ in range(wanted)]
-        for index, beat in enumerate(beats):  # in order, spread as evenly as possible
-            per_page[min(index * wanted // max(len(beats), 1), wanted - 1)].append(beat["id"])
-        if template.startswith("comic_"):  # one panel for each beat of a page
-            pages = [
-                {
-                    "template": f"comic_{len(ids)}",
-                    "panels": [
-                        {
-                            "beats": [beat_id],
-                            "illustration": {"description": f"A cheerful scene for page {n}, panel {q}, with plenty of detail"},
-                        }
-                        for q, beat_id in enumerate(ids, start=1)
-                    ],
-                }
-                for n, ids in enumerate(per_page, start=1)
-                if ids
+    @staticmethod
+    def _plan_part(user: str) -> str:
+        """A part of the page plan: a picture for each panel of each page listed (`Page 5: 2
+        panels, ...`), and the first template offered where the page chooses one."""
+        offered = re.search(r"^Choose the `template`[^\n]*\n- `([a-z_0-9]+)`", user, re.M)
+        pages = []
+        for number, count, choose in re.findall(r"^Page (\d+): (\d+) panels?(; choose its template)?", user, re.M):
+            page: dict[str, Any] = {"page": int(number)}
+            if choose and offered:
+                page["template"] = offered.group(1)
+            page["panels"] = [
+                {"description": f"A cheerful scene for page {number}, panel {q}, with plenty of detail"}
+                for q in range(1, int(count) + 1)
             ]
-        else:
-            pages = [
-                {
-                    "template": template,
-                    "panels": [
-                        {
-                            "beats": ids,
-                            "illustration": {"description": f"A cheerful scene for page {n}, with plenty of detail"},
-                        }
-                    ],
-                }
-                for n, ids in enumerate(per_page, start=1)
-                if ids
-            ]
-        return json.dumps({"pages": pages, "cover": {"description": "A bright cover picture"}, "back_cover": {"description": "A calm back cover"}})
+            pages.append(page)
+        return json.dumps({"pages": pages})
+
+    @staticmethod
+    def _covers(user: str) -> str:
+        covers: dict[str, Any] = {"cover": {"description": "A bright cover picture"}}
+        if '"back_cover"' in user:
+            covers["back_cover"] = {"description": "A calm back cover"}
+        return json.dumps(covers)
 
 
 # One provider for the whole session, so that its numbering of the versions never repeats.

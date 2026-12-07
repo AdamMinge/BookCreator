@@ -285,6 +285,17 @@ describe('Pages', () => {
     expect(screen.getByRole('button', { name: 'Plan pages again' })).toBeDisabled()
   })
 
+  it('says which part of the plan is being made', async () => {
+    vi.mocked(api.get).mockResolvedValue(view())
+    const onbook = vi.fn()
+    const { rerender } = render(Pages, { bookId: 'moon-rabbit', book: book(), runs: [run('running')], onbook })
+    const status = await screen.findByRole('status', { name: 'Plan progress' })
+    expect(status).toHaveTextContent('Planning the pages… They appear here when they are ready.')
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { progress: { part: 2, parts: 5 } })], onbook })
+    expect(screen.getByRole('status', { name: 'Plan progress' })).toHaveTextContent('Planning the pages, part 2 of 5…')
+    expect(screen.getByRole('status', { name: 'Plan progress' })).not.toHaveTextContent(/Writing part/)
+  })
+
   it('changes the page count through the book settings', async () => {
     vi.mocked(api.put).mockResolvedValue(book())
     show()

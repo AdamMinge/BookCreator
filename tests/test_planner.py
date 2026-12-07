@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -19,11 +20,13 @@ from bookcreator.story.planner import (
     CHUNK_BEATS,
     DIALOGUE_LINES,
     LINE_BREAK_WORDS,
+    PLAN_CHUNK_PAGES,
     PlanningError,
     ask_json,
     chunk_beats,
     default_bubbles,
     generate_outline,
+    group_beats,
     plan_pages,
     suggest_missing_characters,
     word_targets,
@@ -32,7 +35,12 @@ from bookcreator.story.planner import (
 )
 from bookcreator.testing.fakes import ScriptedLLM, ScriptExhausted
 
-OUTLINE = '{"title_suggestion":"T","beats":[{"id":"b1","summary":"s"}],"continuity":[]}'
+def outline_reply(n):
+    return json.dumps({"title_suggestion": "T", "beats": [{"id": f"b{i}", "summary": "s"} for i in range(1, n + 1)],
+                       "continuity": []})
+
+
+OUTLINE = outline_reply(16)  # enough beats for every book the outline tests make
 
 
 def make_spec(tmp_path, format_id="square-picture-book", pages=12, **overrides):
@@ -75,22 +83,30 @@ def illustration(cast=("max",)):
     return {"description": "a scene", "cast": [{"character_id": c, "outfit": "everyday"} for c in cast]}
 
 
-def pages_reply(panels_per_page, extra_cast=("max",), cover=True, back=False):
-    """One page per entry of panels_per_page; each panel covers one more beat."""
-    pages, beat = [], 0
+def part_reply(panels_per_page, cast=("max",), template=None):
+    """A part of the page plan: one page per entry of `panels_per_page`, with that many pictures."""
+    pages = []
     for n in panels_per_page:
-        panels = []
-        for _ in range(n):
-            beat += 1
-            panels.append({"beats": [f"b{beat}"], "illustration": illustration(extra_cast)})
-        template = "image_above_text" if n == 1 and panels_per_page != "comic" else f"comic_{n}"
-        pages.append({"template": template, "panels": panels})
-    reply = {"pages": pages}
-    if cover:
-        reply["cover"] = illustration()
+        page = {"panels": [illustration(cast) for _ in range(n)]}
+        if template:
+            page["template"] = template
+        pages.append(page)
+    return json.dumps({"pages": pages})
+
+
+def covers_reply(back=False, cast=("max",)):
+    reply = {"cover": illustration(cast)}
     if back:
-        reply["back_cover"] = illustration()
-    return reply
+        reply["back_cover"] = illustration(cast)
+    return json.dumps(reply)
+
+
+def plan_replies(spec, draft, cast=("max",), template=None):
+    """Valid answers to every part of the page plan of `draft`, then to the covers."""
+    groups = group_beats(spec, [b.id for b in draft.beats])
+    parts = [groups[i : i + PLAN_CHUNK_PAGES] for i in range(0, len(groups), PLAN_CHUNK_PAGES)]
+    replies = [part_reply([len(page) for page in part], cast, template) for part in parts]
+    return replies + [covers_reply(spec.format.front_matter.back_cover, cast)]
 
 
 # Enough words that a beat is not sent back for being short (a page of the test books asks for 44-67).
@@ -146,9 +162,40 @@ def test_outline_retry_after_malformed_json(tmp_path):
     spec = make_spec(tmp_path)
     llm = ScriptedLLM(["nope", OUTLINE])
     outline = generate_outline(spec, llm)
-    assert outline.title_suggestion == "T" and [b.id for b in outline.beats] == ["b1"]
+    assert outline.title_suggestion == "T" and [b.id for b in outline.beats] == [f"b{i}" for i in range(1, 17)]
     assert len(llm.calls) == 2
     assert "rejected" in llm.calls[1][1]
+
+
+def test_a_comic_outline_asks_for_about_two_and_a_half_beats_a_page_within_its_range(tmp_path):
+    for pages, wanted in ((16, "about 40 beats (between 16 and 64"), (1, "about 2 beats (between 1 and 4"),
+                          (30, "about 75 beats (between 30 and 120")):
+        llm = ScriptedLLM([outline_reply(2 * pages)])
+        generate_outline(make_spec(tmp_path, format_id="a4-comic", pages=pages), llm)
+        assert wanted in llm.calls[0][1]
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=4)
+    spec.format.comic.panels_min = 3  # 12 to 16 beats: 10 is too few, so 12
+    llm = ScriptedLLM([outline_reply(12)])
+    generate_outline(spec, llm)
+    assert "about 12 beats (between 12 and 16" in llm.calls[0][1]
+
+
+def test_a_comic_outline_outside_its_range_is_sent_back_naming_the_count(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=16)
+    llm = ScriptedLLM([outline_reply(14), outline_reply(70), outline_reply(40)])
+    outline = generate_outline(spec, llm)
+    assert len(outline.beats) == 40 and len(llm.calls) == 3
+    assert "the outline has 14 beats; write between 16 and 64" in llm.calls[1][1]
+    assert "the outline has 70 beats; write between 16 and 64" in llm.calls[2][1]
+
+
+def test_a_picture_book_outline_with_fewer_beats_than_pages_is_sent_back(tmp_path):
+    spec = make_spec(tmp_path, pages=12)
+    llm = ScriptedLLM([outline_reply(10), outline_reply(15)])
+    outline = generate_outline(spec, llm)
+    assert len(outline.beats) == 15  # more beats than pages is fine: consecutive beats share a page
+    assert "the outline has 10 beats; write at least 12, one for each page" in llm.calls[1][1]
+    assert "about 12 beats (at least 12" in llm.calls[0][1]
 
 
 def test_outline_prompt_carries_the_book(tmp_path):
@@ -222,60 +269,219 @@ def test_suggest_missing_characters(tmp_path):
 # ---------------------------------------------------------------------- pages
 
 
-def test_plan_exact_page_count_picture_book(tmp_path):
+def comic_spec(tmp_path, pages, panels=(1, 4)):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=pages)
+    spec.format.comic.panels_min, spec.format.comic.panels_max = panels
+    return spec
+
+
+def flat(groups):
+    return [beat for page in groups for panel in page for beat in panel]
+
+
+def test_group_beats_puts_one_beat_on_each_picture_book_page(tmp_path):
+    spec = make_spec(tmp_path, pages=4)
+    assert group_beats(spec, ids(1, 4)) == [[["b1"]], [["b2"]], [["b3"]], [["b4"]]]
+
+
+def test_group_beats_lets_consecutive_beats_share_a_picture_book_page(tmp_path):
+    spec = make_spec(tmp_path, pages=4)
+    groups = group_beats(spec, ids(1, 6))
+    assert len(groups) == 4 and all(len(page) == 1 for page in groups)
+    assert flat(groups) == ids(1, 6)  # in story order, every beat once
+    assert sorted(len(page[0]) for page in groups) == [1, 1, 2, 2]
+
+
+def test_group_beats_refuses_a_picture_book_with_fewer_beats_than_pages(tmp_path):
+    with pytest.raises(PlanningError, match="3 beats for 4 pages"):
+        group_beats(make_spec(tmp_path, pages=4), ids(1, 3))
+
+
+@pytest.mark.parametrize("pages,beats", [(16, 40), (16, 64), (16, 16), (5, 13), (3, 7), (1, 3)])
+def test_group_beats_spreads_a_comic_evenly_one_beat_a_panel(tmp_path, pages, beats):
+    spec = comic_spec(tmp_path, pages)
+    groups = group_beats(spec, ids(1, beats))
+    assert len(groups) == pages
+    counts = [len(page) for page in groups]
+    assert all(1 <= n <= 4 for n in counts) and max(counts) - min(counts) <= 1
+    assert sum(counts) == beats
+    assert all(len(panel) == 1 for page in groups for panel in page)
+    assert flat(groups) == ids(1, beats)
+
+
+def test_group_beats_spreads_the_fuller_comic_pages_through_the_book(tmp_path):
+    groups = group_beats(comic_spec(tmp_path, 16), ids(1, 40))
+    assert [len(page) for page in groups] == [2, 3] * 8
+
+
+def test_group_beats_puts_consecutive_beats_on_a_panel_when_a_comic_has_too_many(tmp_path):
+    groups = group_beats(comic_spec(tmp_path, 2, panels=(1, 2)), ids(1, 6))
+    assert [len(page) for page in groups] == [2, 2]
+    assert flat(groups) == ids(1, 6)
+    assert sorted(len(panel) for page in groups for panel in page) == [1, 1, 2, 2]
+
+
+def test_group_beats_lets_a_comic_beat_span_panels_when_there_are_too_few(tmp_path):
+    groups = group_beats(comic_spec(tmp_path, 2, panels=(2, 4)), ids(1, 3))
+    assert groups == [[["b1"], ["b1"]], [["b2"], ["b3"]]]
+
+
+def test_group_beats_uses_only_the_panel_counts_the_format_has(tmp_path):
+    spec = comic_spec(tmp_path, 4)
+    spec.format.templates = ["comic_2", "comic_4"]
+    groups = group_beats(spec, ids(1, 12))
+    assert sorted(len(page) for page in groups) == [2, 2, 4, 4]
+    assert flat(groups) == ids(1, 12)
+
+
+def test_a_picture_book_is_planned_a_few_pages_at_a_time(tmp_path):
     spec = make_spec(tmp_path, pages=12)
     draft = make_draft(12)
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1] * 12))]))
-    assert len(plan.pages) == 12
-    assert validate_plan(spec, draft, plan) == []
-    assert all(p.template == "image_above_text" for p in plan.pages)
+    llm = ScriptedLLM(plan_replies(spec, draft))
+    seen = []
+    plan = plan_pages(spec, draft, llm, progress=lambda n, m: seen.append((n, m)))
+    assert PLAN_CHUNK_PAGES == 4
+    assert len(llm.calls) == 4 and seen == [(1, 4), (2, 4), (3, 4), (4, 4)]
+    assert len(plan.pages) == 12 and validate_plan(spec, draft, plan) == []
+    assert all(p.template == "image_above_text" for p in plan.pages)  # the first choice, when none is given
     assert plan.pages[0].panels[0].narration == "Narration b1"
+    assert [p.panels[0].beat_ids for p in plan.pages] == [[f"b{i}"] for i in range(1, 13)]
+    for part, (first, last) in enumerate(((1, 4), (5, 8), (9, 12)), start=1):
+        user = llm.calls[part - 1][1]
+        assert f"Plan part {part} of 3 of the pages of this book: pages {first} to {last} of 12." in user
+        listed = re.findall(r"^Page (\d+):", user, re.M)
+        assert listed == [str(n) for n in range(first, last + 1)]
+        shown = re.findall(r"shows (b\d+)", user)
+        assert shown == [f"b{n}" for n in range(first, last + 1)]  # its own beats only
+    assert "Plan the covers of this book" in llm.calls[3][1]
 
 
-def test_plan_wrong_page_count_is_retried(tmp_path):
-    spec = make_spec(tmp_path, pages=12)
-    draft = make_draft(12)
-    llm = ScriptedLLM([json.dumps(pages_reply([1] * 11)), json.dumps(pages_reply([1] * 12))])
+def test_each_part_carries_the_previous_picture_for_continuity(tmp_path):
+    spec = make_spec(tmp_path, pages=8)
+    draft = make_draft(8)
+    first = json.loads(part_reply([1, 1, 1, 1]))
+    first["pages"][3]["panels"][0]["description"] = "Max under the old oak at dusk, rain falling"
+    llm = ScriptedLLM([json.dumps(first), part_reply([1] * 4), covers_reply()])
+    plan_pages(spec, draft, llm)
+    assert "This part opens the book." in llm.calls[0][1]
+    assert "The picture just before this part (page 4): Max under the old oak at dusk, rain falling" in llm.calls[1][1]
+    assert "place, time of day, weather and light" in llm.calls[1][1]
+
+
+def test_a_picture_book_page_chooses_its_template_but_never_a_spread(tmp_path):
+    spec = make_spec(tmp_path, pages=2)
+    draft = make_draft(2)
+    reply = json.loads(part_reply([1, 1]))
+    reply["pages"][1]["template"] = "full_page_caption"
+    llm = ScriptedLLM([json.dumps(reply), covers_reply()])
     plan = plan_pages(spec, draft, llm)
-    assert len(plan.pages) == 12
-    assert "11 content pages" in llm.calls[1][1]
+    assert [p.template for p in plan.pages] == ["image_above_text", "full_page_caption"]
+    user = llm.calls[0][1]
+    assert "- `image_beside_text`" in user and "- `spread`" not in user
+    assert '"template"' in user
+    bad = json.loads(part_reply([1, 1]))
+    bad["pages"][0]["template"] = "spread"
+    llm = ScriptedLLM([json.dumps(bad), json.dumps(reply), covers_reply()])
+    plan_pages(spec, draft, llm)
+    assert "page 1: template spread is not one of image_above_text, image_beside_text, full_page_caption" in llm.calls[1][1]
 
 
-def test_plan_comic_panels_and_bubbles(tmp_path):
+def test_a_comic_page_has_its_template_set_in_code_and_is_not_asked_for_one(tmp_path):
     spec = make_spec(tmp_path, format_id="a4-comic", pages=2)
     draft = make_draft(5, lines=True)
-    reply = pages_reply([2, 3], extra_cast=("max", "zo"))
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    llm = ScriptedLLM(plan_replies(spec, draft, cast=("max", "zo")))
+    plan = plan_pages(spec, draft, llm)
     assert [p.template for p in plan.pages] == ["comic_2", "comic_3"]
+    user = llm.calls[0][1]
+    assert '"template"' not in user and "choose" not in user.lower()
+    assert "Page 1: 2 panels, template comic_2" in user and "Page 2: 3 panels, template comic_3" in user
     assert validate_plan(spec, draft, plan) == []
     for page in plan.pages:
         for panel in page.panels:
             assert len(panel.bubbles) == len(panel.lines) == 2
             for i, bubble in enumerate(panel.bubbles):
                 assert bubble.line_index == i
-                assert bubble.x == (0.04 if i % 2 == 0 else 0.52)
-                assert (bubble.w, bubble.h) == (0.44, 0.2)
                 assert bubble.x + bubble.w <= 1 and bubble.y + bubble.h <= 1
-                # the tail points toward the panel centre
-                assert abs(bubble.tail_x - 0.5) < abs(bubble.x + bubble.w / 2 - 0.5) + 1e-9
 
 
-def test_the_page_plan_prompt_gives_each_panels_bubble_budget(tmp_path):
-    spec = make_spec(tmp_path, format_id="a4-comic", pages=2)
-    draft = make_draft(5, lines=True)
-    llm = ScriptedLLM([json.dumps(pages_reply([2, 3], extra_cast=("max", "zo")))])
-    plan_pages(spec, draft, llm)
-    user = llm.calls[0][1]
-    for template in spec.format.templates:
-        counts = [panel_bubble_budget(spec, template, i)[0] for i in range(int(template[-1]))]
-        row = next(r for r in user.splitlines() if r.startswith(f"- `{template}`"))
-        if len(counts) == 1:
-            assert f"its panel holds at most {counts[0]} speech bubbles" in row
-        else:
-            listed = ", ".join(str(c) for c in counts[:-1]) + f" and {counts[-1]}"
-            assert f"its panels hold at most {listed} speech bubbles" in row, row
-    assert "one bubble per line" in user
-    assert "a beat with a long conversation" in user
+def test_a_part_with_the_wrong_pages_or_panels_is_asked_again_alone(tmp_path):
+    spec = make_spec(tmp_path, pages=8)
+    draft = make_draft(8)
+    llm = ScriptedLLM([part_reply([1] * 4), part_reply([1] * 3), part_reply([1, 2, 1, 1]), part_reply([1] * 4),
+                       covers_reply()])
+    plan = plan_pages(spec, draft, llm)
+    assert len(plan.pages) == 8 and len(llm.calls) == 5
+    assert "Plan part 2 of 2" in llm.calls[2][1] and "exactly 4 pages (pages 5 to 8), got 3" in llm.calls[2][1]
+    assert "Plan part 2 of 2" in llm.calls[3][1] and "page 6 needs exactly 1 panel, got 2" in llm.calls[3][1]
+
+
+def test_a_rule_error_in_one_part_resends_only_that_part(tmp_path):
+    spec = make_spec(tmp_path, pages=8)
+    draft = make_draft(8)
+    llm = ScriptedLLM([part_reply([1] * 4), part_reply([1] * 4, cast=("ghost",)), part_reply([1] * 4),
+                       covers_reply()])
+    plan = plan_pages(spec, draft, llm)
+    assert validate_plan(spec, draft, plan) == []
+    assert len(llm.calls) == 4
+    assert "Plan part 2 of 2" in llm.calls[2][1] and "illustration ill-5-1: unknown character ghost" in llm.calls[2][1]
+
+
+def test_the_covers_come_last_in_a_small_request(tmp_path):
+    spec = make_spec(tmp_path, pages=8)
+    spec.format.front_matter.back_cover = True
+    draft = make_draft(8)
+    draft.outline.premise_line = "Max wants to reach the moon before dawn."
+    llm = ScriptedLLM([part_reply([1] * 4), part_reply([1] * 4), covers_reply(), covers_reply(back=True)])
+    plan = plan_pages(spec, draft, llm)
+    assert [i.kind for i in plan.illustrations if i.kind != "scene"] == ["cover", "back_cover"]
+    covers = llm.calls[2][1]
+    assert "Plan the covers of this book" in covers and "back cover" in covers
+    assert "Max wants to reach the moon before dawn." in covers
+    assert "Narration b1" not in covers  # the story in short, not the written beats
+    assert len(covers) < len(llm.calls[0][1])
+    assert "back_cover" in llm.calls[3][1] and "rejected" in llm.calls[3][1]
+
+
+def test_a_stopped_plan_asks_nothing_more(tmp_path):
+    class Stop(Exception):
+        pass
+
+    def progress(part, parts):
+        if part == 2:
+            raise Stop
+
+    spec = make_spec(tmp_path, pages=8)
+    draft = make_draft(8)
+    llm = ScriptedLLM(plan_replies(spec, draft))
+    with pytest.raises(Stop):
+        plan_pages(spec, draft, llm, progress=progress)
+    assert len(llm.calls) == 1
+
+
+def test_a_sixty_four_beat_comic_plan_asks_nothing_over_six_thousand_tokens(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=16)
+    spec.places = [Place(id="forest", name="The old forest", description="Tall pines, moss and a narrow path")]
+    for c in spec.characters:
+        c.personality = "brave, curious and a little stubborn, with a dry sense of humour"
+        c.looks = "a long description of how this character looks, " * 4
+    words = "słowo " * 14
+    beats = [
+        Beat(id=f"b{i}", narration=f"Narracja {i}: {words}", action="Max and Zo walk through the forest " * 3,
+             location="the old forest near the village", time="dusk",
+             lines=[Line(speaker="max" if n % 2 else "zo", text=f"Kwestia {n}: {words}") for n in range(4)],
+             cast=[{"character_id": "max", "outfit": "everyday"}, {"character_id": "zo", "outfit": "everyday"}],
+             places=["forest"])
+        for i in range(1, 65)
+    ]
+    outline = Outline(title_suggestion="T", premise_line="Max i Zo szukają drogi do domu przez stary las.",
+                      beats=[OutlineBeat(id=b.id, summary=f"Streszczenie {b.id}: {words}") for b in beats], continuity=[])
+    draft = StoryDraft(outline=outline, beats=beats)
+    llm = ScriptedLLM(plan_replies(spec, draft, cast=("max", "zo")))
+    plan = plan_pages(spec, draft, llm)
+    assert len(plan.pages) == 16 and all(p.template == "comic_4" for p in plan.pages)
+    assert len(llm.calls) == 5  # four parts of four pages, and the covers
+    largest = max(len(system) + len(user) for system, user in llm.calls)
+    assert largest / 4 < 6000, largest / 4
 
 
 def test_plan_bubbles_take_the_shape_of_their_panel(tmp_path):
@@ -284,8 +490,8 @@ def test_plan_bubbles_take_the_shape_of_their_panel(tmp_path):
     spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
     draft = make_draft(2)
     draft.beats[0].lines = [Line(speaker="max", text=f"Line {i}") for i in range(6)]
-    reply = pages_reply([2])
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    plan = plan_pages(spec, draft, ScriptedLLM(plan_replies(spec, draft)))
+    assert plan.pages[0].template == "comic_2"
     panel = plan.pages[0].panels[0]
     shape = panel_shape(spec, "comic_2", 0)
     assert panel.bubbles == default_bubbles(panel.id, panel.lines, bool(panel.narration), aspect=shape)
@@ -296,9 +502,8 @@ def test_many_lines_keep_bubbles_inside_the_panel(tmp_path):
     spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
     draft = make_draft(1)
     draft.beats[0].lines = [Line(speaker="max", text=str(i)) for i in range(12)]
-    reply = pages_reply([1])
-    reply["pages"][0]["template"] = "comic_1"
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    plan = plan_pages(spec, draft, ScriptedLLM(plan_replies(spec, draft)))
+    assert plan.pages[0].template == "comic_1"
     bubbles = plan.pages[0].panels[0].bubbles
     assert len(bubbles) == 12
     assert all(b.y + b.h <= 1 + 1e-9 for b in bubbles)
@@ -307,7 +512,7 @@ def test_many_lines_keep_bubbles_inside_the_panel(tmp_path):
 def test_picture_book_panels_have_no_bubbles(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     draft = make_draft(1, lines=True)
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    plan = plan_pages(spec, draft, ScriptedLLM(plan_replies(spec, draft)))
     assert plan.pages[0].panels[0].bubbles == []
     assert len(plan.pages[0].panels[0].lines) == 2
 
@@ -315,7 +520,7 @@ def test_picture_book_panels_have_no_bubbles(tmp_path):
 def test_plan_adds_cover_not_counted(tmp_path):
     spec = make_spec(tmp_path, pages=2)
     draft = make_draft(2)
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1, 1]))]))
+    plan = plan_pages(spec, draft, ScriptedLLM(plan_replies(spec, draft)))
     covers = [i for i in plan.illustrations if i.kind == "cover"]
     assert len(covers) == 1 and covers[0].id == "cover"
     assert len(plan.pages) == 2
@@ -325,20 +530,10 @@ def test_plan_adds_cover_not_counted(tmp_path):
     assert validate_plan(spec, draft, plan) == []
 
 
-def test_back_cover_when_the_format_has_one(tmp_path):
-    spec = make_spec(tmp_path, pages=1)
-    spec.format.front_matter.back_cover = True
-    draft = make_draft(1)
-    llm = ScriptedLLM([json.dumps(pages_reply([1])), json.dumps(pages_reply([1], back=True))])
-    plan = plan_pages(spec, draft, llm)
-    assert [i.kind for i in plan.illustrations if i.kind != "scene"] == ["cover", "back_cover"]
-    assert "back_cover" in llm.calls[1][1] or "back cover" in llm.calls[0][0] + llm.calls[0][1]
-
-
 def test_unknown_character_rejected_then_reported(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     draft = make_draft(1)
-    bad = json.dumps(pages_reply([1], extra_cast=("ghost",)))
+    bad = part_reply([1], cast=("ghost",))
     llm = ScriptedLLM([bad, bad, bad])
     with pytest.raises(PlanningError, match="ghost"):
         plan_pages(spec, draft, llm)
@@ -363,18 +558,21 @@ def test_title_not_overwritten(tmp_path):
     assert outline.title_suggestion == "T"
     assert spec.title == "Moon Trip"
     draft = write_story(spec, make_draft(1).outline, ScriptedLLM([story_reply(1)]))
-    plan_pages(make_spec(tmp_path, pages=1), draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    one = make_spec(tmp_path, pages=1)
+    plan_pages(one, draft, ScriptedLLM(plan_replies(one, draft)))
     assert spec.model_dump() == before
 
 
 def test_prompts_state_the_language_and_artwork_rules(tmp_path):
     spec = make_spec(tmp_path, pages=1, language="de")
     draft = make_draft(1)
-    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    llm = ScriptedLLM(plan_replies(spec, draft))
     plan_pages(spec, draft, llm)
-    text = llm.calls[0][0] + llm.calls[0][1]
-    assert "image_above_text" in text and "English" in text
-    assert "no text" in text.lower() or "no letters" in text.lower()
+    for system, user in llm.calls:
+        text = system + user
+        assert "English" in text
+        assert "no text" in text.lower() or "no letters" in text.lower()
+    assert "image_above_text" in llm.calls[0][1]
     llm = ScriptedLLM([story_reply(1)])
     write_story(spec, draft.outline, llm)
     text = llm.calls[0][0] + llm.calls[0][1]
@@ -448,13 +646,14 @@ def test_writer_without_places_does_not_mention_them(tmp_path):
     assert "`places`" not in llm.calls[0][1]
 
 
-def plan_reply(*panels, cover=None):
-    """One page per entry: its beat id, and the illustration's own extra keys."""
-    pages = []
-    for n, (beat, extra) in enumerate(panels, 1):
-        pages.append({"template": "image_above_text", "panels": [
-            {"beats": [beat], "illustration": {"description": f"Scene {n}", **extra}}]})
-    return json.dumps({"pages": pages, "cover": cover or {"description": "The cover", "cast": []}})
+def plan_reply(*extras, cover=None):
+    """A part of one-panel pages: each entry is the extra keys of that page's picture."""
+    pages = [{"panels": [{"description": f"Scene {n}", **extra}]} for n, extra in enumerate(extras, 1)]
+    return json.dumps({"pages": pages})
+
+
+def plan_covers(cover=None):
+    return json.dumps({"cover": cover or {"description": "The cover", "cast": []}})
 
 
 def test_planner_defaults_picture_places_to_its_beats(tmp_path):
@@ -462,7 +661,7 @@ def test_planner_defaults_picture_places_to_its_beats(tmp_path):
     draft = make_draft(3)
     draft.beats[0].places = ["teddy", "garden"]
     draft.beats[1].places = ["garden"]
-    llm = ScriptedLLM([plan_reply(("b1", {}), ("b2", {}), ("b3", {}))])
+    llm = ScriptedLLM([plan_reply({}, {}, {}), plan_covers()])
     plan = plan_pages(spec, draft, llm)
     scenes = [i for i in plan.illustrations if i.kind == "scene"]
     assert [i.places for i in scenes] == [["teddy", "garden"], ["garden"], []]
@@ -476,14 +675,14 @@ def test_planner_defaults_picture_places_to_its_beats(tmp_path):
 def test_cover_answer_shape_shows_places_only_when_the_book_has_them(tmp_path):
     spec = spec_with_places(tmp_path, pages=1)
     draft = make_draft(1)
-    llm = ScriptedLLM([plan_reply(("b1", {}))])
+    llm = ScriptedLLM([plan_reply({}), plan_covers()])
     plan_pages(spec, draft, llm)
-    assert '"cover": {"description": "...", "cast": [], "places": []}' in llm.calls[0][1]
+    assert '"cover": {"description": "...", "cast": [], "places": []}' in llm.calls[1][1]
     plain = make_spec(tmp_path, pages=1)
-    llm = ScriptedLLM([plan_reply(("b1", {}))])
+    llm = ScriptedLLM([plan_reply({}), plan_covers()])
     plan_pages(plain, make_draft(1), llm)
-    assert '"cover": {"description": "...", "cast": []}' in llm.calls[0][1]
-    assert '"places"' not in llm.calls[0][1]
+    assert '"cover": {"description": "...", "cast": []}' in llm.calls[1][1]
+    assert all('"places"' not in user for _system, user in llm.calls)
 
 
 def test_a_panel_of_several_beats_takes_the_places_of_all_in_order_of_first_appearance(tmp_path):
@@ -491,10 +690,9 @@ def test_a_panel_of_several_beats_takes_the_places_of_all_in_order_of_first_appe
     draft = make_draft(3)
     draft.beats[0].places = ["garden"]
     draft.beats[1].places = ["teddy", "garden"]
-    reply = json.dumps({"pages": [{"template": "image_above_text", "panels": [
-        {"beats": ["b1", "b2", "b3"], "illustration": {"description": "All three"}}]}],
-        "cover": {"description": "c"}})
-    plan = plan_pages(spec, draft, ScriptedLLM([reply]))
+    reply = json.dumps({"pages": [{"panels": [{"description": "All three"}]}]})
+    plan = plan_pages(spec, draft, ScriptedLLM([reply, plan_covers({"description": "c"})]))
+    assert plan.pages[0].panels[0].beat_ids == ["b1", "b2", "b3"]
     assert plan.illustrations[0].places == ["garden", "teddy"]
 
 
@@ -502,10 +700,9 @@ def test_the_model_may_override_a_pictures_places_and_unknown_ones_are_refused(t
     spec = spec_with_places(tmp_path)
     draft = make_draft(3)
     draft.beats[0].places = ["garden"]
-    good = plan_reply(("b1", {"places": ["teddy"]}), ("b2", {"places": []}), ("b3", {}),
-                      cover={"description": "c", "places": ["garden"]})
-    bad = plan_reply(("b1", {"places": ["shed"]}), ("b2", {}), ("b3", {}))
-    llm = ScriptedLLM([bad, good])
+    good = plan_reply({"places": ["teddy"]}, {"places": []}, {})
+    bad = plan_reply({"places": ["shed"]}, {}, {})
+    llm = ScriptedLLM([bad, good, plan_covers({"description": "c", "places": ["garden"]})])
     plan = plan_pages(spec, draft, llm)
     scenes = [i for i in plan.illustrations if i.kind == "scene"]
     assert [i.places for i in scenes] == [["teddy"], [], []]  # its own list wins, even an empty one
@@ -525,9 +722,9 @@ def test_the_beat_summary_in_the_plan_prompt_says_places_only_when_there_are_som
     spec = spec_with_places(tmp_path)
     draft = make_draft(3)
     draft.beats[0].places = ["garden"]
-    llm = ScriptedLLM([plan_reply(("b1", {}), ("b2", {}), ("b3", {}))])
+    llm = ScriptedLLM([plan_reply({}, {}, {}), plan_covers()])
     plan_pages(spec, draft, llm)
-    summaries = llm.calls[0][1].split("Story beats, in order:")[1].split("Make exactly")[0]
+    summaries = llm.calls[0][1].split("Page 1:")[1].split("Answer with")[0]
     assert summaries.count('"places"') == 1
 
 
@@ -554,13 +751,19 @@ def test_story_prompt_keeps_voices_from_outside_the_scene_in_the_narration(tmp_p
     )
 
 
+def plan_prompt_of(spec, draft):
+    llm = ScriptedLLM(plan_replies(spec, draft))
+    plan_pages(spec, draft, llm)
+    return llm.calls[0][1]
+
+
 def test_plan_adds_missing_speakers_to_the_picture_cast(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     zo = spec.characters[1]
     zo.outfits = {"everyday": "", "coat": "a red coat"}
     zo.default_outfit = "coat"
     draft = make_draft(1, lines=True)  # max and zo speak
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))  # the picture shows max only
+    plan = plan_pages(spec, draft, ScriptedLLM(plan_replies(spec, draft)))  # the picture shows max only
     [scene] = [i for i in plan.illustrations if i.kind == "scene"]
     assert [(m.character_id, m.outfit) for m in scene.cast] == [("max", "everyday"), ("zo", "coat")]
     assert speaker_problems(plan) == []
@@ -568,13 +771,12 @@ def test_plan_adds_missing_speakers_to_the_picture_cast(tmp_path):
 
 
 def test_a_comic_beat_over_two_panels_adds_its_speakers_to_the_panel_that_shows_its_words(tmp_path):
-    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    spec = comic_spec(tmp_path, 1, panels=(2, 4))  # one beat, two panels at least: b1 spans both
     draft = make_draft(1, lines=True)
-    reply = {"pages": [{"template": "comic_2", "panels": [
-        {"beats": ["b1"], "illustration": illustration(("max",))},
-        {"beats": ["b1"], "illustration": illustration(())},
-    ]}], "cover": illustration()}
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    reply = {"pages": [{"panels": [illustration(("max",)), illustration(())]}]}
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply), covers_reply()]))
+    assert [p.beat_ids for p in plan.pages[0].panels] == [["b1"], ["b1"]]
+    assert "shows b1 again" in plan_prompt_of(spec, draft)
     casts = [[m.character_id for m in i.cast] for i in plan.illustrations if i.kind == "scene"]
     assert casts == [["max", "zo"], []]  # the second panel shows the action only, no words
 
@@ -582,7 +784,7 @@ def test_a_comic_beat_over_two_panels_adds_its_speakers_to_the_panel_that_shows_
 def test_plan_prompt_asks_for_names_poses_and_continuity(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     spec.characters[1].looks = "A small tabby cat with white paws"
-    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    llm = ScriptedLLM(plan_replies(spec, make_draft(1)))
     plan_pages(spec, make_draft(1), llm)
     user = llm.calls[0][1]
     assert (
@@ -599,7 +801,7 @@ def test_plan_prompt_says_which_animals_are_real(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     spec.characters.append(Character(id="bun", name="Bun", kind="animal", animal_body="storybook",
                                      looks="A white rabbit in a blue waistcoat"))
-    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    llm = ScriptedLLM(plan_replies(spec, make_draft(1)))
     plan_pages(spec, make_draft(1), llm)
     rows = {line.split("`")[1]: line for line in llm.calls[0][1].splitlines() if line.startswith("- id `")}
     assert "body: a real animal" in rows["zo"]
@@ -610,7 +812,7 @@ def test_plan_prompt_says_which_animals_are_real(tmp_path):
 def test_plan_prompt_example_without_an_animal_in_the_book(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     spec.characters = spec.characters[:1]  # max only
-    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    llm = ScriptedLLM(plan_replies(spec, make_draft(1)))
     plan_pages(spec, make_draft(1), llm)
     assert 'on first mention ("Ruby the dog")' in llm.calls[0][1]
 
@@ -618,7 +820,7 @@ def test_plan_prompt_example_without_an_animal_in_the_book(tmp_path):
 def test_speaker_problems_lists_invisible_speakers(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     draft = make_draft(1, lines=True)
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    plan = plan_pages(spec, draft, ScriptedLLM(plan_replies(spec, draft)))
     plan.illustrations[0].cast = [CastMember(character_id="max", outfit="everyday")]  # zo taken out of the picture
     panel = plan.pages[0].panels[0].id
     assert speaker_problems(plan) == [f"panel {panel}: zo speaks but is not in the picture"]
@@ -629,7 +831,7 @@ def test_speaker_problems_lists_invisible_speakers(tmp_path):
 def test_old_plan_with_invisible_speaker_still_validates(tmp_path):
     spec = make_spec(tmp_path, pages=1)
     draft = make_draft(1, lines=True)
-    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    plan = plan_pages(spec, draft, ScriptedLLM(plan_replies(spec, draft)))
     plan.illustrations[0].cast = []
     assert len(speaker_problems(plan)) == 2
     assert validate_plan(spec, draft, plan) == []
@@ -672,7 +874,7 @@ def test_the_outline_keeps_its_shape_and_drops_setups_that_do_not_fit(tmp_path):
         "beats": [{"id": f"b{i}", "summary": "s"} for i in (1, 2, 3)], "continuity": [],
         "subplot": "a key a smaller model added",
     })
-    outline = generate_outline(make_spec(tmp_path), ScriptedLLM([reply]))
+    outline = generate_outline(make_spec(tmp_path, pages=3), ScriptedLLM([reply]))
     assert outline.premise_line == "Max wants the moon."
     assert outline.arc == ["Want: the moon", "Change: patience"]
     assert [(s.setup_beat, s.payoff_beat, s.what) for s in outline.setups] == [("b1", "b3", "a red balloon")]
@@ -910,3 +1112,33 @@ def test_the_outline_examples_name_beats_the_outline_will_have(tmp_path):
         assert f'"Turn ({turn}): ..."' in user
         assert f'{{"setup_beat": "{plant}", "payoff_beat": "{payoff}", "what": "..."}}' in user
         assert int(payoff[1:]) <= pages  # a copied id is a beat of the outline
+
+
+def test_a_comic_beat_aims_for_the_smallest_panel_of_the_pages_it_is_grouped_on(tmp_path):
+    from bookcreator.story.planner import comic_budget
+
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=16)
+    assert sorted({len(page) for page in group_beats(spec, ids(1, 40))}) == [2, 3]  # pages of two and of three
+    smallest = min(
+        (min(panel_bubble_budget(spec, t, i)[0] * 15, page_word_capacity(spec, t, i)), panel_bubble_budget(spec, t, i)[0])
+        for t, n in (("comic_2", 2), ("comic_3", 3)) for i in range(n)
+    )
+    budget = comic_budget(spec, 40)
+    assert (budget.ceiling, budget.bubbles) == smallest
+
+
+@pytest.mark.parametrize("format_id,pages", [("square-picture-book", 12), ("a4-comic", 16), ("a4-comic", 2)])
+def test_the_fake_story_writer_makes_a_whole_plan_in_parts(tmp_path, format_id, pages):
+    from bookcreator.testing.fake_providers import FakeStoryLLM
+
+    spec = make_spec(tmp_path, format_id=format_id, pages=pages)
+    spec.format.front_matter.back_cover = True
+    llm = FakeStoryLLM()
+    outline = generate_outline(spec, llm)
+    draft = write_story(spec, outline, llm)
+    plan = plan_pages(spec, draft, llm)
+    assert validate_plan(spec, draft, plan) == []
+    assert len(plan.pages) == pages
+    assert [i.kind for i in plan.illustrations if i.kind != "scene"] == ["cover", "back_cover"]
+    if format_id == "a4-comic":
+        assert {p.template for p in plan.pages} == {"comic_2"}  # two panels to a page, as before

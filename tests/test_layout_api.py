@@ -657,19 +657,11 @@ def test_a_story_edit_during_a_plan_commit_reaches_the_new_plan(client, ctx, boo
     landed plan must still end up with the edited text."""
     from bookcreator.services import story as story_service
 
-    plan_reply = json.dumps(
-        {
-            "pages": [
-                {
-                    "template": "image_above_text",
-                    "panels": [{"beats": [f"b{i}"], "illustration": {"description": f"Scene {i}", "cast": []}}],
-                }
-                for i in (1, 2, 3)
-            ],
-            "cover": {"description": "The cover", "cast": []},
-        }
+    plan_reply = json.dumps(  # the three pages are one part of the plan; the covers come next
+        {"pages": [{"panels": [{"description": f"Scene {i}", "cast": []}]} for i in (1, 2, 3)]}
     )
-    ctx.text_factory = lambda spec, secrets: ScriptedLLM([plan_reply])
+    covers_reply = json.dumps({"cover": {"description": "The cover", "cast": []}})
+    ctx.text_factory = lambda spec, secrets: ScriptedLLM([plan_reply, covers_reply])
     inside = threading.Event()
     real_follow = story_service.follow_story
 

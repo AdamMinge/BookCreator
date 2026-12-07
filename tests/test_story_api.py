@@ -203,15 +203,10 @@ def story_reply(narration="N", extra=None):
     return json.dumps({"beats": beats, **(extra or {})})
 
 
-def plan_reply():
-    pages = [
-        {
-            "template": "image_above_text",
-            "panels": [{"beats": [f"b{i}"], "illustration": {"description": f"Scene {i}", "cast": []}}],
-        }
-        for i in (1, 2, 3)
-    ]
-    return json.dumps({"pages": pages, "cover": {"description": "The cover", "cast": []}})
+def plan_replies():
+    """The answers to a page plan of the three-page book: its pages in one part, then the cover."""
+    pages = [{"panels": [{"description": f"Scene {i}", "cast": []}]} for i in (1, 2, 3)]
+    return [json.dumps({"pages": pages}), json.dumps({"cover": {"description": "The cover", "cast": []}})]
 
 
 # ------------------------------------------------------------------ story inputs
@@ -276,7 +271,7 @@ def test_failed_generation_keeps_current_draft(client, ctx, llm, book_id):
 def test_a_cancelled_generation_keeps_the_current_plan(client, ctx, book_id):
     store = seed(ctx, book_id)
     before = store.state.current["plan"]
-    gated = GatedLLM([plan_reply()])
+    gated = GatedLLM(plan_replies())
     ctx.text_factory = lambda spec, secrets: gated
     started = client.post(url(book_id, "plan/generate")).json()
     assert gated.started.wait(WAIT)
@@ -299,7 +294,7 @@ def test_generating_needs_the_step_before_it(client, ctx, llm, book_id):
 
 def test_a_plan_is_generated_with_its_cover(client, ctx, llm, book_id):
     seed(ctx, book_id, plan=False)
-    llm.replies.append(plan_reply())
+    llm.replies.extend(plan_replies())
     started = client.post(url(book_id, "plan/generate")).json()
     wait(ctx, book_id)
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
@@ -312,7 +307,7 @@ def test_a_plan_is_generated_with_its_cover(client, ctx, llm, book_id):
 
 def test_a_second_generation_of_the_same_kind_waits_for_the_first(client, ctx, book_id):
     seed(ctx, book_id, plan=False)
-    gated = GatedLLM([plan_reply()])
+    gated = GatedLLM(plan_replies())
     ctx.text_factory = lambda spec, secrets: gated
     assert client.post(url(book_id, "plan/generate")).status_code == 200
     assert gated.started.wait(WAIT)
@@ -767,7 +762,7 @@ def test_a_written_story_reaches_the_page_text(client, ctx, llm, book_id):
 
 def test_a_plan_that_lands_after_a_story_edit_has_the_edited_text(client, ctx, book_id):
     store = seed(ctx, book_id, plan=False)
-    gated = GatedLLM([plan_reply()])
+    gated = GatedLLM(plan_replies())
     ctx.text_factory = lambda spec, secrets: gated
     client.post(url(book_id, "plan/generate"))
     assert gated.started.wait(WAIT)
@@ -908,5 +903,62 @@ def test_a_story_run_stopped_during_a_part_asks_for_no_further_part(client, ctx,
     assert queue.wait_stopped(WAIT)
     assert len(parts.calls) == 1  # part 1 was answered, and part 2 never asked for
     assert store.state.current["story"] == before  # nothing was saved
+    [item] = queue.run_items(started["run_id"])
+    assert item["state"] == ("cancelled" if how == "cancel" else "pending") and item["error"] is None
+
+
+class PlanPartsLLM(ScriptedLLM):
+    """Answers every part of a page plan as the fake providers do, and notes the plan run's
+    progress as the job list shows it at each request; with `gated`, it waits for the test before
+    it answers the first."""
+
+    def __init__(self, ctx, book_id, gated=False):
+        from bookcreator.testing.fake_providers import FakeStoryLLM
+
+        super().__init__([])
+        self.ctx, self.book_id, self.progress, self.fake = ctx, book_id, [], FakeStoryLLM()
+        self.gated, self.started, self.proceed = gated, threading.Event(), threading.Event()
+
+    def complete(self, system, user):
+        if self.gated and not self.calls:
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+        self.calls.append((system, user))
+        runs = self.ctx.open_books[self.book_id].queue.snapshot()["runs"]
+        self.progress.append(next((r["progress"] for r in runs if r["target"] == "plan" and r["state"] == "running"), None))
+        return self.fake.complete(system, user)
+
+
+def test_the_plan_run_reports_its_parts_and_the_covers(client, ctx, book_id):
+    set_pages(client, book_id, 6)
+    seed(ctx, book_id, story=draft(6), plan=False)  # a part of four pages, a part of two, the covers
+    parts = PlanPartsLLM(ctx, book_id)
+    ctx.text_factory = lambda spec, secrets: parts
+    started = client.post(url(book_id, "plan/generate")).json()
+    wait(ctx, book_id)
+    assert parts.progress == [{"part": 1, "parts": 3}, {"part": 2, "parts": 3}, {"part": 3, "parts": 3}]
+    run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
+    assert run["state"] == "complete"
+    view = client.get(url(book_id, "plan")).json()
+    assert len(view["plan"]["pages"]) == 6 and view["problems"] == []
+
+
+@pytest.mark.parametrize("how", ["cancel", "quit"])
+def test_a_plan_run_stopped_during_a_part_asks_for_no_further_part(client, ctx, book_id, how):
+    set_pages(client, book_id, 6)
+    store = seed(ctx, book_id, story=draft(6), plan=False)
+    parts = PlanPartsLLM(ctx, book_id, gated=True)
+    ctx.text_factory = lambda spec, secrets: parts
+    started = client.post(url(book_id, "plan/generate")).json()
+    assert parts.started.wait(WAIT)
+    queue = ctx.open_books[book_id].queue
+    if how == "cancel":
+        assert client.post(url(book_id, "jobs/cancel"), json={"run_id": started["run_id"]}).status_code == 200
+    else:
+        queue.stop("finish", timeout=0)
+    parts.proceed.set()
+    assert queue.wait_stopped(WAIT)
+    assert len(parts.calls) == 1  # part 1 was answered, and part 2 never asked for
+    assert store.state.current.get("plan") is None  # nothing was saved
     [item] = queue.run_items(started["run_id"])
     assert item["state"] == ("cancelled" if how == "cancel" else "pending") and item["error"] is None

@@ -660,46 +660,24 @@ def test_panel_text_gives_a_beat_to_the_first_panel_only_when_asked_to():
     assert panel_text(beats, ["b1"]) == first == panel_text(beats, ["b1"])
 
 
-def test_planner_output_shows_a_shared_beat_once_in_a_comic_and_in_each_page_of_a_picture_book():
+def test_planner_output_shows_a_beat_that_spans_two_panels_once():
     from bookcreator.story.planner import plan_pages
     from bookcreator.testing.fakes import ScriptedLLM
     import json as _json
 
     draft = shared_story()
-    comic = make_spec().model_copy(update={"content_pages": 2})
-    reply = _json.dumps(
-        {
-            "pages": [
-                {"template": "comic_2", "panels": [{"beats": ["b1"], "illustration": {"description": "d1"}}, {"beats": ["b1", "b2"], "illustration": {"description": "d2"}}]},
-                {"template": "comic_1", "panels": [{"beats": ["b3"], "illustration": {"description": "d3"}}]},
-            ],
-            "cover": {"description": "c"},
-        }
-    )
-    plan = plan_pages(comic, draft, ScriptedLLM([reply]))
+    comic = make_spec().model_copy(update={"content_pages": 2}, deep=True)
+    comic.format.comic.panels_min = 2  # three beats on four panels: b1 spans the first two
+    pictures = {"pages": [{"panels": [{"description": "d1"}, {"description": "d2"}]},
+                          {"panels": [{"description": "d3"}, {"description": "d4"}]}]}
+    llm = ScriptedLLM([_json.dumps(pictures), _json.dumps({"cover": {"description": "c"}})])
+    plan = plan_pages(comic, draft, llm)
+    assert [[p.beat_ids for p in page.panels] for page in plan.pages] == [[["b1"], ["b1"]], [["b2"], ["b3"]]]
     one, two = plan.pages[0].panels
     assert (one.narration, [x.text for x in one.lines]) == ("Narracja b1", ["Kwestia b1"])
-    assert (two.narration, [x.text for x in two.lines]) == ("Narracja b2", ["Kwestia b2"])  # not "Narracja b1 Narracja b2"
-    assert [b.line_index for b in two.bubbles] == [0]  # a bubble for each line shown, none for b1 again
-    assert plan.pages[0].panels[1].beat_ids == ["b1", "b2"]  # the plan still says b1 is shown there
-
-    # a picture book has one panel to a page and is not changed: each page keeps the text of its beats
-    book = make_spec("ltr", font="serif").model_copy(deep=True)
-    book.format = next(f for f in list_formats(Path("/nonexistent")) if f.id == "square-picture-book").model_copy(deep=True)
-    assert book.format.kind == "picture_book"
-    book = book.model_copy(update={"content_pages": 2, "page_size": book.format.default_page_size})
-    reply = _json.dumps(
-        {
-            "pages": [
-                {"template": book.format.templates[0], "panels": [{"beats": ["b1"], "illustration": {"description": "d1"}}]},
-                {"template": book.format.templates[0], "panels": [{"beats": ["b1", "b2", "b3"], "illustration": {"description": "d2"}}]},
-            ],
-            "cover": {"description": "c"},
-        }
-    )
-    plan = plan_pages(book, draft, ScriptedLLM([reply]))
-    assert plan.pages[0].panels[0].narration == "Narracja b1"
-    assert plan.pages[1].panels[0].narration == "Narracja b1 Narracja b2 Narracja b3"
+    assert (two.narration, two.lines, two.bubbles) == ("", [], [])  # b1's words are not repeated
+    assert [b.line_index for b in one.bubbles] == [0]
+    assert plan.pages[1].panels[0].narration == "Narracja b2"
 
 
 def test_a_story_edit_keeps_a_shared_beat_once_and_renders_it_once(client, ctx, book_id):

@@ -322,6 +322,10 @@ def test_use_in_scenes_needs_a_plan(client, book_id):
 def test_use_in_scenes_is_refused_while_the_plan_is_being_made(client, ctx, book_id):
     pid = add_garden(client, book_id)
     plan_book(ctx, book_id)
+    store = ctx.open_books[book_id].store
+    beats = [Beat(id=f"b{n}", action="a", location="the garden") for n in range(1, store.spec.content_pages + 1)]
+    outline = Outline(title_suggestion="T", beats=[OutlineBeat(id=b.id, summary="s") for b in beats], continuity=[])
+    store.save_revision("story", StoryDraft(outline=outline, beats=beats))  # a beat for each page, to plan
     started, proceed = threading.Event(), threading.Event()
 
     class Gated(ScriptedLLM):

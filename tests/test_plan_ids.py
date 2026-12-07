@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,6 +30,7 @@ from bookcreator.services import story as story_service
 from bookcreator.services.plan_ids import carry_ids
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
+from bookcreator.story import planner
 from bookcreator.testing.fakes import ScriptedLLM
 
 TOKEN = "t0ken-for-tests"
@@ -183,21 +185,23 @@ def story(n):
     )
 
 
-def plan_reply(groups, describe="Scene"):
-    pages = [{"template": "image_above_text",
-              "panels": [{"beats": beats, "illustration": {"description": f"{describe} {'+'.join(beats)}", "cast": []}}]}
-             for beats in groups]
-    return json.dumps({"pages": pages, "cover": {"description": "The cover", "cast": []}})
+def plan_replies(groups, describe="Scene"):
+    """The answers to a page plan of one picture per page: a part per four pages, then the cover."""
+    pages = [{"panels": [{"description": f"{describe} {'+'.join(beats)}", "cast": []}]} for beats in groups]
+    parts = [json.dumps({"pages": pages[i : i + 4]}) for i in range(0, len(pages), 4)]
+    return parts + [json.dumps({"cover": {"description": "The cover", "cast": []}})]
 
 
 def replan(book, llm, groups, describe="Scene"):
-    """Set the book to as many pages as `groups` and plan it with the next scripted answer."""
+    """Set the book to as many pages as `groups` and plan it with these beats on each page (the
+    grouping is the test's: these tests are about the ids a new plan keeps, not about grouping)."""
     spec = book.store.spec.model_copy(deep=True)
     spec.content_pages = len(groups)
     book.store.save_spec(spec)
-    llm.replies.append(plan_reply(groups, describe))
-    asyncio.run(story_service.generate_plan(book))
-    assert book.queue.wait_idle(WAIT)
+    llm.replies.extend(plan_replies(groups, describe))
+    with patch.object(planner, "group_beats", lambda spec, ids: [[beats] for beats in groups]):
+        asyncio.run(story_service.generate_plan(book))
+        assert book.queue.wait_idle(WAIT)
 
 
 def plan_of(book):
