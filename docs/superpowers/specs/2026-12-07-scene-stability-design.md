@@ -135,9 +135,9 @@ it is, in a setting that follows from the page before, and nobody speaks who is 
   same as the previous picture unless the story moves on.
 - A panel's picture cast always includes every speaker of the panel's lines: the planner adds a
   missing speaker (with their default outfit) instead of rejecting the plan.
-- `validate_plan` gains the rule "a speaker must be in the panel's picture cast". Existing plans
-  that break it are not refused on load; the Pages step shows the problem on that panel, as it
-  shows other validation problems.
+- A new check `speaker_problems` finds "a speaker who is not in the panel's picture". It is kept
+  out of `validate_plan`, so existing plans that break it are not refused, and edits and approval
+  are not blocked; the Pages/Layout step shows the problem on that panel.
 - Pages step: a line's speaker list offers the characters in that panel's picture, with the hint
   "To give a line to someone else, add them to the picture first."
 
