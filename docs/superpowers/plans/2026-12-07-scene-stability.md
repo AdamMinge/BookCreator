@@ -4,9 +4,9 @@
 
 **Goal:** Every picture shows exactly the story's characters, each as what it is (animals as animals), in a setting that follows on, nobody speaks who is not in the picture, and every new scene or cover version is checked by a local vision model and remade (up to 2 more times) when it fails.
 
-**Architecture:** `Character` gains `looks` and `animal_body`; picture prompts introduce each character by name and what it is and state the exact cast; the planner writes continuity and keeps speakers in the cast. A second GPU-worker engine (a vision-language model) checks pictures; the job queue runs a check phase after a batch's pictures are made (the two models never share the 8 GB card), remakes failures and keeps the best try.
+**Architecture:** `Character` gains `looks` and `animal_body`; picture prompts introduce each character by name and what it is and state the exact cast; the planner writes continuity and keeps speakers in the cast. A local vision model run by an app-managed Ollama (the local AI engine, shared with the next sub-project's story model) checks pictures; the job queue runs a check phase after a batch's pictures are made (the two models never share the 8 GB card), remakes failures and keeps the best try.
 
-**Tech Stack:** Python 3.12, FastAPI, Pydantic 2, transformers 5.26 + bitsandbytes (4-bit) in the GPU worker; Svelte 5 + TS, Vitest, Playwright.
+**Tech Stack:** Python 3.12, FastAPI, Pydantic 2, Ollama (app-managed, pinned release) for the checker; Svelte 5 + TS, Vitest, Playwright.
 
 **Spec:** docs/superpowers/specs/2026-12-07-scene-stability-design.md
 
@@ -15,7 +15,7 @@
 - `tests/test_fingerprint_pins.py` is unchanged; `PROMPT_VERSION` is not bumped. New character fields enter a fingerprint only when they differ from their default (`looks` not empty; `animal_body` not "real" for an animal).
 - Old `book.yaml` files load unchanged; models stay `extra="forbid"`.
 - The checker and the picture model never hold the GPU at the same time.
-- Nothing is downloaded without the author pressing a button; models are pinned to a revision; loading uses `HF_HUB_OFFLINE=1`.
+- Nothing is downloaded without the author pressing a button; the engine release is pinned with its SHA-256; model tags are fixed in code. The engine listens on 127.0.0.1 only.
 - Tests use fake providers and a fake checker only; no model runs in the test suite (GPU tests stay behind the existing `test_local_gpu.py` marker).
 - API keys never in files, logs or command arguments. No paid requests.
 - The author's book folder `output/` is never written to; the spike copies pictures to the scratchpad.
@@ -118,40 +118,50 @@
 - [ ] **Step 3: Implement.** Story prompt adds: "A line's speaker must be in the beat's cast. A voice from outside the scene (a phone, a shout from another room) is narration, not a line." Plan prompt: "Name each character with what it is on first mention (\"Ruby the dog\"), give each visible character a pose that suits its body (a real animal moves like that animal), and state the place, time of day, weather and light, kept the same as the previous picture unless the story moves on." Only `kind == "animal"` with `animal_body == "real"` counts as a real animal in that wording; the example name comes from the book when it has an animal.
 - [ ] **Step 4:** Full check; commit `feat(story): continuity in picture descriptions; speakers are always in the picture`.
 
-### Task 6: Model downloads for more than one model; checker setting; Triton
+### Task 6: The local AI engine (app-managed Ollama); checker setting; Triton
+
+Amendment: the spec now runs the checker in Ollama managed by the app (spec §4 "Model and runtime" and §4b). Task 1 measured the model through transformers; its prompt, rules and accuracy carry over.
 
 **Files:**
-- Create: `src/bookcreator/images/models.py` (the model registry).
-- Modify: `src/bookcreator/images/local.py` (klein's repo, revision and files move into the registry; names kept as aliases), `src/bookcreator/images/local_setup.py` (`ModelDownload` and `run_download` take a model id), `src/bookcreator/context.py`, `src/bookcreator/api/routes/local.py`, `src/bookcreator/settings/prefs.py`, `src/bookcreator/jobs/gpu_worker.py` (`_worker_env`), `web/src/components/LocalEngineSection.svelte`, `web/src/lib/api.ts`, `web/src/lib/types.ts`.
-- Test: `tests/test_local.py`, `tests/test_settings.py`, `web/src/components/LocalEngineSection.test.ts`.
+- Create: `src/bookcreator/engine/__init__.py`, `src/bookcreator/engine/runtime.py` (download, unpack, start/stop `ollama serve`, health), `src/bookcreator/engine/models.py` (the fixed model list and pull/remove with progress), `src/bookcreator/engine/gpu.py` (hand-off with the picture worker), `src/bookcreator/api/routes/engine.py`, `web/src/components/LocalAiSection.svelte` (+ `.test.ts`).
+- Modify: `pyproject.toml` (`zstandard` dependency), `src/bookcreator/context.py`, `src/bookcreator/api/app.py` (or wherever routers are included), `src/bookcreator/settings/prefs.py`, `src/bookcreator/jobs/gpu_worker.py` (`_worker_env`), `src/bookcreator/jobs/queue.py` (unload engine models before the picture worker's first request), `web/src/routes/Settings.svelte`, `web/src/lib/api.ts`, `web/src/lib/types.ts`.
+- Test: `tests/test_engine.py`, `tests/test_settings.py`, `tests/test_jobs.py`.
 
 **Interfaces:**
-- Produces: `ModelSpec(id: str, name: str, repo: str, revision: str, files: dict[str, int])` (frozen dataclass), `MODELS: dict[str, ModelSpec]` with `"flux2-klein-4b"` and `"checker"` (repo, revision and files from the Task 1 report); `model_status(models_dir, model_id) -> str` (same states as today); routes `GET/POST/DELETE /api/local/models/{model_id}/download` (the existing klein routes keep working as aliases); event `{"type": "local_download", "model": model_id, ...}`; `Preferences.check_pictures: bool = True` (effective only when the checker is ready); `checker_ready(models_dir) -> bool`.
-
+- Produces:
+  - `engine.runtime.ENGINE_VERSION`, `ENGINE_URL`, `ENGINE_SHA256`, `ENGINE_BYTES` (pinned Ollama release `ollama-linux-amd64.tar.zst`; look up the current release and its checksum, record them).
+  - `class LocalEngine` (in `engine/runtime.py`): `status() -> dict` (`{"state": "not_installed"|"installing"|"stopped"|"starting"|"running"|"failed", "source": "app"|"system", "message": str, "done": int, "total": int}`), `install()` (background download with progress events `{"type": "engine", ...}`, SHA-256 checked, unpacked into `<cache_dir>/engine/`), `cancel_install()`, `ensure_running() -> str` (base URL; starts `ollama serve` with `OLLAMA_HOST=127.0.0.1:<free port>`, `OLLAMA_MODELS=<cache_dir>/engine-models`; uses a system Ollama at 127.0.0.1:11434 when one answers and the app's is not installed), `stop()`, `unload_all()` (every model in `/api/ps` gets `keep_alive: 0`).
+  - `engine.models.MODELS: dict[str, EngineModel]` with `EngineModel(id: str, tag: str, name: str, bytes: int, purpose: Literal["checker", "story"])`; `"checker"` uses the Ollama tag of the Task 1 model (e.g. `qwen3-vl:4b`; confirm it exists). `pull(model_id)`, `remove(model_id)`, `installed(model_id) -> bool`, progress events `{"type": "engine_model", "model": id, ...}`.
+  - Routes: `GET /api/engine`, `POST /api/engine/install`, `DELETE /api/engine/install` (cancel), `POST /api/engine/models/{id}` (pull), `DELETE /api/engine/models/{id}`.
+  - `Preferences.check_pictures: bool = True`; `checker_ready(ctx) -> bool` (engine runnable and checker model installed).
+  - The fake engine for tests and `BOOKCREATOR_FAKE_PROVIDERS=1`: installs instantly, never downloads, reports models installed.
 - [ ] **Step 1: Write the failing tests:**
-  - `test_registry_has_klein_with_todays_values` (repo, revision, total bytes equal to today's `MODEL_FILES` sum).
-  - `test_download_one_model_does_not_touch_another`: starting the checker download while klein is ready leaves klein "ready"; two downloads of different models may run one after the other, not at once (a second start while one runs → 409 with words).
-  - `test_old_download_routes_still_work`.
+  - `test_install_checks_sha256_and_refuses_a_bad_download` (a local HTTP fixture serves a small fake archive; wrong hash → state failed with words, nothing left unpacked).
+  - `test_install_unpacks_into_the_cache_and_reports_progress`.
+  - `test_ensure_running_starts_serve_on_localhost_with_app_models_dir` (the process command and env are recorded through an injectable spawner; host is 127.0.0.1; no API-key variables in its env).
+  - `test_system_ollama_is_used_when_app_engine_not_installed` (fake `/api/version` answering on the system port).
+  - `test_pull_progress_and_installed` (fake `/api/pull` streaming JSON lines).
+  - `test_picture_worker_start_unloads_engine_models` (queue: an image batch calls `unload_all` before the first `generate`).
   - `test_check_pictures_pref_defaults_true_and_round_trips`.
   - `test_worker_env_sets_triton_fusion_unless_set`: `_worker_env()["TRITON_DEFAULT_FP_FUSION"] == "1"`; an existing value is kept.
-  - vitest: Settings shows "Picture checker" with its download size and a Download button; after done, a "Check pictures" switch (on) with the hint "Checks each new picture for the right characters and remakes it if they are wrong (up to 2 more times)."
+  - vitest `LocalAiSection`: shows "Local AI engine" with state words and Install (with size); after install, the "Picture checker" model row with its size and Install; when installed, a "Check pictures" switch (on) with the hint "Checks each new picture for the right characters and remakes it if they are wrong (up to 2 more times)."
 - [ ] **Step 2:** Run; see them fail.
-- [ ] **Step 3: Implement.** One `ModelDownload` per model id in the context; a lock allows one running download at a time.
-- [ ] **Step 4:** Full check; screenshot Settings' local section; commit `feat: download more than one local model; picture checker setting; silence the Triton warning`.
+- [ ] **Step 3: Implement.** The engine process is a child of the app and is stopped on quit (and when the app's parent dies, as the GPU worker does). Downloads go to `<cache_dir>/engine/download.part` then are verified and unpacked; a cancelled or failed install leaves nothing half-unpacked. Never send any user data to the engine except over 127.0.0.1.
+- [ ] **Step 4:** Full check. Then a real check by hand (not in the suite): install the engine and the checker model from the app's Settings in a test server with a scratch data dir and the real (not fake) engine, and record sizes and times in the Task 1 report. Commit `feat: an app-managed local AI engine (Ollama), the picture checker setting, and no Triton warning`.
 
-### Task 7: The checker engine and the check rules
+### Task 7: The checker and the check rules
 
 **Files:**
-- Create: `src/bookcreator/images/checker.py` (rules, request shape, worker client), `src/bookcreator/images/checker_engine.py` (the GPU worker engine class; torch/transformers imported only there).
-- Modify: `src/bookcreator/testing/fake_providers.py` (a fake checker), `src/bookcreator/jobs/gpu_worker.py` only if the worker needs a second request kind.
+- Create: `src/bookcreator/images/checker.py` (rules, cast entries, the engine client for checks).
+- Modify: `src/bookcreator/testing/fake_providers.py` (a fake checker).
 - Test: `tests/test_checker.py`.
 
 **Interfaces:**
-- Consumes: `what_it_is` (Task 4), `MODELS["checker"]` (Task 6), the prompt and parsing from the Task 1 report.
+- Consumes: `what_it_is` (Task 4); `LocalEngine.ensure_running`, `MODELS["checker"]` (Task 6); the prompt from the Task 1 report.
 - Produces:
   - `Figure(type: str, species: str, on_four_legs: bool | None, wears_clothes: bool | None, human_face: bool | None)`; `CastEntry(name: str, kind: str, animal_body: str, species: str)`.
   - `judge(figures: list[Figure] | None, cast: list[CastEntry]) -> CheckResult` with `CheckResult(status: Literal["passed", "failed", "unsure"], problems: list[str])`; `figures=None` (unreadable answer) → `unsure`, problems `["The checker's answer could not be read"]`.
-  - `CheckerClient(models_dir)`: a `GpuWorkerClient` with engine `bookcreator.images.checker_engine:CheckerEngine`; `check(png_path: Path, cast: list[CastEntry]) -> CheckResult`; `release()`.
+  - `PictureChecker(engine: LocalEngine)`: `check(png_path: Path, cast: list[CastEntry]) -> CheckResult` (posts `/api/chat` with the picture as base64 `images`, `format` = the JSON schema of the figures list, `stream: false`, `options.temperature: 0`, `keep_alive: "5m"`); `release()` unloads the checker model (`keep_alive: 0`).
   - `cast_entries(spec: BookSpec, illustration: Illustration) -> list[CastEntry]`.
   - `fake_checker(answers: dict[str, CheckResult] | None)` for tests and `BOOKCREATOR_FAKE_PROVIDERS=1` (reads `<data dir>/check-answers.json` when present, else passes).
 
@@ -166,9 +176,10 @@
   - empty cast, any person → ["1 extra person"].
   - `figures=None` → unsure.
   - species match: "dog" matches "golden retriever dog"; "cat" does not.
+  - `PictureChecker` against a fake engine HTTP server: the request carries the image, the schema and temperature 0; a non-JSON answer → unsure; an HTTP error → `GenerationError("unknown")`.
 - [ ] **Step 2:** Run; see them fail.
-- [ ] **Step 3: Implement** `judge` and `cast_entries` (pure), then `CheckerEngine` (loads the pinned model in 4-bit from the models dir, offline, answers `{"figures": [...]}` or an error), `CheckerClient`, and the fake. A GPU test in `tests/test_local_gpu.py` (behind its marker, not in the default run) checks two pictures from the spike set.
-- [ ] **Step 4:** Full check; commit `feat(images): a local picture checker and the rules that judge its answer`.
+- [ ] **Step 3: Implement.** A GPU test in `tests/test_local_gpu.py` (behind its marker, not in the default run; skipped when the engine, the model or the spike pictures are absent) checks two pictures from the spike set.
+- [ ] **Step 4:** Full check. By hand: run the Task 1 picture set through `PictureChecker` on the real engine and add the results (misses, false alarms, s/picture) to the Task 1 report; if accuracy is clearly worse than Task 1's, report DONE_WITH_CONCERNS with the numbers. Commit `feat(images): the picture checker and the rules that judge its answer`.
 
 ### Task 8: The check phase in the job queue
 
@@ -177,7 +188,7 @@
 - Test: `tests/test_jobs.py`, `tests/test_illustrations.py`.
 
 **Interfaces:**
-- Consumes: `CheckerClient`, `cast_entries`, `judge` results (Task 7); `Preferences.check_pictures`, `checker_ready` (Task 6).
+- Consumes: `PictureChecker`, `cast_entries`, `judge` results (Task 7); `Preferences.check_pictures`, `checker_ready`, `LocalEngine.unload_all` (Task 6).
 - Produces: `BookStore.update_candidate_metadata(target_key: str, candidate_id: str, changes: dict) -> Candidate`; candidate metadata `"check": {"status": "passed"|"failed"|"unsure"|"not_checked", "problems": [str], "tries": int}`; run log events `{"event": "phase", "phase": "making"|"checking"|"remaking", "try": int}` (shown in the details timeline) and per-item `{"event": "check", "item": n, "status", "problems", "tries"}`.
 
 - [ ] **Step 1: Write the failing tests** (fake image provider + fake checker; the GPU order is observed through a recorder of `generate`/`check`/`release` calls):

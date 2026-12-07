@@ -70,8 +70,8 @@ it is, in a setting that follows from the page before, and nobody speaks who is 
 - `tests/test_fingerprint_pins.py` unchanged; `PROMPT_VERSION` not bumped. New character fields
   enter a fingerprint only when they differ from their default, so old books keep their
   fingerprints byte for byte. Prompt wording improvements do not make pictures stale.
-- Models are downloaded at a pinned revision through the existing local setup flow; nothing is
-  downloaded without the author pressing a button.
+- Models and the engine are downloaded at a pinned version; nothing is downloaded without the
+  author pressing a button.
 - Tests use fake providers and a fake checker only; no model runs in the test suite.
 - API keys never in files, logs or arguments.
 - Pydantic models stay `extra="forbid"`; old `book.yaml` files load unchanged.
@@ -143,12 +143,17 @@ it is, in a setting that follows from the page before, and nobody speaks who is 
 
 ### 4. The picture check
 
-**Model.** A local vision-language model run through transformers in the GPU worker. First
-candidate: Qwen3-VL-4B-Instruct (Apache-2.0), 4-bit, about 3.5 GB on the card. Task 1 of the
-plan is a measured spike that confirms or replaces it (see Evaluation). Pinned revision,
-downloaded through the existing local setup ("Download the picture checker" in Settings, with
-its size). The check only runs when the checker is downloaded and the setting "Check pictures"
-is on (default on once downloaded).
+**Model and runtime.** A local vision-language model (first candidate Qwen3-VL-4B-Instruct,
+Apache-2.0, about 3.5 GB in 4-bit) run by **the local AI engine**: Ollama, downloaded and run by
+the app itself (see "The local AI engine" below). Task 1 of the plan is a measured spike that
+confirms the model (see Evaluation). The check only runs when the engine and the checker model
+are installed and the setting "Check pictures" is on (default on once installed).
+
+*Amendment (2026-12-07, after approval, author pre-approved decisions):* the first draft ran the
+checker through transformers in the GPU worker. It now runs in Ollama, because sub-project 2
+needs a local story model anyway, and one engine for both gives 4-bit GGUF models (better than
+NF4 at the same size), JSON-schema answers (`format`), image input, model download with
+progress (`/api/pull`) and unloading on request (`keep_alive: 0`) without our own model code.
 
 **What it is asked.** For one picture: list every person and animal visible, each with
 `{type: "person" | "animal" | "other", species, on_four_legs, wears_clothes, human_face}`, as JSON.
@@ -190,9 +195,26 @@ fingerprints.
 - "Check pictures" can be turned off in Settings (an app setting, not per book: it is about
   this computer); then batches behave as today.
 
+### 4b. The local AI engine (shared with sub-project 2)
+
+- The app downloads a pinned Ollama release for Linux x86-64 (`ollama-linux-amd64.tar.zst`
+  from the GitHub release, version and SHA-256 pinned in code) into its cache folder, unpacks it
+  there (no sudo, no system service), and starts `ollama serve` as a child process bound to
+  127.0.0.1 on a free port, with `OLLAMA_MODELS` in the app's cache. It stops with the app.
+- If an Ollama is already running on this computer (127.0.0.1:11434), the app may use that
+  instead; Settings shows which one is used.
+- Models are pulled through `/api/pull` with progress, only when the author presses a button.
+  Each model the app uses has a fixed tag in code (no free text).
+- GPU hand-off: before the picture worker loads, the app asks the engine to unload every loaded
+  model (`keep_alive: 0`); before an engine request, an idle picture worker is released. During
+  a batch's check phase the picture worker is released first (see "When it runs").
+- Settings, "Local AI engine": state (not installed / installing / running / stopped, with the
+  error in words), Install button with the download size, and per model: name, size, Install /
+  Remove.
+
 ### 5. Silence the Triton warning
 
-The GPU worker's environment sets `TRITON_DEFAULT_FP_FUSION=1` (today's behaviour, kept on
+The GPU worker's environment (the picture engine) sets `TRITON_DEFAULT_FP_FUSION=1` (today's behaviour, kept on
 purpose) unless already set.
 
 ## Evaluation (plan's Task 1, before building the check)
