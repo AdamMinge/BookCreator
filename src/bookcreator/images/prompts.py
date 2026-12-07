@@ -408,6 +408,7 @@ def scene_request(
         references += _approved_references(view, character, character_roles)
     # Places and things come after every character, numbered on from their references.
     items = [find_place(spec, place_id) for place_id in dict.fromkeys(illustration.places)]
+    character_references = list(references)  # the characters' own line labels only these
     first_item = len(references) + 1
     for item in items:
         references += _approved_look(view, item, capabilities.scene_roles["item"])
@@ -420,7 +421,7 @@ def scene_request(
         framing = "A picture-book scene"
     lines = [_style_line(spec, provider), f"{framing}: {illustration.description}"]
     if described:
-        lines += ["Characters in this picture:", *described, _reference_line(references)]
+        lines += ["Characters in this picture:", *described, _reference_line(character_references)]
         if changes:
             lines.append(
                 "Each character must have the same face, body and identity as in its own "

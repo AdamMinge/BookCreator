@@ -161,6 +161,8 @@ def test_scene_prompt_numbers_place_references_after_characters(book):
         "- teddy (Teddy, thing): A brown bear with one ear. It must look exactly like Reference image 8."
     )
     assert lines.index("Characters in this picture:") < heading  # the characters come first
+    assert "Reference image 6: leo — three-quarter view." in request.prompt  # the characters' line ends there
+    assert "Reference image 7: garden" not in request.prompt  # a place says "Reference image 7" in its own line
     assert request.options["kinds"] == ["human"]  # character kinds only
     assert request.options["places"] == ["garden", "teddy"]
     assert request.options["characters"] == ["max", "leo"]
