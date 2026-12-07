@@ -26,8 +26,31 @@ from bookcreator.context import AppContext, use_fake_providers
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
 from bookcreator.settings.secrets import Secrets
+from bookcreator.testing.fakes import VaryingImageProvider
 
 HOST = "127.0.0.1"
+IMAGE_DELAY_FILE = "image-delay"  # in the data folder: seconds each fake picture takes (see below)
+
+
+class DelayedImageProvider(VaryingImageProvider):
+    """The fake pictures, each taking as long as the number of seconds in `delay_file` says (none
+    if there is no such file), read at every picture. A test that must catch a run while it is going
+    (pause, cancel) writes the file, and removes it when it is done; the other tests stay fast."""
+
+    def __init__(self, delay_file: Path) -> None:
+        self._delay_file = Path(delay_file)
+        super().__init__()
+
+    @property
+    def delay(self) -> float:  # type: ignore[override]
+        try:
+            return max(0.0, float(self._delay_file.read_text(encoding="utf-8").strip()))
+        except (OSError, ValueError):
+            return 0.0
+
+    @delay.setter
+    def delay(self, value: float) -> None:  # the base class sets it; the file decides
+        pass
 
 
 def build_context(data_dir: Path) -> AppContext:
@@ -46,7 +69,10 @@ def build_context(data_dir: Path) -> AppContext:
         library=Library(config),
         presets_dir=config / "presets",
     )
-    return use_fake_providers(ctx)
+    use_fake_providers(ctx)
+    images = DelayedImageProvider(data_dir / IMAGE_DELAY_FILE)
+    ctx.image_factory = lambda spec, secrets: images
+    return ctx
 
 
 MARKER = ".bookcreator-e2e-data"  # written into a data folder by `prepare_data_dir`

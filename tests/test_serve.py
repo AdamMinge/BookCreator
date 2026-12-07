@@ -58,3 +58,17 @@ def test_without_fresh_nothing_is_removed(tmp_path, monkeypatch):
     (other / "keep.txt").write_text("keep")
     serve.prepare_data_dir(other, fresh=False)
     assert (other / "keep.txt").exists()
+
+
+def test_the_fake_pictures_take_as_long_as_the_delay_file_says(tmp_path):
+    ctx = serve.build_context(tmp_path)
+    provider = ctx.image_factory(None, None)
+    assert provider.delay == 0.0
+    delay_file = tmp_path / serve.IMAGE_DELAY_FILE
+    delay_file.write_text("0.25\n")
+    assert provider.delay == 0.25
+    delay_file.write_text("not a number")
+    assert provider.delay == 0.0
+    delay_file.unlink()
+    assert provider.delay == 0.0
+    assert ctx.image_factory(None, None) is provider  # numbering of versions never repeats
