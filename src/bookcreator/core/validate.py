@@ -14,7 +14,7 @@ from bookcreator.core.models import (
     PagePlan,
     StoryDraft,
 )
-from bookcreator.core.subjects import all_subjects, subject_type
+from bookcreator.core.subjects import all_subjects, subject_ids, subject_type
 
 
 def _duplicates(label: str, ids: Iterable[str]) -> list[str]:
@@ -47,11 +47,13 @@ def subject_problems(
 
 def story_problems(spec: BookSpec, beats: Iterable[Beat]) -> list[str]:
     """`subject_problems` of every story beat, in order (what the story writer and the page plan
-    check alike). Task 9: pass `places=beat.places`."""
+    check alike)."""
     return [
         problem
         for beat in beats
-        for problem in subject_problems(spec, f"beat {beat.id}", lines=beat.lines, cast=beat.cast)
+        for problem in subject_problems(
+            spec, f"beat {beat.id}", lines=beat.lines, cast=beat.cast, places=beat.places
+        )
     ]
 
 
@@ -59,7 +61,8 @@ def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str
     errors: list[str] = []
 
     # Duplicate ids
-    errors += _duplicates("character", (c.id for c in spec.characters))
+    # one id space for every subject (characters, places and things)
+    errors += _duplicates("character, place or thing", subject_ids(spec))
     errors += _duplicates("outline beat", (b.id for b in draft.outline.beats))
     errors += _duplicates("beat", (b.id for b in draft.beats))
     errors += _duplicates("page", (p.id for p in plan.pages))
@@ -69,10 +72,12 @@ def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str
         for panel in page.panels:
             errors += _duplicates(f"bubble in panel {panel.id},", (b.id for b in panel.bubbles))
 
-    # Speakers, cast and outfits
+    # Speakers, cast and outfits, places and things
     errors += story_problems(spec, draft.beats)
     for illustration in plan.illustrations:
-        errors += subject_problems(spec, f"illustration {illustration.id}", cast=illustration.cast)
+        errors += subject_problems(
+            spec, f"illustration {illustration.id}", cast=illustration.cast, places=illustration.places
+        )
 
     # Pages, templates, panels
     comic = spec.format.comic or ComicSettings()

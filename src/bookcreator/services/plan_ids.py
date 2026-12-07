@@ -74,7 +74,8 @@ def carry_ids(old: PagePlan | None, new: PagePlan, used_ids: set[str]) -> PagePl
     """The new plan, its pictures given the ids of the old plan's matching ones.
 
     A new scene picture whose panel has the same beats as an old panel takes that panel's ids,
-    and keeps its description and cast (the picture stays fresh; only the shape is new). Failing
+    and keeps its description, cast, places and things, and reference detail (the picture stays
+    fresh; only the shape is new). Failing
     that, the old panel with the most beats in common (at least one, each old panel once) lends its
     ids, with the new description and cast. Every other picture and panel gets an id that is in
     none of `used_ids`. Covers keep their ids. Returns a copy; neither plan is changed."""
@@ -93,6 +94,8 @@ def carry_ids(old: PagePlan | None, new: PagePlan, used_ids: set[str]) -> PagePl
             if found[1]:  # the same scene: what the author sees and may have edited stays
                 illustration.description = before_ill.description
                 illustration.cast = [m.model_copy() for m in before_ill.cast]
+                illustration.places = list(before_ill.places)
+                illustration.reference_detail = before_ill.reference_detail
                 panel.crop = before.crop.model_copy()
                 if before.lines == panel.lines:
                     panel.bubbles = [b.model_copy() for b in before.bubbles]

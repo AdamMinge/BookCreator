@@ -16,6 +16,7 @@ from PIL import Image
 
 from bookcreator.context import AppContext
 from bookcreator.core.models import (
+    Accepted,
     Beat,
     CastMember,
     Illustration,
@@ -25,6 +26,7 @@ from bookcreator.core.models import (
     Page,
     PagePlan,
     Panel,
+    ReferenceSet,
     StoryDraft,
 )
 from bookcreator.core.staleness import accept_stale, references_status
@@ -220,6 +222,51 @@ def test_new_character_with_old_id_starts_empty(book):
     assert subjects.free_id(store, "zed") == "zed"
 
 
+def test_deleting_max_leaves_max_2_alone(book):
+    """Ids that share a prefix are different subjects: clearing `max` never touches `max-2`."""
+    store = book.store
+    other = characters.create_character(book, {"name": "Max"})
+    assert other.id == "max-2"
+    approve_look(book, "max")
+    approve_look(book, "max-2")
+    characters.update_character(book, "max-2", {"description": "A short boy"})
+    accept_stale(store, "references/max-2")
+    designs = store.candidates("design/max-2")
+    store.select("design/max-2", designs[0].id)  # one more choice, so the history has entries
+    before = subject_state(store, "max-2")
+    assert before["references"] and before["approvals"] and before["selections"] and before["history"]
+    assert before["accepted"] == ["references/max-2"]
+
+    characters.delete_character(book, "max")
+    assert subject_state(store, "max") == EMPTY
+    assert subject_state(store, "max-2") == before
+    assert references_status(store, "max-2") == "accepted"
+
+
+@pytest.mark.parametrize(
+    "leftover",
+    [
+        pytest.param(lambda s: s.references.__setitem__("zed", _reference_set()), id="references-only"),
+        pytest.param(lambda s: s.accepted_stale.__setitem__("references/zed", Accepted(fingerprint="f")), id="accepted-stale-only"),
+        pytest.param(lambda s: s.selection_history.append({"target": "view/zed/face", "from": "", "to": "c1"}), id="history-only"),
+    ],
+)  # fmt: skip
+def test_free_id_skips_each_kind_of_leftover(book, leftover):
+    store = book.store
+    assert subjects.free_id(store, "zed") == "zed"
+    leftover(store.state)
+    store.save_state()
+    assert subjects.has_leftovers(store, "zed")
+    assert subjects.free_id(store, "zed") == "zed-2"
+    assert subjects.has_leftovers(store, "zed-2") is False
+    subjects.delete_subject_state(store, "zed")
+    assert subjects.free_id(store, "zed") == "zed"
+
+
+def _reference_set() -> ReferenceSet:
+    return ReferenceSet(revision="r-old", files={}, hashes={}, fingerprint="f")
+
+
 # ----------------------------------------------------------------- validation
 
 
@@ -253,7 +300,9 @@ def test_approve_refuses_pictures_made_from_old_inputs(book):
     with pytest.raises(Conflict) as refused:
         subjects.approve(book, "max")
     assert refused.value.code == "made_from_old_inputs"
-    assert refused.value.message.endswith("make new versions or keep the old look (Accept as is).")
+    # nothing is approved yet, so there is no old look to keep: only "make new versions"
+    assert refused.value.message.endswith("To go on, make new versions.")
+    assert "Accept as is" not in refused.value.message
     assert "max" not in store.state.references and "max" not in store.state.approvals
     assert not (store.root / "characters/max/references").exists()
 
@@ -273,8 +322,9 @@ def test_approve_refuses_old_pictures_and_keeps_the_old_look(book):
     characters.update_character(book, "max", {"description": "A tall boy with a blue hat"})
     make_views(book, designs[0].id)  # new views from a design of the old description
     select_views(book)
-    with pytest.raises(Conflict, match="Accept as is"):
+    with pytest.raises(Conflict) as refused:
         subjects.approve(book, "max")
+    assert refused.value.message.endswith("make new versions or keep the old look (Accept as is).")
     assert store.state.references["max"].revision == first  # the approved look is untouched
     assert references_status(store, "max") == "stale"
 

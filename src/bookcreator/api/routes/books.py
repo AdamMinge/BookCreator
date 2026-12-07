@@ -45,18 +45,20 @@ def book_payload(book: OpenBook) -> dict[str, Any]:
     store = book.store
     view = StalenessView(store)  # one plan load and one hash per photo for the whole payload
     plan = view.plan
+    subjects = all_subjects(store.spec)
     return {
         "spec": store.spec.model_dump(mode="json"),
         "state": store.state.model_dump(mode="json"),
         "read_only": store.read_only,
         "progress": view.progress(),
         "statuses": {
-            "references": {c.id: view.references_status(c.id) for c in store.spec.characters},
-            # why a character's references are stale, in words for the author
+            # the approved references of each character, and the look of each place or thing
+            "references": {s.id: view.references_status(s.id) for s in subjects},
+            # why they are stale, in words for the author
             "reference_reasons": {
-                c.id: reason
-                for c in store.spec.characters
-                if (reason := view.references_stale_reason(c.id)) is not None
+                s.id: reason
+                for s in subjects
+                if (reason := view.references_stale_reason(s.id)) is not None
             },
             "illustrations": (
                 {i.id: view.illustration_status(i.id) for i in plan.illustrations}
@@ -64,7 +66,7 @@ def book_payload(book: OpenBook) -> dict[str, Any]:
                 else {}
             ),
             # the pictures each subject is in ("Max is in 4 pictures")
-            "used_in": {s.id: pictures_with(plan, s.id) for s in all_subjects(store.spec)},
+            "used_in": {s.id: pictures_with(plan, s.id) for s in subjects},
         },
     }
 

@@ -151,6 +151,19 @@ class Character(_Model):
         return self
 
 
+class Place(_Model):
+    """A place or a thing the book draws again and again (Grandma's garden, a red bike): one
+    approved look, kept the same on every page it is in. Its id shares one id space with the
+    characters (see `BookSpec`), because looks, choices and approvals are keyed by subject id."""
+
+    id: Id
+    name: str
+    kind: Literal["place", "thing"] = "place"
+    description: str = ""
+    photos: list[str] = Field(default_factory=list)
+    use_photos_with_openai: bool = False
+
+
 class StoryInputs(_Model):
     premise: str = ""
     tone: str = ""
@@ -172,6 +185,8 @@ class BookSpec(_Model):
     end_text: str = ""
     story: StoryInputs
     characters: list[Character]
+    # Places and things; a book saved before they existed has none.
+    places: list[Place] = Field(default_factory=list)
     style: StylePreset
     format: FormatPreset
     generation: GenerationSettings
@@ -182,6 +197,13 @@ class BookSpec(_Model):
             raise ValueError("age_range must be ascending")
         if self.page_size not in self.format.page_sizes:
             raise ValueError(f"page_size {self.page_size!r} is not a size of the format")
+        seen: set[str] = set()
+        for subject_id in [c.id for c in self.characters] + [p.id for p in self.places]:
+            if subject_id in seen:
+                raise ValueError(
+                    f"the id {subject_id!r} is used by more than one character, place or thing"
+                )
+            seen.add(subject_id)
         return self
 
 
@@ -217,6 +239,7 @@ class Beat(_Model):
     location: str = ""
     time: str = "day"
     cast: list[CastMember] = Field(default_factory=list)
+    places: list[Id] = Field(default_factory=list)  # declared places and things, in order
 
 
 class StoryDraft(_Model):
@@ -279,6 +302,10 @@ class Illustration(_Model):
     description: str
     cast: list[CastMember] = Field(default_factory=list)
     aspect_ratio: PositiveFloat
+    places: list[Id] = Field(default_factory=list)  # the places and things in it, in order
+    # "light": one reference image per character instead of all its views (to fit the engine's
+    # reference budget). Only "light" counts in the picture's fingerprint.
+    reference_detail: Literal["full", "light"] = "full"
 
 
 class PagePlan(_Model):
@@ -353,7 +380,7 @@ class Accepted(_Model):
 
 class BookState(_Model):
     current: dict[str, str] = Field(default_factory=dict)
-    # Approved reference sets, by character id.
+    # Approved reference sets, by subject id (a character, place or thing).
     approvals: dict[str, str] = Field(default_factory=dict)
     # The approved story and page plan ("story", "plan"): the revision id. Kept apart from
     # `approvals` so that no character id can collide with them.

@@ -121,7 +121,7 @@ def create_app(
 
     @app.exception_handler(ApiError)
     async def _api_error(request, exc: ApiError) -> JSONResponse:
-        return JSONResponse({"code": exc.code, "message": exc.message}, status_code=exc.status)
+        return JSONResponse({**exc.details, "code": exc.code, "message": exc.message}, status_code=exc.status)
 
     @app.exception_handler(BookChangedOnDisk)
     async def _changed(request, exc: BookChangedOnDisk) -> JSONResponse:

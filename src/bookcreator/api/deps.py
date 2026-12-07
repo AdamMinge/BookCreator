@@ -18,11 +18,12 @@ from bookcreator.services import Conflict, NotFound, OpenBook
 class ApiError(Exception):
     """An error the UI can show: HTTP status, a stable `code` and a readable `message`."""
 
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, details: dict[str, Any] | None = None):
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
+        self.details = dict(details or {})  # more fields of the answer, next to code and message
 
 
 class FieldErrors(Exception):
@@ -98,6 +99,6 @@ def service_errors() -> Iterator[None]:
     try:
         yield
     except Conflict as exc:
-        raise ApiError(409, exc.code, exc.message) from exc
+        raise ApiError(409, exc.code, exc.message, exc.details) from exc
     except NotFound as exc:
         raise ApiError(404, "not_found", str(exc)) from exc

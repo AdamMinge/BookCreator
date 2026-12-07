@@ -10,11 +10,11 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
-from bookcreator.core.models import BookSpec, Character
+from bookcreator.core.models import BookSpec, Character, Place
 from bookcreator.core.staleness import photo_paths_used, reference_inputs_fingerprint
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore, sha256_file
-from bookcreator.core.subjects import find_character
+from bookcreator.core.subjects import Subject, find_character, find_subject
 from bookcreator.images.base import Capabilities, ImageRequest, Reference
 from bookcreator.images.engine_options import engine_options
 
@@ -84,9 +84,12 @@ def _style_line(spec: BookSpec, provider: str) -> str:
     return f"Art style: {text}" if text else ""
 
 
-def _reference_line(references: list[Reference]) -> str:
+def _reference_line(references: list[Reference], labels: dict[str, str] | None = None) -> str:
+    """"Reference image 1: max — face; ...". `labels` words a role differently for these
+    references (a place's photo is a photo of the real place, not of a person)."""
+    labels = labels or {}
     items = [
-        f"Reference image {i}: {ref.character_id} — {_role_label(ref.role)}"
+        f"Reference image {i}: {ref.character_id} — {labels.get(ref.role) or _role_label(ref.role)}"
         for i, ref in enumerate(references, 1)
     ]
     return "; ".join(items) + "."
@@ -100,13 +103,15 @@ def _finish(lines: list[str], spec: BookSpec, provider: str) -> str:
     return "\n".join([line for line in lines if line] + [NO_TEXT])
 
 
-def _reference(store: BookStore, rel: str, character: Character, role: str) -> Reference:
+def _reference(store: BookStore, rel: str, subject: Subject, role: str) -> Reference:
+    """A book file as a reference image of any subject (`Reference.character_id` holds the
+    subject's id, whatever its type)."""
     try:
         path = store.path(rel)
-        return Reference(str(path), sha256_file(path), character.id, role)
+        return Reference(str(path), sha256_file(path), subject.id, role)
     except (OSError, BookError):
         raise BookError(
-            f"The {_role_label(role)} image of {character.name} ({rel}) is missing from the book."
+            f"The {_role_label(role)} image of {subject.name} ({rel}) is missing from the book."
         ) from None
 
 
@@ -152,6 +157,61 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
             "kinds": [character.kind],
             "character_id": character_id,
             "outfit": character.default_outfit,
+            **engine_options(spec),
+        },
+    )
+
+
+def _plain(text: str) -> str:
+    """`text` without its closing full stop, so that a sentence can go on after it."""
+    return text.strip().rstrip(".").rstrip()
+
+
+def place_design_request(spec: BookSpec, store: BookStore, place_id: str) -> ImageRequest:
+    """One look of a place (an establishing view, 3:2) or a thing (the object alone, 1:1), in the
+    book's style, optionally guided by its photos (all of them locally, for OpenAI only when the
+    place or thing allows it)."""
+    provider = _provider(spec)
+    place = find_subject(spec, place_id)
+    if not isinstance(place, Place):
+        raise BookError(f"{place.name} is not a place or thing")
+    photos = [_reference(store, rel, place, "photo") for rel in photo_paths_used(spec, place)]
+    description = _plain(place.description)
+    if place.kind == "place":
+        lines = [
+            _style_line(spec, provider),
+            f"An establishing view of {place.name}" + (f": {description}" if description else "")
+            + ". Drawn in the book's style. No people or animals, no text or signs with writing.",
+        ]
+        guide = (
+            "Keep the layout, landmarks, shapes and colours of the place in the photos; redraw it "
+            "in the style; leave out any people."
+        )
+        aspect, label = 3 / 2, "photo of the real place"
+    else:
+        lines = [
+            _style_line(spec, provider),
+            f"{place.name}" + (f": {description}" if description else "")
+            + ". The object alone, centred, whole, on a plain light background; no people, no text.",
+        ]
+        guide = "It must be this exact object: shape, colours, markings."
+        aspect, label = 1.0, "photo of the real object"
+    if photos:
+        lines += [_reference_line(photos, {"photo": label}), guide]
+    width, height = _size(spec, aspect)
+    return ImageRequest(
+        operation="design",
+        prompt=_finish(lines, spec, provider),
+        avoid=spec.style.avoid,
+        references=photos,
+        width=width,
+        height=height,
+        seed=None,
+        options={
+            "fingerprint": reference_inputs_fingerprint(store, place_id),
+            "kinds": [],  # the kinds of characters in it: none
+            "place_id": place_id,
+            "place_kind": place.kind,
             **engine_options(spec),
         },
     )

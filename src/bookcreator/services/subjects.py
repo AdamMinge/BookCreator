@@ -8,16 +8,18 @@
 - **Approval.** `approve` copies the chosen picture of each role the subject's type needs
   (`REQUIRED_ROLES`) into a new immutable reference set. Pictures made from older inputs are
   refused: approving them would record a look that is already out of date.
-- **Deletion.** A subject that a beat or picture uses cannot be removed (`usages`); removing one
-  clears its state (`delete_subject_state`). Its files stay in the book.
+- **Deletion.** A subject that a beat, panel or picture uses cannot be removed (`usages`, refused
+  with `InUse`); removing one clears its state (`delete_subject_state`). Its files stay in the book.
 
-The character-only parts (views, outfits, cast, packages) live in `characters` and `packages`.
+The character-only parts (views, outfits, cast, packages) live in `characters` and `packages`; the
+place and thing parts ("Use in scenes") live in `places`.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+import re
 from collections.abc import Callable
 
 from bookcreator.core.models import BookSpec, Target
@@ -40,18 +42,33 @@ from bookcreator.services import Conflict, OpenBook, locked
 from bookcreator.services.precheck import check_requests_async
 
 # The pictures an approved reference set holds, per type of subject. "canonical" is the chosen
-# design; every other role is made from it. Task 9: "place": ("canonical",).
+# design; every other role is made from it. A place or thing has one look and no views.
 REQUIRED_ROLES: dict[SubjectType, tuple[str, ...]] = {
     "character": ("canonical", "face", "body", "three_quarter"),
+    "place": ("canonical",),
 }
 
-# The design prompt of each type of subject. Task 9: "place": prompts.place_design_request.
+# The design prompt of each type of subject.
 _DESIGN_REQUESTS: dict[SubjectType, Callable[[BookSpec, BookStore, str], ImageRequest]] = {
     "character": prompts.design_request,
+    "place": prompts.place_design_request,
 }
 
 _SUBJECT_FOLDER = "characters"  # v1: every subject's files live under characters/<id>/
+# How to go on from pictures made from older inputs: with no look approved yet there is no old
+# look to keep, so only making new versions is offered.
 _OLD_INPUTS = "make new versions or keep the old look (Accept as is)."
+_OLD_INPUTS_NOTHING_APPROVED = "make new versions."
+
+
+class InUse(Conflict, BookError):
+    """The subject is still used by the story or the page plan (`usages`), so it cannot be
+    removed. A `Conflict` ("in_use", HTTP 409, with `usages` in the answer), and still a
+    `BookError` for code that always treated it as a problem with the book."""
+
+    def __init__(self, message: str, usages: list[str]):
+        super().__init__("in_use", message, {"usages": list(usages)})
+        self.usages = list(usages)
 
 
 # ------------------------------------------------------------------------ ids
@@ -81,6 +98,13 @@ def has_leftovers(store: BookStore, subject_id: str) -> bool:
         or any(_is_target_of(key, subject_id) for key in state.selections)
         or any(_is_target_of(entry.get("target", ""), subject_id) for entry in state.selection_history)
     )
+
+
+def new_id(store: BookStore, name: str, fallback: str) -> str:
+    """The id of a new subject called `name`: made from the name (never typed by the author),
+    then made free with `free_id`. `fallback` when the name has no letters or digits."""
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60].strip("-") or fallback
+    return free_id(store, base)
 
 
 def free_id(store: BookStore, wanted: str) -> str:
@@ -122,13 +146,14 @@ def delete_subject_state(store: BookStore, subject_id: str) -> None:
 
 
 def require_unused(store: BookStore, subject: AnySubject) -> None:
-    """Refuse (`BookError`) while the story or a picture uses `subject`, naming where."""
+    """Refuse (`InUse`) while the story or the page plan uses `subject`, naming where."""
     where = usages(store, subject.id)
     if where:
         shown = ", ".join(where[:6]) + (f" and {len(where) - 6} more" if len(where) > 6 else "")
-        raise BookError(
+        raise InUse(
             f"{subject.name} is still in {shown}. Take {subject.name} out of "
-            f"{'it' if len(where) == 1 else 'them'} before removing {subject.name}."
+            f"{'it' if len(where) == 1 else 'them'} before removing {subject.name}.",
+            where,
         )
 
 
@@ -235,10 +260,12 @@ def approve(book: OpenBook, subject_id: str) -> str:
         made_with = known_provider(candidate.metadata.get("provider")) or provider
         recorded = str(candidate.metadata.get("fingerprint", ""))
         if recorded != view.reference_inputs_fingerprint(subject_id, made_with):
+            approved_before = view.references_status(subject_id) != "missing"
             raise Conflict(
                 "made_from_old_inputs",
                 f"The chosen pictures of {subject.name} were made before {subject.name} or the art "
-                f"style last changed, so they are already out of date. To go on, {_OLD_INPUTS}",
+                f"style last changed, so they are already out of date. To go on, "
+                f"{_OLD_INPUTS if approved_before else _OLD_INPUTS_NOTHING_APPROVED}",
             )
     approved = store.add_reference_set(
         subject_id,

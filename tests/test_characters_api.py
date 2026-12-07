@@ -321,7 +321,7 @@ def test_approving_pictures_made_from_old_inputs_is_a_409(client, ctx, book_id):
     refused = client.post(url(book_id, f"characters/{cid}/approve"))
     assert refused.status_code == 409, refused.text
     assert refused.json()["code"] == "made_from_old_inputs"
-    assert "Accept as is" in refused.json()["message"]
+    assert refused.json()["message"].endswith("To go on, make new versions.")  # nothing approved to keep
 
 
 def test_an_unknown_character_is_a_404_on_every_character_route(client, book_id):
@@ -335,3 +335,20 @@ def test_an_unknown_character_is_a_404_on_every_character_route(client, book_id)
     ]:
         response = getattr(client, method)(url(book_id, tail), **kwargs)
         assert response.status_code == 404 and response.json()["code"] == "not_found", (method, tail)
+
+
+def test_deleting_a_character_in_use_is_a_409_that_lists_where(client, ctx, book_id):
+    from bookcreator.core.models import Beat, Line, Outline, OutlineBeat, StoryDraft
+
+    cid = add_max(client, book_id)
+    store = ctx.open_books[book_id].store
+    beats = [Beat(id="b1", action="a", lines=[Line(speaker=cid, text="Hi")])]
+    outline = Outline(title_suggestion="T", beats=[OutlineBeat(id="b1", summary="s")], continuity=[])
+    store.save_revision("story", StoryDraft(outline=outline, beats=beats))
+    refused = client.delete(url(book_id, f"characters/{cid}"))
+    assert refused.status_code == 409, refused.text
+    assert refused.json() == {
+        "code": "in_use",
+        "message": "Max is still in beat b1. Take Max out of it before removing Max.",
+        "usages": ["beat b1"],
+    }

@@ -18,12 +18,14 @@ if TYPE_CHECKING:
 
 
 class Conflict(Exception):
-    """The request is fine but this book cannot do it now (HTTP 409): a stable `code` and a message."""
+    """The request is fine but this book cannot do it now (HTTP 409): a stable `code` and a message,
+    and `details` the answer carries next to them (e.g. `{"usages": [...]}`)."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.details = dict(details or {})
 
 
 __all__ = ["Conflict", "NotFound", "OpenBook", "locked"]  # NotFound: what the request names is not there (404)

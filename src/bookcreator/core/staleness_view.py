@@ -18,7 +18,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from bookcreator.core.models import Candidate, Character, Illustration, PagePlan, StoryDraft, Target
+from bookcreator.core.models import (
+    Candidate,
+    Character,
+    Illustration,
+    PagePlan,
+    Place,
+    StoryDraft,
+    Target,
+)
 from bookcreator.core.staleness import (
     _ILLUSTRATION_PREFIX,
     _REFERENCES_PREFIX,
@@ -32,8 +40,18 @@ from bookcreator.core.staleness import (
     style_image_fields,
 )
 from bookcreator.core.store import BookError, BookStore, sha256_file
-from bookcreator.core.subjects import AnySubject, NotFound, find_character, find_subject
+from bookcreator.core.subjects import (
+    AnySubject,
+    NotFound,
+    all_subjects,
+    find_character,
+    find_place,
+    find_subject,
+    subject_type,
+)
 
+# The inputs of a subject's references, in words. A place or thing has description, kind,
+# photos, photo use and art style; a character has its outfits too.
 _INPUT_WORDS = {
     "description": "description",
     "kind": "kind",
@@ -44,10 +62,24 @@ _INPUT_WORDS = {
     "style": "art style",
 }
 
+# What a subject's references are made from besides its description, photos and the art style,
+# for a stale reason that cannot say exactly what changed.
+_OWN_INPUT = {"character": "outfits", "place": "kind"}
+
 _UNSET: Any = object()
 
 # The `stale_by` key of pictures that are stale for another reason than a subject's new look.
 STALE_OTHER = "_other"
+
+
+def _subject_key(key: str) -> bool:
+    """True for the input part of one subject in a picture: "cast:<id>" or "place:<id>"."""
+    return key.startswith(("cast:", "place:"))
+
+
+def _subject_list(key: str) -> str:
+    """The input part that lists the subjects of `key`'s type in a picture."""
+    return "cast" if key.startswith("cast:") else "places"
 
 
 def _join(names: list[str]) -> str:
@@ -108,7 +140,9 @@ class StalenessView:
         `provider` is the one the images are made under; None is the current one."""
         if isinstance(subject, Character):
             return self._character_reference_inputs(subject, provider)
-        raise TypeError(f"No reference inputs for {type(subject).__name__}")  # Task 9: places
+        if isinstance(subject, Place):
+            return self._place_reference_inputs(subject, provider)
+        raise TypeError(f"No reference inputs for {type(subject).__name__}")
 
     def _reference_inputs(self, subject_id: str, provider: str | None = None) -> dict:
         return self.reference_inputs(find_subject(self.store.spec, subject_id), provider)
@@ -122,6 +156,17 @@ class StalenessView:
             "outfits": character.outfits,
             "default_outfit": character.default_outfit,  # the references show this outfit
             # only photos that are really used count, and so does the fact that they are used
+            "photos_used": bool(photos),
+            "photos": sorted(self.photo_hash(rel) for rel in photos),
+            "style": style_image_fields(spec.style),
+        }
+
+    def _place_reference_inputs(self, place: Place, provider: str | None) -> dict:
+        spec = self.store.spec
+        photos = photo_paths_used(spec, place, provider)
+        return {
+            "description": place.description,
+            "kind": place.kind,  # a place and a thing are drawn differently
             "photos_used": bool(photos),
             "photos": sorted(self.photo_hash(rel) for rel in photos),
             "style": style_image_fields(spec.style),
@@ -193,8 +238,9 @@ class StalenessView:
         if "photo use" in changed and "photos" in changed:
             changed.remove("photos")  # one clear word for turning photos on or off
         if not changed:  # approved before the inputs were kept, or from candidates made earlier
+            own = _OWN_INPUT[subject_type(find_subject(self.store.spec, character_id))]
             return (
-                "The chosen pictures were made before the description, outfits, photos or art "
+                f"The chosen pictures were made before the description, {own}, photos or art "
                 "style changed."
             )
         return f"The {_join(changed)} changed after these references were approved."
@@ -222,15 +268,41 @@ class StalenessView:
             "references": references.hashes if references else None,
         }
 
+    def _place_inputs(self, place_id: str) -> dict:
+        store = self.store
+        try:
+            place = find_place(store.spec, place_id)
+        except NotFound:
+            return {"place": place_id, "missing": True}
+        references = store.state.references.get(place_id)
+        return {
+            "place": place_id,
+            "description": place.description,
+            "kind": place.kind,
+            # photos shape the look, so a change of the photos in use stales the scenes too
+            "photos": sorted(
+                self.photo_hash(rel)
+                for rel in photo_paths_used(store.spec, place, recorded_provider(store, place_id))
+            ),
+            "references": references.hashes if references else None,
+        }
+
     def _illustration_inputs(self, illustration_id: str) -> dict:
         illustration = self.illustration(illustration_id)
-        return {
+        inputs = {
             "description": illustration.description,
             "aspect_ratio": illustration.aspect_ratio,
             "cast": [self._cast_inputs(m.character_id, m.outfit) for m in illustration.cast],
             "style": style_image_fields(self.store.spec.style),
             "prompt_version": PROMPT_VERSION,
         }
+        # Only when there is something to say, so that a picture without places and things, or
+        # with full references, has exactly the inputs (and fingerprint) it had before they existed.
+        if illustration.places:
+            inputs["places"] = [self._place_inputs(place_id) for place_id in illustration.places]
+        if illustration.reference_detail == "light":
+            inputs["reference_detail"] = "light"
+        return inputs
 
     def illustration_fingerprint(self, illustration_id: str) -> str:
         """Inputs of one illustration. Excludes provider, model and narration on purpose.
@@ -242,9 +314,11 @@ class StalenessView:
 
     def illustration_input_parts(self, illustration_id: str) -> dict[str, str]:
         """One hash per input of an illustration (kept with each picture, to explain staleness):
-        the description, the shape, the art style, and one for each character in the picture."""
+        the description, the shape, the art style, one for each character and one for each place
+        or thing in the picture."""
         inputs = self._illustration_inputs(illustration_id)
         cast = inputs.pop("cast")
+        places = inputs.pop("places", None)
         parts = {key: fingerprint(value) for key, value in inputs.items()}
         by_character: dict[str, list] = {}
         for entry in cast:
@@ -252,6 +326,13 @@ class StalenessView:
         for character_id, entries in by_character.items():
             parts[f"cast:{character_id}"] = fingerprint(entries)
         parts["cast"] = fingerprint([e["character"] for e in cast])  # who is in it, and in what order
+        if places is not None:
+            by_place: dict[str, list] = {}
+            for entry in places:
+                by_place.setdefault(entry["place"], []).append(entry)
+            for place_id, entries in by_place.items():
+                parts[f"place:{place_id}"] = fingerprint(entries)
+            parts["places"] = fingerprint([e["place"] for e in places])  # which, in what order
         return parts
 
     def illustration_keys(
@@ -302,9 +383,10 @@ class StalenessView:
         changed = [
             key for key in dict.fromkeys([*current, *made_from]) if current.get(key) != made_from.get(key)
         ]
-        # a part present on one side only (a character added or taken out) counts as changed too
+        # a part present on one side only (a character, place or thing added or taken out)
+        # counts as a change of who or what is in the picture
         changed = [
-            key if not key.startswith("cast:") or (key in current and key in made_from) else "cast"
+            _subject_list(key) if _subject_key(key) and not (key in current and key in made_from) else key
             for key in changed
         ]
         return list(dict.fromkeys(changed)), then is not None and now is not None and then != now
@@ -317,7 +399,7 @@ class StalenessView:
         if found is None:
             return "This picture was made before the scene, its characters or the art style changed."
         keys, quality = found
-        names = {c.id: c.name for c in self.store.spec.characters}
+        names = {s.id: s.name for s in all_subjects(self.store.spec)}
         changed: list[str] = ["quality setting"] if quality else []
         for key in keys:
             if key == "description":
@@ -326,11 +408,15 @@ class StalenessView:
                 changed.append("picture shape")
             elif key == "style":
                 changed.append("art style")
-            elif key.startswith("cast:"):  # the same character, changed
-                who = key.removeprefix("cast:")
+            elif _subject_key(key):  # the same character, place or thing, changed
+                who = key.split(":", 1)[1]
                 changed.append(f"look of {names.get(who, who)}")
             elif key == "cast":
                 changed.append("characters in the scene")
+            elif key == "places":
+                changed.append("places and things in the scene")
+            elif key == "reference_detail":
+                changed.append("number of reference images")
         if not changed:
             return "This picture was made before the scene, its characters or the art style changed."
         return f"The {_join(list(dict.fromkeys(changed)))} changed after this picture was made."
@@ -345,8 +431,8 @@ class StalenessView:
         if found is None:
             return [STALE_OTHER]
         keys, quality = found
-        subjects = [key.removeprefix("cast:") for key in keys if key.startswith("cast:")]
-        other = quality or any(not key.startswith("cast:") for key in keys) or not subjects
+        subjects = [key.split(":", 1)[1] for key in keys if _subject_key(key)]
+        other = quality or any(not _subject_key(key) for key in keys) or not subjects
         return subjects + ([STALE_OTHER] if other else [])
 
     # -------------------------------------------------------------------- candidates
@@ -380,13 +466,17 @@ class StalenessView:
         """Where the book stands: the next unfinished step and a one-line label for it."""
         characters = self.store.spec.characters
         ref_statuses = [self.references_status(c.id) for c in characters]
+        # Places and things are optional, and may be added at any time (even after the pictures):
+        # one without an approved look does not hold the book back here. A picture that uses one
+        # is refused until its look is usable, naming it. Their stale looks count as stale.
+        place_statuses = [self.references_status(p.id) for p in self.store.spec.places]
         plan = self.plan
         ill_statuses = [self.illustration_status(i.id) for i in plan.illustrations] if plan else []
 
         usable = ("fresh", "accepted")
         chars_ready = sum(s in usable for s in ref_statuses)
         chosen = sum(s in usable for s in ill_statuses)
-        stale = sum(s == "stale" for s in ref_statuses + ill_statuses)
+        stale = sum(s == "stale" for s in ref_statuses + place_statuses + ill_statuses)
 
         if not characters or chars_ready < len(characters):
             step, done, total = "characters", chars_ready, len(characters)

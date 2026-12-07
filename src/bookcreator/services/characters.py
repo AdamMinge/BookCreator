@@ -13,12 +13,11 @@ an id that is not a character. Packages (export and import) live in `packages`.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from bookcreator.core.models import Character, Target
 from bookcreator.core.store import BookError
-from bookcreator.core.subjects import find_character, replace_subject
+from bookcreator.core.subjects import find_character, replace_subject, with_subject
 from bookcreator.images import prompts
 from bookcreator.jobs.queue import ImageWork, JobError
 from bookcreator.services import Conflict, OpenBook, locked, photos, subjects
@@ -57,11 +56,9 @@ def create_character(book: OpenBook, fields: dict[str, Any]) -> Character:
     name = str(fields.get("name", "")).strip()
     if not name:
         raise BookError("A character needs a name")
-    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60].strip("-") or "character"
-    character = Character.model_validate({**fields, "name": name, "id": subjects.free_id(book.store, base)})
-    spec = book.store.spec.model_copy(deep=True)
-    spec.characters.append(character)
-    book.store.save_spec(spec)
+    character_id = subjects.new_id(book.store, name, "character")
+    character = Character.model_validate({**fields, "name": name, "id": character_id})
+    book.store.save_spec(with_subject(book.store.spec, character))
     return character
 
 
