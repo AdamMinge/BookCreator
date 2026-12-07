@@ -92,29 +92,40 @@ export async function planPages(page: Page, count: number): Promise<void> {
 
 const illustrationCards = (page: Page): Locator => page.locator('article[data-focus^="illustration/"]')
 
-/** Opens every picture that has versions but no choice, and chooses the first version. */
+const review = (page: Page): Locator => page.getByRole('dialog', { name: 'Review pictures' })
+
+/** Chooses the first version of every picture that has versions but no choice, in the review:
+ *  the first such picture is opened, and "Choose & next" goes on to the next one, in order. */
 export async function chooseVersions(page: Page): Promise<number> {
   const names = await illustrationCards(page).evaluateAll((els) =>
     els
       .filter((el) => el.textContent?.includes('Choose one'))
       .map((el) => el.getAttribute('aria-label') ?? ''),
   )
+  if (names.length === 0) return 0
+  await page.getByRole('button', { name: `Open ${names[0]}`, exact: true }).click()
+  const drawer = review(page)
   for (const name of names) {
-    await page.getByRole('button', { name: `Open ${name}`, exact: true }).click()
-    const detail = page.getByRole('region', { name: `${name} in detail` })
+    const detail = drawer.getByRole('region', { name: `${name} in detail` })
+    await expect(detail).toBeVisible()
     const pick = detail.getByRole('button', { name: 'Choose version 1', exact: true })
     await expect(pick).toBeVisible()
     await pick.click()
     await expect(pick).toHaveAttribute('aria-pressed', 'true')
-    await detail.getByRole('button', { name: 'Close' }).click()
+    await drawer.getByRole('button', { name: 'Choose & next' }).click()
   }
+  await expect(drawer.getByText('Every picture has a version chosen.')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
   return names.length
 }
 
 async function confirmBatch(page: Page): Promise<void> {
-  const dialog = page.getByRole('dialog')
+  // the cost question (the review may be open behind it)
+  const go = /^(Make \d+ images?|Approve and generate)$/
+  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: go }) })
   await expect(dialog).toBeVisible()
-  await dialog.getByRole('button', { name: /^(Make \d+ images?|Approve and generate)$/ }).click()
+  await dialog.getByRole('button', { name: go }).click()
   await expect(dialog).toBeHidden()
 }
 
@@ -191,17 +202,21 @@ export async function goBackAndChangeACharacter(page: Page, name: string): Promi
   await who.getByRole('button', { name: 'Approve references' }).click()
   await expect(who.getByText('Approved', { exact: true }).first()).toBeVisible()
 
+  // the Illustrations step says which pictures that made out of date, all at once
   await step(page, 'Illustrations')
+  const banner = page.getByRole('region', { name: 'Out of date pictures' })
+  await expect(banner).toContainText(`drawn with ${name}'s old look`)
   const stale = illustrationCards(page).filter({ hasText: 'Out of date' })
   await expect(stale.first()).toBeVisible()
   const count = await stale.count()
   expect(count).toBeGreaterThanOrEqual(2)
-  const names = await stale.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? ''))
+  const [first] = await stale.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? ''))
 
-  // regenerate the first one: a new version, chosen by the author
-  const [first, ...others] = names
-  await page.getByRole('button', { name: `Open ${first}`, exact: true }).click()
-  const detail = page.getByRole('region', { name: `${first} in detail` })
+  // review them one by one: the first is drawn again, a new version chosen by the author
+  await banner.getByRole('button', { name: 'Review one by one →' }).click()
+  const drawer = review(page)
+  const detail = drawer.getByRole('region', { name: `${first} in detail` })
+  await expect(detail).toBeVisible()
   await detail.getByRole('button', { name: 'Generate more' }).click()
   await confirmBatch(page)
   const fresh = detail.getByRole('button', { name: 'Choose version 4', exact: true })
@@ -209,17 +224,15 @@ export async function goBackAndChangeACharacter(page: Page, name: string): Promi
   await fresh.click()
   await expect(detail.getByRole('button', { name: 'Accept as is' })).toBeHidden()
   await detail.getByRole('button', { name: 'Close' }).click()
+  await expect(drawer).toBeHidden()
   await expect(card(page, first)).toContainText('Chosen')
 
-  // and keep the others as they are
-  for (const other of others) {
-    await page.getByRole('button', { name: `Open ${other}`, exact: true }).click()
-    const open = page.getByRole('region', { name: `${other} in detail` })
-    await open.getByRole('button', { name: 'Accept as is' }).click()
-    await expect(open).toContainText('Accepted as is')
-    await open.getByRole('button', { name: 'Close' }).click()
-  }
+  // and keep all the others as they are, in one go
+  await expect(banner).toContainText(`${count - 1} ${count - 1 === 1 ? 'picture was' : 'pictures were'} drawn`)
+  await banner.getByRole('button', { name: 'Keep all as they are' }).click()
+  await expect(banner).toBeHidden()
   await expect(illustrationCards(page).filter({ hasText: 'Out of date' })).toHaveCount(0)
+  await expect(illustrationCards(page).filter({ hasText: 'Accepted as is' })).toHaveCount(count - 1)
   await expect(card(page, first)).toBeVisible()
 }
 

@@ -154,6 +154,8 @@ export interface BookPayload {
     /** Why a character's references are stale, in words for the author. */
     reference_reasons?: Record<string, string>
     illustrations: Record<string, ItemStatus>
+    /** The pictures each subject is in, by subject id. */
+    used_in?: Record<string, string[]>
   }
 }
 
@@ -440,6 +442,12 @@ export interface IllustrationInfo {
   /** Versions made from older inputs than the picture is now. */
   stale_candidates: number
   pilot: boolean
+  /** Every version made so far, oldest first. */
+  versions?: { id: string; path: string }[]
+  /** A run that is still going has this picture to make. */
+  making?: boolean
+  /** The words printed with the picture (the narration and lines of its panels; the title on the cover). */
+  text?: string
 }
 
 export interface ApprovalsNeeded {
@@ -460,6 +468,8 @@ export interface IllustrationsView {
   versions: number
   limit: number
   approvals: ApprovalsNeeded
+  /** The stale pictures by the subject whose new look made them stale; `_other`: any other reason. */
+  stale_by?: Record<string, string[]>
   book?: BookPayload
 }
 

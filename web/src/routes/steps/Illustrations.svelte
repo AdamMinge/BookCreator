@@ -3,12 +3,16 @@
   import BatchConfirm from '../../components/BatchConfirm.svelte'
   import ContinuityView from '../../components/ContinuityView.svelte'
   import IllustrationCard from '../../components/IllustrationCard.svelte'
-  import IllustrationDetail from '../../components/IllustrationDetail.svelte'
+  import ReviewDrawer from '../../components/ReviewDrawer.svelte'
+  import StaleBanner from '../../components/StaleBanner.svelte'
+  import StepFooter, { type FooterAction } from '../../components/StepFooter.svelte'
+  import StepHeader from '../../components/StepHeader.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAction } from '../../lib/action.svelte'
   import { message } from '../../lib/errors'
   import { focusTarget } from '../../lib/focus'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
+  import { continueTo } from '../../lib/steps'
   import { createViewSync } from '../../lib/viewSync'
   import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
 
@@ -30,7 +34,7 @@
   let openId = $state<string | null>(null)
   let continuity = $state(false)
   let confirm = $state<{ scope: BatchScope; skipPilot: boolean; estimate: BatchEstimate } | null>(null)
-  let detail = $state<{ flush: () => Promise<boolean> } | undefined>()
+  let drawer = $state<{ flush: () => Promise<boolean> } | undefined>()
   const act = createAction()
 
   function adopt(next: IllustrationsView): void {
@@ -60,7 +64,7 @@
     void load()
   })
 
-  // An issue link names a picture ("illustration/ill-2"): open it and put the focus on its card.
+  // An issue link names a picture ("illustration/ill-2"): open it in the review.
   let focused: string | null = null
   $effect(() => {
     if (!focus || !view || focus === focused) return
@@ -74,7 +78,7 @@
 
   /** An edit waiting in the open picture is saved before anything is made from it. */
   async function savedFirst(): Promise<boolean> {
-    return detail ? await detail.flush() : true
+    return drawer ? await drawer.flush() : true
   }
 
   async function ask(scope: BatchScope, ids?: string[], skipPilot = false): Promise<void> {
@@ -126,84 +130,108 @@
     if (next?.book) onbook(next.book)
   }
 
-  function opened(id: string): void {
-    openId = openId === id ? null : id
-  }
+  // "Keep all as they are": every out-of-date picture accepted as it is, in one request.
+  const keepAll = () =>
+    act.run(async () => {
+      if (!(await savedFirst())) return
+      const targets = staleIds.map((id) => `illustration/${id}`)
+      onbook(await api.post<BookPayload>(`${base}/accept-stale`, { targets }))
+      sync.answered() // a load that started before this is out of date
+      await load()
+    })
+
+  const nameOf = (id: string) => book.spec.characters.find((c) => c.id === id)?.name ?? id
 
   const scenes = $derived((view?.illustrations ?? []).filter((i) => i.kind === 'scene'))
   const pilotMade = $derived((view?.pilot.ids.length ?? 0) > 0)
   const pilotOk = $derived(view?.pilot.ok ?? false)
   const left = $derived(view?.remaining.length ?? 0)
   const locked = $derived(readOnly || act.working || batching)
-  const openInfo = $derived(view?.illustrations.find((i) => i.id === openId) ?? null)
   const progress = $derived(batch.reduce((n, r) => n + r.done, 0))
   const total = $derived(batch.reduce((n, r) => n + r.total, 0))
+
+  // Going back: the pictures that are out of date, and whose new look made them so.
+  const staleBy = $derived(view?.stale_by ?? null)
+  const staleIds = $derived(
+    (view?.illustrations ?? [])
+      .filter((i) => (staleBy ? Object.values(staleBy).some((ids) => ids.includes(i.id)) : i.status === 'stale'))
+      .map((i) => i.id),
+  )
+  const subjects = $derived(Object.keys(staleBy ?? {}).filter((key) => key !== '_other'))
+  const namedCount = $derived(staleIds.filter((id) => subjects.some((s) => staleBy?.[s]?.includes(id))).length)
+
+  const all = $derived(view?.illustrations ?? [])
+  const chosenCount = $derived(all.filter((i) => i.status === 'fresh' || i.status === 'accepted').length)
+  const needing = $derived(all.filter((i) => (i.status === 'missing' && i.candidate_count > 0) || i.status === 'stale').map((i) => i.id))
+  const pilotNeeding = $derived(needing.filter((id) => view?.pilot.ids.includes(id)))
+  const making = (id: string) => isLive(runsFor(runs, `illustration:${id}`))
+
+  // One primary: the next thing to do. The rest stay at hand.
+  const footer = $derived.by((): { primary: FooterAction; secondary: FooterAction[] } => {
+    const review = (ids: string[]): FooterAction => ({ label: 'Review pictures →', onclick: () => (openId = ids[0]), disabled: ids.length === 0 })
+    const pilotButton = { label: 'Generate pilot', onclick: () => ask('pilot'), disabled: locked || scenes.length === 0 }
+    const okButton = { label: 'The pilot looks right', onclick: markPilotOk, disabled: locked }
+    const allButton = { label: 'Generate all', onclick: () => ask('remaining'), disabled: locked || !pilotOk || left === 0 }
+    const skipButton = { label: 'Skip the pilot…', onclick: () => ask('remaining', undefined, true), disabled: locked || left === 0 }
+    if (all.length > 0 && chosenCount === all.length) return { primary: continueTo(bookId, 'illustrations'), secondary: [] }
+    if (!pilotMade) return { primary: pilotButton, secondary: [skipButton, allButton] }
+    if (!pilotOk && pilotNeeding.length > 0) return { primary: review(pilotNeeding), secondary: [okButton, pilotButton, skipButton, allButton] }
+    if (!pilotOk) return { primary: okButton, secondary: [pilotButton, skipButton, allButton] }
+    if (left > 0) return { primary: allButton, secondary: [...(needing.length > 0 ? [review(needing)] : []), pilotButton] }
+    if (needing.length > 0) return { primary: review(needing), secondary: [pilotButton, allButton] }
+    return { primary: allButton, secondary: [pilotButton] }
+  })
+  const footerStatus = $derived(
+    [
+      `${chosenCount} of ${all.length} chosen`,
+      ...(staleIds.length > 0 ? [`${staleIds.length} out of date`] : []),
+      ...(pilotOk ? ['Pilot marked OK'] : []),
+    ].join(' · '),
+  )
 </script>
 
 <section class="illustrations">
-  <header>
-    <div>
-      <h1>Illustrations</h1>
-      <p class="muted">
-        Make the pictures, look at every version and choose the one you like. Nothing is chosen for you.
-        {#if view}
-          {view.paid ? 'Pictures are made by OpenAI and every request is paid.' : 'Pictures are made on this computer.'}
-        {/if}
-      </p>
-    </div>
-  </header>
+  <StepHeader title="Illustrations">
+    {#snippet intro()}
+      Make the pictures, look at every version and choose the one you like. Nothing is chosen for you.
+      {#if view}
+        {view.paid ? 'Pictures are made by OpenAI and every request is paid.' : 'Pictures are made on this computer.'}
+      {/if}
+    {/snippet}
+    {#snippet tools()}
+      <button type="button" class="btn" aria-pressed={continuity} onclick={() => (continuity = !continuity)}>Continuity view</button>
+    {/snippet}
+  </StepHeader>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
 
   {#if view}
-    <div class="toolbar card">
-      <div class="row">
-        <button type="button" class="btn primary" disabled={locked || scenes.length === 0} onclick={() => ask('pilot')}>Generate pilot</button>
-        {#if pilotMade && !pilotOk}
-          <button type="button" class="btn" disabled={locked} onclick={markPilotOk}>The pilot looks right</button>
-        {:else if pilotOk}
-          <span class="badge done">Pilot marked OK</span>
-        {/if}
-        <button type="button" class="btn primary" disabled={locked || !pilotOk || left === 0} onclick={() => ask('remaining')}>Generate all</button>
-        {#if !pilotOk}
-          <button type="button" class="btn small quiet" disabled={locked || left === 0} onclick={() => ask('remaining', undefined, true)}>Skip the pilot…</button>
-        {/if}
-        <span class="grow"></span>
-        <button type="button" class="btn" aria-pressed={continuity} onclick={() => (continuity = !continuity)}>Continuity view</button>
-      </div>
-      {#if scenes.length === 0}
-        <p class="muted hint">
-          No pictures to make yet. <a href="#/book/{encodeURIComponent(bookId)}/pages">Plan the pages</a> first; every page gets a picture.
-        </p>
-      {:else if !pilotMade}
-        <p class="muted hint">
-          Start with a pilot: a few pictures that show the characters in different scenes. Check that they look right before the whole book is made.
-        </p>
-      {:else if !pilotOk}
-        <p class="muted hint">Choose the picture you like for each pilot scene, then mark the pilot OK to make the rest.</p>
-      {/if}
-      {#if batching}
-        <p class="muted" role="status">Making pictures: {progress} of {total} done</p>
-      {/if}
-    </div>
+    {#if staleIds.length > 0}
+      <StaleBanner
+        total={staleIds.length}
+        named={namedCount}
+        names={subjects.map(nameOf)}
+        disabled={locked}
+        onredraw={() => ask('ids', staleIds)}
+        onkeep={keepAll}
+        onreview={() => (openId = staleIds[0])}
+      />
+    {/if}
 
-    {#if openInfo}
-      {#key openInfo.id}
-        <IllustrationDetail
-          bind:this={detail}
-          {bookId}
-          info={openInfo}
-          characters={book.spec.characters}
-          {readOnly}
-          {runs}
-          {onbook}
-          onview={sync.took}
-          onchanged={() => void load()}
-          onmore={(id) => ask('ids', [id])}
-          onclose={() => (openId = null)}
-        />
-      {/key}
+    {#if scenes.length === 0}
+      <p class="muted hint">
+        No pictures to make yet. <a href="#/book/{encodeURIComponent(bookId)}/pages">Plan the pages</a> first; every page gets a picture.
+      </p>
+    {:else if !pilotMade}
+      <p class="muted hint">
+        Start with a pilot: a few pictures that show the characters in different scenes. Check that they look right before the whole book is made.
+      </p>
+    {:else if !pilotOk}
+      <p class="muted hint">Choose the picture you like for each pilot scene, then mark the pilot OK to make the rest.</p>
+    {/if}
+    {#if batching}
+      <p class="muted hint" role="status">Making pictures: {progress} of {total} done</p>
     {/if}
 
     {#if continuity}
@@ -211,12 +239,33 @@
     {:else}
       <div class="grid">
         {#each view.illustrations as info (info.id)}
-          <IllustrationCard {bookId} {info} open={info.id === openId} onopen={opened} />
+          <IllustrationCard {bookId} {info} open={info.id === openId} making={info.making || making(info.id)} onopen={(id) => (openId = id)} />
         {/each}
       </div>
     {/if}
+
+    {#if openId}
+      <ReviewDrawer
+        bind:this={drawer}
+        bind:openId
+        {bookId}
+        items={view.illustrations}
+        characters={book.spec.characters}
+        {readOnly}
+        {runs}
+        {onbook}
+        onview={sync.took}
+        onchanged={() => void load()}
+        onmore={(id) => ask('ids', [id])}
+        onclose={() => (openId = null)}
+      />
+    {/if}
   {:else if !loadError}
     <p class="muted" aria-live="polite">Loading the illustrations…</p>
+  {/if}
+
+  {#if view}
+    <StepFooter status={footerStatus} primary={footer.primary} secondary={footer.secondary} />
   {/if}
 </section>
 
@@ -229,23 +278,6 @@
     display: grid;
     gap: 1.1rem;
     max-width: var(--page-wide);
-  }
-  h1 {
-    margin: 0 0 0.25rem;
-  }
-  .toolbar {
-    padding: 0.8rem 1rem;
-    display: grid;
-    gap: 0.5rem;
-  }
-  .row {
-    display: flex;
-    gap: 0.6rem;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .grow {
-    flex: 1;
   }
   .hint {
     margin: 0;

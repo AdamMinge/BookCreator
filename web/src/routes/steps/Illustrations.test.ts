@@ -646,3 +646,122 @@ describe('Illustrations, errors and actions', () => {
     await waitFor(() => expect(within(screen.getByRole('article', { name: 'Page 2' })).getByText('Choose one')).toBeInTheDocument())
   })
 })
+
+describe('Going back: the pictures a new look made out of date', () => {
+  const zo = { ...max, id: 'zo', name: 'Zo' }
+  const staleView = (staleBy: Record<string, string[]>) =>
+    view({
+      illustrations: [
+        ill('cover', 'Cover', { status: 'fresh', selected: chosen('c0'), candidate_count: 1 }),
+        ill('ill-1-1', 'Page 1', { status: 'stale', selected: chosen('a'), candidate_count: 2, stale_reason: 'The look of Max changed after this picture was made.' }),
+        ill('ill-2-1', 'Page 2', { status: 'fresh', selected: chosen('b'), candidate_count: 1 }),
+        ill('ill-3-1', 'Page 3', { status: 'stale', selected: chosen('c'), candidate_count: 1, stale_reason: 'The look of Max changed after this picture was made.' }),
+      ],
+      pilot: { ids: ['ill-1-1'], ok: true, count: 3 },
+      remaining: [],
+      stale_by: staleBy,
+    })
+
+  it('banner offers redraw, keep all and review for stale pictures', async () => {
+    show({ view: staleView({ max: ['ill-1-1', 'ill-3-1'] }), lists: { 'illustration/ill-1-1': candidates('illustration/ill-1-1', ['a', 'b'], 'a') } })
+    const banner = await screen.findByRole('region', { name: 'Out of date pictures' })
+    expect(banner).toHaveTextContent("2 pictures were drawn with Max's old look.")
+    expect(within(banner).getByRole('button', { name: 'Keep all as they are' })).toBeEnabled()
+
+    // Redraw: the cost first, then exactly those pictures
+    vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1', 'ill-3-1'], scenes: 2, requests: 6 }))
+    await userEvent.click(within(banner).getByRole('button', { name: 'Redraw 2 pictures…' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'ids', ids: ['ill-1-1', 'ill-3-1'] })
+    vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r9', ids: ['ill-1-1', 'ill-3-1'], requests: 6 })
+    await userEvent.click(await screen.findByRole('button', { name: 'Make 6 images' }))
+    expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/generate', sentWith(['ill-1-1', 'ill-3-1']))
+
+    // Review one by one: the review opens on the first of them
+    await userEvent.click(within(banner).getByRole('button', { name: 'Review one by one →' }))
+    const drawer = await screen.findByRole('dialog', { name: 'Review pictures' })
+    expect(within(drawer).getByRole('region', { name: 'Page 1 in detail' })).toBeInTheDocument()
+  })
+
+  it('names every subject, and says plainly when nobody is to blame', async () => {
+    const two = makePayload({ spec: makeSpec({ characters: [max, zo] }) })
+    serve(staleView({ max: ['ill-1-1'], zo: ['ill-3-1'] }))
+    render(Illustrations, { bookId: 'moon-rabbit', book: two, runs: [], onbook: vi.fn() })
+    expect(await screen.findByRole('region', { name: 'Out of date pictures' })).toHaveTextContent(
+      "2 pictures were drawn with Max's and Zo's old looks.",
+    )
+  })
+
+  it('says how many are out of date when no look changed', async () => {
+    show({ view: staleView({ _other: ['ill-1-1', 'ill-3-1'] }) })
+    const banner = await screen.findByRole('region', { name: 'Out of date pictures' })
+    expect(banner).toHaveTextContent('2 pictures are out of date.')
+    expect(banner).not.toHaveTextContent('old look')
+  })
+
+  it('keep all posts one accept-stale with every stale target', async () => {
+    const { onbook } = show({ view: staleView({ max: ['ill-1-1'], _other: ['ill-1-1', 'ill-3-1'] }) })
+    const banner = await screen.findByRole('region', { name: 'Out of date pictures' })
+    const kept = book()
+    vi.mocked(api.post).mockResolvedValueOnce(kept)
+    serve(view({ illustrations: [ill('ill-1-1', 'Page 1', { status: 'accepted', selected: chosen('a'), candidate_count: 2 })], stale_by: {} }))
+    await userEvent.click(within(banner).getByRole('button', { name: 'Keep all as they are' }))
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/accept-stale', { targets: ['illustration/ill-1-1', 'illustration/ill-3-1'] })
+    expect(onbook).toHaveBeenCalledWith(kept)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Out of date pictures' })).not.toBeInTheDocument())
+  })
+
+  it('has no banner when nothing is out of date', async () => {
+    show({ view: staleView({}) })
+    await screen.findAllByRole('article')
+    expect(screen.queryByRole('region', { name: 'Out of date pictures' })).not.toBeInTheDocument()
+  })
+})
+
+describe('The cards', () => {
+  it('cards show a version strip when nothing is chosen', async () => {
+    const versions = ['a', 'b', 'c'].map((id) => ({ id, path: `images/ill-1-1/${id}.png` }))
+    show({ view: view({ illustrations: [ill('ill-1-1', 'Page 1', { candidate_count: 3, versions })] }) })
+    const card = await screen.findByRole('article', { name: 'Page 1' })
+    expect(within(card).getAllByRole('img', { name: /^Page 1, version \d$/ })).toHaveLength(3)
+    expect(within(card).queryByText('No picture yet')).not.toBeInTheDocument()
+    expect(within(card).getByText('Choose one')).toBeInTheDocument()
+  })
+
+  it('a card being made says Making', async () => {
+    show({
+      view: view({ illustrations: [ill('ill-1-1', 'Page 1', { making: true }), ill('ill-2-1', 'Page 2'), ill('ill-3-1', 'Page 3', { candidate_count: 1 })] }),
+      runs: [run({ target: 'illustration:ill-3-1', state: 'running' })],
+    })
+    expect(within(await screen.findByRole('article', { name: 'Page 1' })).getByText('Making…')).toBeInTheDocument()
+    expect(within(screen.getByRole('article', { name: 'Page 2' })).getByText('Not made')).toBeInTheDocument()
+    expect(within(screen.getByRole('article', { name: 'Page 3' })).getByText('Making…')).toBeInTheDocument() // more versions on their way
+  })
+
+  it('shows accepted pictures with a neutral badge', async () => {
+    show({ view: view({ illustrations: [ill('ill-1-1', 'Page 1', { status: 'accepted', selected: chosen('a'), candidate_count: 1 })] }) })
+    const badge = within(await screen.findByRole('article', { name: 'Page 1' })).getByText('Accepted as is')
+    expect(badge).not.toHaveClass('done')
+  })
+})
+
+describe('One primary action', () => {
+  it('has one primary button: the pilot first, then the rest, then the next step', async () => {
+    const { unmount } = show()
+    await screen.findAllByRole('article')
+    const primaries = () => Array.from(document.querySelectorAll('.btn.primary')).map((b) => b.textContent?.trim())
+    expect(primaries()).toEqual(['Generate pilot'])
+    unmount()
+    show({ view: view({ pilot: { ids: ['ill-1-1'], ok: true, count: 3 } }) })
+    await screen.findAllByRole('article')
+    expect(primaries()).toEqual(['Generate all'])
+  })
+
+  it('goes on to Layout once every picture is chosen', async () => {
+    window.location.hash = '#/book/moon-rabbit/illustrations'
+    const all = ['cover', 'ill-1-1'].map((id, i) => ill(id, i ? 'Page 1' : 'Cover', { status: 'fresh', selected: chosen(id), candidate_count: 1 }))
+    show({ view: view({ illustrations: all, remaining: [], pilot: { ids: ['ill-1-1'], ok: true, count: 3 } }) })
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue to Layout →' }))
+    expect(window.location.hash).toBe('#/book/moon-rabbit/layout')
+  })
+})

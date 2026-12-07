@@ -472,6 +472,26 @@ def _candidate_info(candidate: Any) -> dict[str, Any]:
     }
 
 
+def _page_text(plan: PagePlan, illustration: Illustration, title: str, names: dict[str, str]) -> str:
+    """The words printed with a picture: the cover's title, or the narration and the lines
+    ("Max: Look!") of the panels it is in."""
+    if illustration.kind == "cover":
+        return title
+    parts: list[str] = []
+    for page in plan.pages:
+        for panel in page.panels:
+            if panel.illustration_id != illustration.id:
+                continue
+            if panel.narration.strip():
+                parts.append(panel.narration.strip())
+            parts += [
+                f"{names.get(line.speaker, line.speaker)}: {line.text}"
+                for line in panel.lines
+                if line.text.strip()
+            ]
+    return "\n".join(parts)
+
+
 def list_view(book: OpenBook) -> dict[str, Any]:
     """Every picture, cover first, with its status, its chosen version and the pilot's state."""
     store, spec = book.store, book.store.spec
@@ -495,6 +515,8 @@ def list_view(book: OpenBook) -> dict[str, Any]:
             **shared,
         }
     pilot = store.state.pilot_ids
+    making = book.queue.pending_targets() if book.queue is not None else set()
+    names = {c.id: c.name for c in spec.characters}
     items = []
     stale_by: dict[str, list[str]] = {}
     for illustration in _ordered(plan):
@@ -521,6 +543,10 @@ def list_view(book: OpenBook) -> dict[str, Any]:
                     for c in candidates
                 ),
                 "pilot": illustration.id in pilot,
+                # every version, so that the grid can show them before one is chosen
+                "versions": [{"id": c.id, "path": c.path} for c in candidates],
+                "making": key in making,  # a run that is still going has it to make
+                "text": _page_text(plan, illustration, spec.title, names),
             }
         )
     return {

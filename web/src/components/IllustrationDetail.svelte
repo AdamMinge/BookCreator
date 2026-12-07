@@ -29,6 +29,7 @@
     onchanged,
     onmore,
     onclose,
+    onhandled,
   }: {
     bookId: string
     info: IllustrationInfo
@@ -43,6 +44,8 @@
     /** The author wants more versions: the screen asks about the cost first. */
     onmore: (id: string) => void
     onclose: () => void
+    /** A version was chosen or the picture accepted as is (true), or the choice undone (false). */
+    onhandled?: (done: boolean) => void
   } = $props()
 
   const target = $derived(`illustration/${info.id}`)
@@ -136,8 +139,23 @@
       onbook(payload)
       notice = `Chose version ${(list?.candidates.findIndex((c) => c.id === id) ?? 0) + 1}.`
       undoable = true
+      onhandled?.(true)
       onchanged()
     })
+
+  /** Choose version `n` (1 is the first). False if there is no such version or it did not work. */
+  export async function pick(n: number): Promise<boolean> {
+    const candidate = list?.candidates[n - 1]
+    if (!candidate || readOnly || act.working) return false
+    if (list?.selected === candidate.id) return true
+    await choose(candidate.id)
+    return act.error === null
+  }
+
+  /** The version chosen now, if any. */
+  export function chosen(): string | null {
+    return list?.selected ?? info.selected?.id ?? null
+  }
 
   const undo = () =>
     act.run(async () => {
@@ -145,6 +163,7 @@
       versions.answered() // a refresh that started before the undo is out of date
       notice = 'Choice undone.'
       undoable = false
+      onhandled?.(false)
       await versions.load()
       onchanged()
     })
@@ -155,6 +174,7 @@
       onbook(await api.post<BookPayload>(`${base}/accept-stale`, { target }))
       notice = 'Kept as it is. Making new versions ends this.'
       undoable = false
+      onhandled?.(true)
       onchanged()
     })
 
@@ -190,7 +210,7 @@
   <header>
     <h2>{info.name}</h2>
     {#if info.status === 'stale'}<span class="badge stale">Out of date</span>{/if}
-    {#if info.status === 'accepted'}<span class="badge done">Accepted as is</span>{/if}
+    {#if info.status === 'accepted'}<span class="badge">Accepted as is</span>{/if}
     <span class="grow"></span>
     <span class="muted save" aria-live="polite">
       {#if $editState === 'saving'}Saving…{:else if $editState === 'unsaved'}Unsaved changes{:else if $editState === 'error'}Could not save: {$editError}{/if}
@@ -211,7 +231,7 @@
   <div class="block">
     <div class="row">
       <h3>Versions</h3>
-      <button type="button" class="btn small primary" disabled={disabled || making !== null} onclick={more}>Generate more</button>
+      <button type="button" class="btn small" disabled={disabled || making !== null} onclick={more}>Generate more</button>
       {#if making}
         <span class="muted" role="status">Making more versions: {making.done} of {making.total} done</span>
       {/if}

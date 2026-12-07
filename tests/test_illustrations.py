@@ -14,6 +14,7 @@ from bookcreator.core.models import (
     Beat,
     CastMember,
     Illustration,
+    Line,
     Outline,
     OutlineBeat,
     Page,
@@ -1059,3 +1060,28 @@ def test_the_book_says_which_pictures_use_each_character(client, book_id):
         "zoe": ["ill-2-1", "ill-3-1", "ill-4-1"],
         "rosa": ["ill-2-1"],
     }
+
+
+def test_the_list_carries_versions_page_text_and_what_is_being_made(book):
+    plan = book.store.load_revision("plan")
+    plan.pages[0].panels[0].narration = "Max finds a kite."
+    plan.pages[0].panels[0].lines = [Line(speaker="max", text="Look!")]
+    book.store.save_revision("plan", plan)
+    run(illustrations.generate(book, ["ill-1-1"], 2))
+    wait(book)
+    gated = GatedProvider(gate={1})
+    book.ctx.image_factory = lambda spec, secrets: gated
+    run(illustrations.generate(book, ["ill-3-1"], 1))
+    assert gated.started.wait(WAIT)
+    try:
+        listed = {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}
+        made = book.store.candidates("illustration/ill-1-1")
+        assert listed["ill-1-1"]["versions"] == [{"id": c.id, "path": c.path} for c in made]
+        assert listed["ill-1-1"]["text"] == "Max finds a kite.\nMax: Look!"
+        assert listed["cover"]["text"] == book.store.spec.title
+        assert listed["ill-3-1"]["making"] is True  # its run is on its way
+        assert listed["ill-1-1"]["making"] is False and listed["ill-2-1"]["versions"] == []
+    finally:
+        gated.proceed.set()
+        wait(book)
+    assert {i["id"]: i for i in illustrations.list_view(book)["illustrations"]}["ill-3-1"]["making"] is False
