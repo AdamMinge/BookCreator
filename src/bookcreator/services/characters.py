@@ -22,6 +22,7 @@ from bookcreator.images import prompts
 from bookcreator.jobs.queue import ImageWork, JobError
 from bookcreator.services import Conflict, OpenBook, locked, photos, subjects
 from bookcreator.services.precheck import check_requests_async
+from bookcreator.text.base import TextError
 
 REFERENCE_ROLES = subjects.REQUIRED_ROLES["character"]
 VIEW_ROLES = tuple(role for role in REFERENCE_ROLES if role != "canonical")
@@ -32,6 +33,8 @@ CHARACTER_FIELDS = (
     "kind",
     "role",
     "description",
+    "looks",
+    "animal_body",
     "personality",
     "outfits",
     "default_outfit",
@@ -104,6 +107,40 @@ def remove_photo(book: OpenBook, character_id: str, rel: str) -> None:
     """Take one photo off a character's card (`photos.remove_photo`): only that photo goes."""
     find_character(book.store.spec, character_id)
     photos.remove_photo(book, character_id, rel)
+
+
+LOOKS_LIMIT = 400  # characters kept of what the model writes
+
+_LOOKS_SYSTEM = "You help an illustrator of children's picture books. Answer with the description only."
+_LOOKS_ASK = (
+    "Write one or two English sentences that tell an illustrator how to draw this character: "
+    "what it is (for an animal: its species and breed), build, colours, hair or fur, and "
+    "distinctive features. No personality, no story, no clothes unless they are part of the body."
+)
+
+
+def write_looks(book: OpenBook, character_id: str) -> str:
+    """Ask the book's text provider for the character's "drawn as" line: a short English
+    description for the picture model, made from the card. Nothing is saved; the author may
+    edit it and the card saves it. A provider that fails, or answers nothing, is a `TextError`."""
+    character = find_character(book.store.spec, character_id)
+    outfit = character.outfits.get(character.default_outfit, "")
+    lines = [
+        _LOOKS_ASK,
+        "",
+        f"Name: {character.name}",
+        f"Kind: {character.kind}",
+    ]
+    if character.kind == "animal":
+        body = "a real animal" if character.animal_body == "real" else "a storybook animal"
+        lines.append(f"Animal body: {body}")
+    lines.append(f"Description: {character.description or '(none)'}")
+    lines.append(f"Default outfit: {outfit or '(none)'}")
+    backend = book.ctx.text_factory(book.store.spec, book.ctx.secrets)
+    reply = backend.complete(_LOOKS_SYSTEM, "\n".join(lines)).strip()
+    if not reply:
+        raise TextError("The text provider sent no description. Try again, or write the line yourself.")
+    return reply[:LOOKS_LIMIT].strip()
 
 
 # ----------------------------------------------------------------- the flow

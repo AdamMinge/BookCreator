@@ -138,6 +138,11 @@ class Character(_Model):
     kind: Literal["human", "animal", "other"] = "human"
     role: str = ""
     description: str = ""
+    # How to draw it, in English for the picture model ("A golden retriever dog, ..."); the
+    # description may be in any language. Empty means the description is used as it is.
+    looks: str = ""
+    # An animal is drawn as the real animal, or as a storybook one that walks, talks and has hands.
+    animal_body: Literal["real", "storybook"] = "real"
     personality: str = ""
     outfits: dict[str, str] = Field(default_factory=lambda: {"everyday": ""})
     default_outfit: str = "everyday"

@@ -338,3 +338,12 @@ def test_story_and_plan_approvals_have_their_own_place_and_old_books_are_migrate
 
     current = BookState.model_validate({"approvals": {"story": "r9"}, "step_approvals": {"story": "r1"}})
     assert current.step_approvals == {"story": "r1"} and current.approvals == {"story": "r9"}
+
+
+def test_character_defaults_looks_and_body():
+    c = Character(id="a", name="A")
+    assert c.looks == "" and c.animal_body == "real"
+    old = Character.model_validate({"id": "a", "name": "A", "kind": "animal", "description": "a dog"})
+    assert old.looks == "" and old.animal_body == "real"
+    with pytest.raises(ValidationError):
+        Character(id="a", name="A", animal_body="cartoon")

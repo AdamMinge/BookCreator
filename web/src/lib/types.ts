@@ -82,6 +82,9 @@ export interface Character {
   kind: CharacterKind
   role: string
   description: string
+  /** How to draw it, in English for the picture model; empty means the description is used. */
+  looks?: string
+  animal_body?: 'real' | 'storybook'
   personality: string
   outfits: Record<string, string>
   default_outfit: string

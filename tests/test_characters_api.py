@@ -10,7 +10,9 @@ from bookcreator.api.server import create_app
 from bookcreator.context import AppContext
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
+from bookcreator.testing.fake_providers import fake_text_backend
 from bookcreator.testing.fakes import VaryingImageProvider
+from bookcreator.text.base import TextError
 
 TOKEN = "t0ken-for-tests"
 PORT = 5555
@@ -352,3 +354,57 @@ def test_deleting_a_character_in_use_is_a_409_that_lists_where(client, ctx, book
         "message": "Max is still in beat b1. Take Max out of it before removing Max.",
         "usages": ["beat b1"],
     }
+
+
+def test_write_looks_route(client, ctx, book_id):
+    ctx.text_factory = fake_text_backend
+    cid = client.post(url(book_id, "characters"), json={"name": "Rex", "kind": "animal", "description": "a dog"}).json()[
+        "character_id"
+    ]
+    book_yaml = Path(ctx.open_books[book_id].store.root) / "book.yaml"
+    before = book_yaml.read_bytes()
+    response = client.post(url(book_id, f"characters/{cid}/looks"))
+    assert response.status_code == 200, response.text
+    looks = response.json()["looks"]
+    assert looks.strip() and looks.isascii()
+    assert book_yaml.read_bytes() == before  # nothing is saved
+    assert client.post(url(book_id, "characters/nobody/looks")).status_code == 404
+
+
+def test_write_looks_failures_are_reported(client, ctx, book_id):
+    class Empty:
+        def complete(self, system, user):
+            return "   "
+
+    ctx.text_factory = lambda spec, secrets: Empty()
+    cid = client.post(url(book_id, "characters"), json={"name": "Rex"}).json()["character_id"]
+    response = client.post(url(book_id, f"characters/{cid}/looks"))
+    assert response.status_code == 502 and response.json()["code"] == "text_failed"
+    # a provider that cannot be set up (no key, say): a message, not a crash
+    def no_key(spec, secrets):
+        raise TextError("No Anthropic API key. Add one in Settings, or pick another provider.")
+
+    ctx.text_factory = no_key
+    response = client.post(url(book_id, f"characters/{cid}/looks"))
+    assert response.status_code == 502 and response.json()["message"]
+
+
+def test_looks_are_cut_to_400_characters(client, ctx, book_id):
+    class Long:
+        def complete(self, system, user):
+            return "  " + "a" * 900 + "  "
+
+    ctx.text_factory = lambda spec, secrets: Long()
+    cid = client.post(url(book_id, "characters"), json={"name": "Rex"}).json()["character_id"]
+    assert client.post(url(book_id, f"characters/{cid}/looks")).json()["looks"] == "a" * 400
+
+
+def test_the_card_saves_looks_and_animal_body(client, ctx, book_id):
+    cid = client.post(url(book_id, "characters"), json={"name": "Rex", "kind": "animal"}).json()["character_id"]
+    response = client.put(
+        url(book_id, f"characters/{cid}"), json={"looks": "A golden retriever dog", "animal_body": "storybook"}
+    )
+    assert response.status_code == 200, response.text
+    saved = ctx.open_books[book_id].store.spec.characters[0]
+    assert (saved.looks, saved.animal_body) == ("A golden retriever dog", "storybook")
+    assert client.put(url(book_id, f"characters/{cid}"), json={"animal_body": "cartoon"}).status_code == 422

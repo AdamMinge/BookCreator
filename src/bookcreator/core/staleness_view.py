@@ -54,6 +54,8 @@ from bookcreator.core.subjects import (
 # photos, photo use and art style; a character has its outfits too.
 _INPUT_WORDS = {
     "description": "description",
+    "looks": "drawn-as line",
+    "animal_body": "animal body",
     "kind": "kind",
     "outfits": "outfits",
     "default_outfit": "default outfit",
@@ -89,6 +91,18 @@ def _parts_by_subject(entries: list[dict], key: str, prefix: str) -> dict[str, s
     for entry in entries:
         grouped.setdefault(entry[key], []).append(entry)
     return {f"{prefix}:{subject_id}": fingerprint(group) for subject_id, group in grouped.items()}
+
+
+def _how_drawn(character: Character) -> dict[str, str]:
+    """The inputs that say how a character is drawn, only when they are not the defaults, so that
+    a character without them keeps exactly the fingerprints it had before they existed. The
+    animal body counts for an animal only."""
+    drawn: dict[str, str] = {}
+    if character.looks:
+        drawn["looks"] = character.looks
+    if character.kind == "animal" and character.animal_body != "real":
+        drawn["animal_body"] = character.animal_body
+    return drawn
 
 
 def _join(names: list[str]) -> str:
@@ -163,7 +177,7 @@ class StalenessView:
     def _character_reference_inputs(self, character: Character, provider: str | None) -> dict:
         spec = self.store.spec
         photos = photo_paths_used(spec, character, provider)
-        return {
+        inputs = {
             "description": character.description,
             "kind": character.kind,
             "outfits": character.outfits,
@@ -173,6 +187,8 @@ class StalenessView:
             "photos": self.photo_hashes(photos),
             "style": style_image_fields(spec.style),
         }
+        inputs.update(_how_drawn(character))
+        return inputs
 
     def _place_reference_inputs(self, place: Place, provider: str | None) -> dict:
         spec = self.store.spec
@@ -283,7 +299,11 @@ class StalenessView:
         return self._subject_inputs(
             character,
             {"character": character_id},
-            {"description": character.description, "outfit": character.outfits.get(outfit)},
+            {
+                "description": character.description,
+                "outfit": character.outfits.get(outfit),
+                **_how_drawn(character),
+            },
         )
 
     def _place_inputs(self, place_id: str) -> dict:

@@ -38,6 +38,8 @@ class FakeStoryLLM:
             return self._story(user)
         if "Plan the pages of this book" in user:
             return self._pages(user)
+        if "tell an illustrator how to draw this character" in user:
+            return "A friendly character with a round face, warm brown eyes and a soft smile."
         return "OK"
 
     @staticmethod

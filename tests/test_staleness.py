@@ -482,3 +482,37 @@ def test_an_old_approval_is_judged_by_the_provider_of_its_design(store, tmp_path
     )
     _use_provider(store, "local")
     assert references_status(store, "max") == "fresh"
+
+
+def _fingerprints(store, character_id="max", illustration_id="ill-max"):
+    return (
+        reference_inputs_fingerprint(store, character_id),
+        illustration_fingerprint(store, illustration_id),
+    )
+
+
+def test_default_looks_and_body_do_not_change_fingerprints(store):
+    before = _fingerprints(store)
+    edit_character(store, "max", looks="", animal_body="real")
+    assert _fingerprints(store) == before
+
+
+def test_looks_changes_fingerprints(store):
+    before = _fingerprints(store)
+    other = _fingerprints(store, "rosa", "ill-rosa")
+    edit_character(store, "max", looks="A golden retriever dog")
+    after = _fingerprints(store)
+    assert after[0] != before[0] and after[1] != before[1]
+    assert _fingerprints(store, "rosa", "ill-rosa") == other  # nobody else is touched
+
+
+def test_animal_body_changes_fingerprints_of_an_animal_only(store):
+    edit_character(store, "max", kind="animal")
+    animal = _fingerprints(store)
+    edit_character(store, "max", animal_body="storybook")
+    storybook = _fingerprints(store)
+    assert storybook[0] != animal[0] and storybook[1] != animal[1]
+    edit_character(store, "rosa", animal_body="storybook")  # a human: the body does not matter
+    human = _fingerprints(store, "rosa", "ill-rosa")
+    edit_character(store, "rosa", animal_body="real")
+    assert _fingerprints(store, "rosa", "ill-rosa") == human

@@ -28,6 +28,7 @@ from bookcreator.core.models import Candidate, Target
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.subjects import find_character
 from bookcreator.services import characters, packages, photos
+from bookcreator.text.base import TextError
 
 router = APIRouter()
 
@@ -44,6 +45,8 @@ class CharacterFields(BaseModel):
     kind: Literal["human", "animal", "other"] | None = None
     role: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=4000)
+    looks: str | None = Field(default=None, max_length=400)
+    animal_body: Literal["real", "storybook"] | None = None
     personality: str | None = Field(default=None, max_length=2000)
     outfits: dict[str, str] | None = None
     default_outfit: str | None = None
@@ -107,6 +110,18 @@ def update_character(
     except ValidationError as exc:
         raise from_validation_error(exc) from None
     return book_payload(book)
+
+
+@router.post("/books/{book_id}/characters/{character_id}/looks")
+def write_looks(book_id: str, character_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, str]:
+    """Ask the book's text provider for the "drawn as" line. Nothing is saved: the card saves
+    it, through the update route, once the author has read it."""
+    book = get_book(ctx, book_id)  # reads the card only
+    try:
+        with service_errors():
+            return {"looks": characters.write_looks(book, character_id)}
+    except TextError as exc:
+        raise ApiError(502, "text_failed", str(exc)) from exc
 
 
 @router.delete("/books/{book_id}/characters/{character_id}")
