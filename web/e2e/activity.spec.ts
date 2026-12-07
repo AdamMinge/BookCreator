@@ -50,6 +50,8 @@ test('a picture run in the activity drawer: pause, resume, cancel, and open an i
   await drawer.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByTestId('activity-notice')).toContainText('cancelled')
   await expect(page.getByTestId('activity-notice')).toHaveAttribute('aria-live', 'polite')
+  // for that moment the bar does not name a run, so it offers no buttons that would act on one
+  await expect(bar.getByRole('button', { name: /^(Pause|Cancel|Resume|Try again)$/ })).toHaveCount(0)
   await expect(timeline).toContainText('Cancelled by you')
   await expect(drawer.locator('.title .state')).toContainText('Cancelled')
   await drawer.getByRole('button', { name: /All runs/ }).click()
