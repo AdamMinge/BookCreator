@@ -18,7 +18,7 @@ from bookcreator.core.models import Page, PagePlan, Panel, StoryDraft, TemplateI
 from bookcreator.core.validate import validate_plan
 from bookcreator.services import Conflict, NotFound, OpenBook, locked
 from bookcreator.services.plan_ids import fresh_id, used_ids
-from bookcreator.story.planner import panel_aspect, panel_text, reconcile_bubbles
+from bookcreator.story.planner import panel_aspect, panel_text, panel_bubble_shape, reconcile_bubbles
 
 _COUNT = re.compile(r"^the plan has (\d+) content pages but the book needs (\d+)")
 _BY_PAGE = re.compile(r"^page (\S+?):")
@@ -287,7 +287,7 @@ def follow_story(book: OpenBook, plan: PagePlan) -> PagePlan:
     shown: set[str] | None = set() if comic else None  # a comic beat's words appear on its first panel only
     new = plan.model_copy(deep=True)
     for page in new.pages:
-        for panel in page.panels:
+        for index, panel in enumerate(page.panels):
             if not panel.beat_ids or any(i not in beats for i in panel.beat_ids):
                 if shown is not None:
                     shown.update(panel.beat_ids)  # left alone: its words stay where they are
@@ -295,7 +295,8 @@ def follow_story(book: OpenBook, plan: PagePlan) -> PagePlan:
             narration, lines = panel_text(beats, panel.beat_ids, shown)
             panel.narration, panel.lines = narration, lines
             if comic:
-                panel.bubbles = reconcile_bubbles(panel.id, panel.bubbles, lines, bool(narration), rtl)
+                shape = panel_bubble_shape(book.store.spec, page.template, index)
+                panel.bubbles = reconcile_bubbles(panel.id, panel.bubbles, lines, bool(narration), rtl, shape)
     return new
 
 

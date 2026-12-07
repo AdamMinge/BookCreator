@@ -62,6 +62,12 @@ def _panel(spec: BookSpec, template: str, panel_index: int) -> Slot:
     return Slot("image", x, y, w, h)
 
 
+def panel_shape(spec: BookSpec, template: str, panel_index: int) -> float:
+    """The width over the height of one panel of a comic page, as it is drawn."""
+    panel = _panel(spec, template, panel_index)
+    return panel.w_mm / panel.h_mm
+
+
 def panel_bubble_budget(spec: BookSpec, template: str, panel_index: int) -> tuple[int, int]:
     """`(bubbles, words per bubble)` for one panel of a comic page; `(0, 0)` for a page that is
     not a comic page. Every panel takes at least one bubble of at least one word."""

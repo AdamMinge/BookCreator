@@ -16,6 +16,7 @@ model; each beat has a length in words that its page or panel can hold (`word_ta
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,9 +40,18 @@ from bookcreator.core.models import (
     Setup,
     StoryDraft,
 )
+from bookcreator.core.store import BookError
 from bookcreator.core.validate import story_problems, validate_plan
 from bookcreator.images.prompts import what_it_is
-from bookcreator.story.capacity import MAX_BUBBLE_WORDS, page_word_capacity, panel_bubble_budget
+from bookcreator.render.geometry import COMIC_CAPTION_BAND
+from bookcreator.story.capacity import (
+    BUBBLE_ASPECT,
+    BUBBLE_SHARE,
+    MAX_BUBBLE_WORDS,
+    page_word_capacity,
+    panel_bubble_budget,
+    panel_shape,
+)
 from bookcreator.story.genres import audience_band, author_role, genre_label, readers, story_guide
 from bookcreator.text.base import TextBackend, TextError
 
@@ -845,11 +855,17 @@ _TEMPLATE_HELP = {
     "comic_4": "a comic page with 4 panels in a 2 x 2 grid",
 }
 
-BUBBLE_W, BUBBLE_H = 0.44, 0.2
-BUBBLE_LEFT_X, BUBBLE_RIGHT_X = 0.04, 0.52
-BUBBLE_TOP, BUBBLE_ROW = 0.04, 0.22
+BUBBLE_W, BUBBLE_H = 0.44, 0.2  # the usual bubble: as many as three take it
+BUBBLE_SIDE = 0.04  # the two columns: this far from the left and the right edge
+BUBBLE_TOP = 0.04  # the first row
+BUBBLE_GAP = 0.02  # between two rows
+BUBBLE_BOTTOM = 1 - BUBBLE_TOP  # the last row ends above this
 # A caption box takes the top of a panel (`render.geometry.COMIC_CAPTION_BAND`); the first bubbles go below it.
 BUBBLE_TOP_UNDER_CAPTION = 0.22
+# What all the bubbles of a panel may cover together, of the panel (as `story.capacity` assumes
+# when it gives a panel its bubble budget): the picture must show.
+BUBBLES_AREA = BUBBLE_SHARE * (1 - COMIC_CAPTION_BAND)
+TAIL_BELOW = 0.06  # a tail points this far under the conversation, at the middle of the panel
 
 
 def _aspect(template: str, index: int, width: float, height: float) -> float:
@@ -891,25 +907,70 @@ def panel_aspect(spec: BookSpec, template: str, index: int) -> float:
     return _aspect(template, index, width, height)
 
 
-def default_bubbles(panel_id: str, lines: list[Line], caption: bool = False, rtl: bool = False) -> list[Bubble]:
-    """Conservative first positions: top area (below the caption box when the panel has narration),
-    alternating sides (the first speaker on the right in a book read right to left), tail toward
-    the panel centre."""
+def _down(value: float) -> float:
+    """`value` rounded down to 4 decimals (so a size never grows past the room it was given)."""
+    return math.floor(value * 10_000 + 1e-6) / 10_000
+
+
+def bubble_size(count: int, aspect: float | None = None) -> tuple[float, float]:
+    """`(w, h)` of each of `count` first-guess bubbles in a panel of shape `aspect` (width over
+    height; None when it is not known), in panel units.
+
+    Up to three bubbles take the usual size. More share `BUBBLES_AREA` evenly, so each is smaller
+    than the last: about twice as wide as tall on the page (`BUBBLE_ASPECT`, as the bubble budget
+    assumes) when the panel's shape is known, else as wide as the usual one. Never wider or taller
+    than the usual one, so two still fit side by side."""
+    each = BUBBLES_AREA / max(count, 1)
+    if each >= BUBBLE_W * BUBBLE_H:
+        return BUBBLE_W, BUBBLE_H
+    width = BUBBLE_W if aspect is None else min(BUBBLE_W, math.sqrt(BUBBLE_ASPECT * each / aspect))
+    return _down(width), _down(min(BUBBLE_H, each / width))
+
+
+def default_bubbles(
+    panel_id: str, lines: list[Line], caption: bool = False, rtl: bool = False, aspect: float | None = None
+) -> list[Bubble]:
+    """First positions for the bubbles of a conversation: one per line, in reading order.
+
+    The bubbles go in rows of two from the top of the panel (below the caption box when the panel
+    has narration): left then right, row after row, so the speakers take turns on either side and
+    a reader meets the lines in the order they are spoken. A book read right to left mirrors it:
+    the first bubble of a row is on the right. The more lines, the smaller the bubbles
+    (`bubble_size`, for a panel of shape `aspect`); when even that leaves too many rows for the
+    panel, the rows get lower still, so every line is placed inside the panel and no bubble covers
+    another (the fit check reports the words that no longer fit). The tails point under the
+    conversation, at the middle of the panel."""
+    count = len(lines)
+    if count == 0:
+        return []
     top = BUBBLE_TOP_UNDER_CAPTION if caption else BUBBLE_TOP
+    w, h = bubble_size(count, aspect)
+    rows = (count + 1) // 2
+    gap = BUBBLE_GAP
+    room = BUBBLE_BOTTOM - top
+    if rows * h + (rows - 1) * gap > room:  # a long conversation: lower rows, smaller gaps
+        scale = room / (rows * h + (rows - 1) * gap)
+        h, gap = _down(h * scale), _down(gap * scale)
+    left, right = BUBBLE_SIDE, round(1 - BUBBLE_SIDE - w, 4)
+    bottom = top + rows * h + (rows - 1) * gap
+    tail_y = round(min(1.0, max(0.5, bottom + TAIL_BELOW)), 4)
     bubbles = []
-    for i in range(len(lines)):
-        right = (i % 2 == 1) != rtl
-        x = BUBBLE_RIGHT_X if right else BUBBLE_LEFT_X
-        y = min(top + (i // 2) * BUBBLE_ROW, 1 - BUBBLE_H)
+    for i in range(count):
+        on_right = (i % 2 == 1) != rtl
         bubbles.append(
-            Bubble(id=f"bubble-{i + 1}", line_index=i, x=x, y=y, w=BUBBLE_W, h=BUBBLE_H,
-                   tail_x=0.5, tail_y=0.5)
+            Bubble(id=f"bubble-{i + 1}", line_index=i, x=right if on_right else left,
+                   y=round(top + (i // 2) * (h + gap), 4), w=w, h=h, tail_x=0.5, tail_y=tail_y)
         )
     return bubbles
 
 
 def reconcile_bubbles(
-    panel_id: str, bubbles: list[Bubble], lines: list[Line], caption: bool = False, rtl: bool = False
+    panel_id: str,
+    bubbles: list[Bubble],
+    lines: list[Line],
+    caption: bool = False,
+    rtl: bool = False,
+    aspect: float | None = None,
 ) -> list[Bubble]:
     """One bubble per line, keeping the ones the author has: a bubble whose line is still there
     stays where it is, a bubble for a line that is gone is dropped, and a line without a bubble
@@ -918,7 +979,7 @@ def reconcile_bubbles(
     for bubble in bubbles:
         if 0 <= bubble.line_index < len(lines):
             by_line.setdefault(bubble.line_index, bubble)
-    guesses = default_bubbles(panel_id, lines, caption, rtl)
+    guesses = default_bubbles(panel_id, lines, caption, rtl, aspect)
     taken = {b.id for b in by_line.values()}
     out = []
     for index in range(len(lines)):
@@ -934,18 +995,37 @@ def reconcile_bubbles(
     return out
 
 
+def _listed(counts: list[int]) -> str:
+    return ", ".join(str(c) for c in counts[:-1]) + f" and {counts[-1]}" if len(counts) > 1 else str(counts[0])
+
+
+def _bubbles_note(spec: BookSpec, template: str) -> str:
+    """How many speech bubbles each panel of a comic template holds, in reading order."""
+    count = int(template.split("_")[1])
+    counts = [panel_bubble_budget(spec, template, i)[0] for i in range(count)]
+    if count == 1:
+        return f"; its panel holds at most {counts[0]} speech bubbles"
+    return f"; its panels hold at most {_listed(counts)} speech bubbles, in order"
+
+
 def _page_help(spec: BookSpec) -> str:
-    rows = [f"- `{t}`: {_TEMPLATE_HELP[t]}" for t in spec.format.templates]
-    if spec.format.kind == "comic":
+    comic = spec.format.kind == "comic"
+    rows = [
+        f"- `{t}`: {_TEMPLATE_HELP[t]}" + (_bubbles_note(spec, t) if comic and t.startswith("comic_") else "")
+        for t in spec.format.templates
+    ]
+    if comic:
         c = _comic(spec)
         rule = (
             f"Every page is a comic page: `comic_N` has exactly N panels, and N must be between "
-            f"{c.panels_min} and {c.panels_max}."
+            f"{c.panels_min} and {c.panels_max}.\n"
+            "A panel shows one bubble per line of dialogue of its beats, and holds the speech bubbles "
+            "listed above: put a beat with a long conversation on a panel that holds all its lines, "
+            "and do not put beats together on a panel when their lines add up to more."
         )
     else:
         rule = "Every page has exactly 1 panel."
     return "Allowed templates:\n" + "\n".join(rows) + "\n" + rule
-
 
 def _beat_summary(beat: Beat) -> dict:
     summary = {
@@ -1001,11 +1081,29 @@ def _name_example(spec: BookSpec) -> str:
     return f"{animal.name} the {what_it_is(animal).rsplit(' ', 1)[-1]}"
 
 
+def panel_bubble_shape(spec: BookSpec, template: str, index: int) -> float | None:
+    """The shape of panel `index` of a comic page, for its first-guess bubbles; None when the
+    template is not one the comic renderer draws (a plan with one is refused or reported)."""
+    try:
+        return panel_shape(spec, template, index)
+    except (BookError, IndexError, ValueError):
+        return None
+
+
+def _first_bubbles(
+    spec: BookSpec, template: str, index: int, panel_id: str, lines: list[Line], caption: bool
+) -> list[Bubble]:
+    """The first-guess bubbles of a new panel: none outside a comic."""
+    if spec.format.kind != "comic":
+        return []
+    return default_bubbles(panel_id, lines, caption, _rtl(spec), panel_bubble_shape(spec, template, index))
+
+
 def plan_pages(spec: BookSpec, draft: StoryDraft, llm: TextBackend) -> PagePlan:
     """Group beats into pages and panels, describe every picture, and add the cover (and back cover).
 
     The answer is checked with `validate_plan`, so a plan that breaks a rule is sent back. Panel text
-    comes from the story's beats. Comic panels get one first-guess bubble per line.
+    comes from the story's beats. Comic panels get one first-guess bubble per line, in reading order.
     """
     problems = story_problems(spec, draft.beats)
     if problems:
@@ -1083,7 +1181,7 @@ Answer with this JSON shape:
                 panels.append(Panel(
                     id=panel_id, beat_ids=beat_ids, illustration_id=illustration_id,
                     narration=narration, lines=lines,
-                    bubbles=default_bubbles(panel_id, lines, bool(narration), _rtl(spec)) if spec.format.kind == "comic" else []))
+                    bubbles=_first_bubbles(spec, str(template), q - 1, panel_id, lines, bool(narration))))
             pages.append(Page(id=f"page-{p}", template=template, panels=panels))
         for kind, key, ill_id in [("cover", "cover", "cover")] + ([("back_cover", "back_cover", "back-cover")] if back else []):
             description, cast, places = _illustration(spec, body.get(key), key.replace("_", " "), [], [])

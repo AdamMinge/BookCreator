@@ -232,6 +232,148 @@ def test_default_bubbles_stay_below_the_caption_band_when_there_is_narration():
             assert min(b.y for b in bubbles) >= COMIC_CAPTION_BAND
 
 
+def conversation(n, speakers=("max", "rosa")):
+    return [Line(speaker=speakers[i % len(speakers)], text=f"line {i}") for i in range(n)]
+
+
+def overlap(a, b):
+    """True if the bodies of two bubbles share some area (touching edges do not count)."""
+    return a.x < b.x + b.w - 1e-9 and b.x < a.x + a.w - 1e-9 and a.y < b.y + b.h - 1e-9 and b.y < a.y + a.h - 1e-9
+
+
+def assert_laid_out(bubbles, top=0.0):
+    for b in bubbles:
+        assert b.x >= 0 and b.y >= top - 1e-9 and b.x + b.w <= 1 + 1e-9 and b.y + b.h <= 1 + 1e-9
+    for i, a in enumerate(bubbles):
+        for b in bubbles[i + 1:]:
+            assert not overlap(a, b), (a, b)
+
+
+@pytest.mark.parametrize("aspect", [None, 195 / 287, 195 / 141.5, 95.5 / 141.5])
+@pytest.mark.parametrize("caption", [False, True])
+def test_default_bubbles_place_a_conversation_in_reading_order(caption, aspect):
+    lines = conversation(5)
+    ltr = default_bubbles("p", lines, caption=caption, aspect=aspect)
+    rtl = default_bubbles("p", lines, caption=caption, rtl=True, aspect=aspect)
+    for bubbles in (ltr, rtl):
+        assert [b.line_index for b in bubbles] == [0, 1, 2, 3, 4]
+        assert len({b.id for b in bubbles}) == 5
+        assert_laid_out(bubbles, COMIC_CAPTION_BAND if caption else 0.0)
+    # in rows of two, read top-left to bottom-right: each row lower than the one before
+    assert ltr[0].y == ltr[1].y < ltr[2].y == ltr[3].y < ltr[4].y
+    assert sorted(range(5), key=lambda i: (ltr[i].y, ltr[i].x)) == [0, 1, 2, 3, 4]
+    # the speakers take turns on the left and on the right
+    assert ltr[0].x < ltr[1].x and ltr[2].x < ltr[3].x and ltr[4].x == ltr[0].x
+    # right to left: the same rows, mirrored, so the first bubble of a row is on the right
+    assert sorted(range(5), key=lambda i: (rtl[i].y, -rtl[i].x)) == [0, 1, 2, 3, 4]
+    for a, b in zip(ltr, rtl, strict=True):
+        assert (b.y, b.w, b.h) == (a.y, a.w, a.h)
+        assert abs(b.x - (1 - a.x - a.w)) < 1e-9
+    if caption:  # under the caption box, which takes the top of the panel
+        assert min(b.y for b in ltr) >= 0.22 - 1e-9
+
+
+@pytest.mark.parametrize("aspect", [None, 195 / 287, 195 / 141.5, 95.5 / 141.5])
+def test_default_bubbles_shrink_with_the_count(aspect):
+    sizes = []
+    for n in range(1, 9):
+        bubbles = default_bubbles("p", conversation(n), aspect=aspect)
+        assert len({(b.w, b.h) for b in bubbles}) == 1  # one size for all bubbles of a panel
+        sizes.append((bubbles[0].w, bubbles[0].h))
+    assert sizes[0] == sizes[1] == sizes[2] == (0.44, 0.2)  # a short exchange keeps the usual size
+    for (w1, h1), (w2, h2) in zip(sizes, sizes[1:]):
+        assert w2 <= w1 and h2 <= h1
+    areas = [w * h for w, h in sizes[2:]]
+    assert all(b < a for a, b in zip(areas, areas[1:]))  # from four lines on, each more is smaller
+
+
+@pytest.mark.parametrize("n", [7, 12, 20, 40])
+@pytest.mark.parametrize("caption", [False, True])
+def test_more_lines_than_a_panel_holds_are_all_placed_smaller_and_never_overlap(n, caption):
+    for rtl in (False, True):
+        bubbles = default_bubbles("p", conversation(n), caption=caption, rtl=rtl, aspect=95.5 / 141.5)
+        assert [b.line_index for b in bubbles] == list(range(n))
+        assert_laid_out(bubbles, COMIC_CAPTION_BAND if caption else 0.0)
+
+
+def test_a_bubble_tail_points_out_of_its_body_and_into_no_other_bubble():
+    from bookcreator.render.bubbles import body_of, tail_points
+
+    for n in (1, 2, 5, 6, 12):
+        for caption in (False, True):
+            bubbles = default_bubbles("p", conversation(n), caption=caption, aspect=195 / 287)
+            for b in bubbles:
+                assert tail_points(body_of(b, 195, 287), b.tail_x * 195, b.tail_y * 287) is not None
+                for other in bubbles:
+                    inside = other.x <= b.tail_x <= other.x + other.w and other.y <= b.tail_y <= other.y + other.h
+                    assert not inside
+
+
+WORDS = (
+    "we have to go now before the tide comes back and the old boat will not wait for anyone "
+    "who is late so take the lamp and the map and do not forget the rope this time"
+).split()
+
+
+def speech(words, start=0):
+    return " ".join(WORDS[(start + i) % len(WORDS)] for i in range(words))
+
+
+def test_a_five_line_conversation_fits_its_panel_at_the_default_size(store):
+    """The default A4 comic: the panel that holds five bubbles of the longest a bubble may be
+    (25 words) is the one-panel page. Five lines of 25 words each are placed without overflow."""
+    from bookcreator.story.capacity import MAX_BUBBLE_WORDS, panel_bubble_budget, panel_shape
+
+    bubbles, words = panel_bubble_budget(store.spec, "comic_1", 0)
+    assert bubbles >= 5 and words == MAX_BUBBLE_WORDS == 25
+    for caption in ("", "Meanwhile, at the harbour."):
+        lines = [Line(speaker="max" if i % 2 == 0 else "rosa", text=speech(25, 7 * i)) for i in range(5)]
+        panel = Panel(
+            id="panel-1-1", beat_ids=["b1"], illustration_id="ill-1-1", narration=caption, lines=lines,
+            bubbles=default_bubbles("panel-1-1", lines, caption=bool(caption), aspect=panel_shape(store.spec, "comic_1", 0)),
+        )
+        seed(store, comic_plan([panel]))
+        issues = check_book(store)
+        assert "bubble_overflow" not in codes(issues) and "text_overflow" not in codes(issues)
+        html = render_html(store, "print")
+        assert len(tags(html, r'<rect class="bubble-body"[^>]*>')) == 5
+
+
+@pytest.mark.parametrize("template", ["comic_2", "comic_3", "comic_4"])
+def test_every_default_panel_holds_its_bubble_budget_without_overflow(store, template):
+    """What the story writer is told a panel holds (`panel_bubble_budget`) is what the first-guess
+    bubbles hold on the page: every panel full, at its number of bubbles and words per bubble."""
+    from bookcreator.story.capacity import panel_bubble_budget, panel_shape
+
+    panels = []
+    for q in range(int(template[-1])):
+        bubbles, words = panel_bubble_budget(store.spec, template, q)
+        lines = [Line(speaker="max" if i % 2 == 0 else "rosa", text=speech(words, 5 * i)) for i in range(bubbles)]
+        panel_id = f"panel-1-{q + 1}"
+        panels.append(Panel(
+            id=panel_id, beat_ids=[f"b{q}"], illustration_id=f"ill-1-{q + 1}", narration="Later.", lines=lines,
+            bubbles=default_bubbles(panel_id, lines, caption=True, aspect=panel_shape(store.spec, template, q)),
+        ))
+    seed(store, comic_plan(panels))
+    issues = check_book(store)
+    assert "bubble_overflow" not in codes(issues) and "text_overflow" not in codes(issues)
+
+
+def test_the_page_uses_the_panel_shape_for_a_line_without_a_saved_bubble(store):
+    from bookcreator.story.capacity import panel_shape
+
+    lines = conversation(6)
+    panel = Panel(id="panel-1-1", beat_ids=["b1"], illustration_id="ill-1-1", lines=lines, bubbles=[])
+    seed(store, comic_plan([panel, ("", [])]))
+    html = render_html(store, "print")
+    rects = tags(html, r'<rect class="bubble-body"[^>]*>')
+    slot = template_slots("comic_2", page_box(store.spec), side_of(store), store.spec)[0]
+    expected = default_bubbles("panel-1-1", lines, aspect=panel_shape(store.spec, "comic_2", 0))
+    assert len(rects) == 6
+    for rect, b in zip(rects, expected, strict=True):
+        assert abs(float(rect["width"]) - b.w * slot.w_mm) < 0.01 and abs(float(rect["height"]) - b.h * slot.h_mm) < 0.01
+
+
 # ----------------------------------------------------------------------- the PDF
 
 
@@ -941,6 +1083,23 @@ def test_a_rtl_book_makes_right_to_left_defaults_for_new_lines_and_for_a_line_wi
         assert xs[0] > xs[1]  # the first speaker's bubble is the right-hand one
 
 
+def test_new_lines_of_a_story_edit_get_bubbles_shaped_for_their_panel(store):
+    from types import SimpleNamespace
+
+    from bookcreator.services.plan import follow_story
+    from bookcreator.story.capacity import panel_shape
+
+    story = shared_story()
+    story.beats[0].lines = conversation(6)
+    store.save_revision("story", story)
+    plan = comic_plan([("", []), ("", [])])
+    plan.pages[0].panels[0].beat_ids, plan.pages[0].panels[1].beat_ids = ["b1"], ["b2"]
+    synced = follow_story(SimpleNamespace(store=store), plan)
+    panel = synced.pages[0].panels[0]
+    assert panel.bubbles == default_bubbles(panel.id, panel.lines, caption=True, aspect=panel_shape(store.spec, "comic_2", 0))
+    assert_laid_out(panel.bubbles, COMIC_CAPTION_BAND)
+
+
 # ---------------------------------------------------- text stays inside the safe margin
 
 
@@ -952,11 +1111,12 @@ def text_rects(spec, template, side, bubbles_per_panel, caption):
     box = page_box(spec)
     out = []
     for slot in template_slots(template, box, side, spec):
+        aspect = slot.w_mm / slot.h_mm
         if caption:
             c = comic_caption(slot, box)
             out.append((c.x_mm + COMIC_CAPTION_PAD_MM, c.y_mm + COMIC_CAPTION_PAD_MM, c.w_mm - 2 * COMIC_CAPTION_PAD_MM, c.h_mm - 2 * COMIC_CAPTION_PAD_MM))
         lines = [Line(speaker="max", text="x")] * bubbles_per_panel
-        for b in default_bubbles("p", lines, caption=caption, rtl=spec.format.comic.reading == "rtl"):
+        for b in default_bubbles("p", lines, caption=caption, rtl=spec.format.comic.reading == "rtl", aspect=aspect):
             t = text_box(body_of(b, slot.w_mm, slot.h_mm))
             out.append((slot.x_mm + t.x, slot.y_mm + t.y, t.w, t.h))
     return box, out
@@ -967,8 +1127,8 @@ def text_rects(spec, template, side, bubbles_per_panel, caption):
 @pytest.mark.parametrize("template", ["comic_1", "comic_2", "comic_3", "comic_4"])
 def test_default_captions_and_bubbles_have_their_text_inside_the_safe_margin(template, side, reading):
     spec = make_spec(reading)
-    for caption in (True, False):
-        box, rects = text_rects(spec, template, side, 6, caption)
+    for caption, count in ((True, 6), (False, 6), (True, 12), (False, 12)):  # 12: more than a panel holds
+        box, rects = text_rects(spec, template, side, count, caption)
         for x, y, w, h in rects:
             assert x >= box.safe_mm - 1e-6 and y >= box.safe_mm - 1e-6, (x, y)
             assert x + w <= box.trim_w_mm - box.safe_mm + 1e-6 and y + h <= box.trim_h_mm - box.safe_mm + 1e-6

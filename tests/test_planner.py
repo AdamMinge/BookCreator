@@ -22,6 +22,7 @@ from bookcreator.story.planner import (
     PlanningError,
     ask_json,
     chunk_beats,
+    default_bubbles,
     generate_outline,
     plan_pages,
     suggest_missing_characters,
@@ -257,6 +258,38 @@ def test_plan_comic_panels_and_bubbles(tmp_path):
                 assert bubble.x + bubble.w <= 1 and bubble.y + bubble.h <= 1
                 # the tail points toward the panel centre
                 assert abs(bubble.tail_x - 0.5) < abs(bubble.x + bubble.w / 2 - 0.5) + 1e-9
+
+
+def test_the_page_plan_prompt_gives_each_panels_bubble_budget(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=2)
+    draft = make_draft(5, lines=True)
+    llm = ScriptedLLM([json.dumps(pages_reply([2, 3], extra_cast=("max", "zo")))])
+    plan_pages(spec, draft, llm)
+    user = llm.calls[0][1]
+    for template in spec.format.templates:
+        counts = [panel_bubble_budget(spec, template, i)[0] for i in range(int(template[-1]))]
+        row = next(r for r in user.splitlines() if r.startswith(f"- `{template}`"))
+        if len(counts) == 1:
+            assert f"its panel holds at most {counts[0]} speech bubbles" in row
+        else:
+            listed = ", ".join(str(c) for c in counts[:-1]) + f" and {counts[-1]}"
+            assert f"its panels hold at most {listed} speech bubbles" in row, row
+    assert "one bubble per line" in user
+    assert "a beat with a long conversation" in user
+
+
+def test_plan_bubbles_take_the_shape_of_their_panel(tmp_path):
+    from bookcreator.story.capacity import panel_shape
+
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    draft = make_draft(2)
+    draft.beats[0].lines = [Line(speaker="max", text=f"Line {i}") for i in range(6)]
+    reply = pages_reply([2])
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    panel = plan.pages[0].panels[0]
+    shape = panel_shape(spec, "comic_2", 0)
+    assert panel.bubbles == default_bubbles(panel.id, panel.lines, bool(panel.narration), aspect=shape)
+    assert panel.bubbles != default_bubbles(panel.id, panel.lines, bool(panel.narration))  # a wide panel: narrower bubbles
 
 
 def test_many_lines_keep_bubbles_inside_the_panel(tmp_path):

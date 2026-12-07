@@ -274,7 +274,7 @@ class _Builder:
         illustration = next((i for i in self.plan.illustrations if i.id == panel.illustration_id), None)
         label = scene_name(self.plan, illustration) if illustration else panel.id
         out = [self.picture(illustration, label, slot, panel.crop, sheet)]
-        bubbles = self.bubbles_of(panel)
+        bubbles = self.bubbles_of(panel, slot.w_mm / slot.h_mm)
         if bubbles:
             style = f"{self.place(slot)};width:{mm(slot.w_mm)};height:{mm(slot.h_mm)}"
             out.append(panel_svg([b for _line, b in bubbles], panel.id, slot.w_mm, slot.h_mm, style))
@@ -292,12 +292,15 @@ class _Builder:
             )
         return "".join(out)
 
-    def bubbles_of(self, panel: Panel) -> list[tuple[Line, Bubble]]:
+    def bubbles_of(self, panel: Panel, aspect: float | None = None) -> list[tuple[Line, Bubble]]:
         """Each line with its bubble, in the order the lines are spoken. A line that lost its
-        bubble gets the first-guess one, so that no dialogue is dropped from the page."""
+        bubble gets the first-guess one (for a panel of shape `aspect`), so that no dialogue is
+        dropped from the page."""
         by_line = {b.line_index: b for b in panel.bubbles}
         comic = self.spec.format.comic
-        guesses = default_bubbles(panel.id, panel.lines, bool(panel.narration.strip()), bool(comic and comic.reading == "rtl"))
+        guesses = default_bubbles(
+            panel.id, panel.lines, bool(panel.narration.strip()), bool(comic and comic.reading == "rtl"), aspect
+        )
         pairs = []
         for index, line in enumerate(panel.lines):
             bubble = by_line.get(index) or guesses[index]
