@@ -19,6 +19,7 @@ from bookcreator.api.deps import (
 from bookcreator.context import AppContext
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore
+from bookcreator.core.subjects import all_subjects, pictures_with
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.services import OpenBook, settings_update
 from bookcreator.settings.prefs import new_book_spec, slugify
@@ -62,6 +63,8 @@ def book_payload(book: OpenBook) -> dict[str, Any]:
                 if plan is not None
                 else {}
             ),
+            # the pictures each subject is in ("Max is in 4 pictures")
+            "used_in": {s.id: pictures_with(plan, s.id) for s in all_subjects(store.spec)},
         },
     }
 

@@ -210,10 +210,8 @@ def book_progress(store: BookStore) -> dict:
     return _view(store).progress()
 
 
-def accept_stale(store: BookStore, target_key: str) -> None:
-    """Keep a stale item usable ("accept as is") until its inputs change again.
-
-    A picture is accepted as it is now: only the chosen candidate, under today's inputs."""
+def _accepted(store: BookStore, target_key: str) -> Accepted:
+    """What accepting `target_key` as is records; raises (and records nothing) when it cannot be."""
     candidate_id = None
     if target_key.startswith(_REFERENCES_PREFIX):
         subject_id = target_key[len(_REFERENCES_PREFIX) :]
@@ -233,5 +231,19 @@ def accept_stale(store: BookStore, target_key: str) -> None:
         candidate_id = selected.id
     else:
         raise BookError(f"Cannot accept {target_key!r} as is")
-    store.state.accepted_stale[target_key] = Accepted(fingerprint=current, candidate_id=candidate_id)
+    return Accepted(fingerprint=current, candidate_id=candidate_id)
+
+
+def accept_stale(store: BookStore, target_key: str) -> None:
+    """Keep a stale item usable ("accept as is") until its inputs change again.
+
+    A picture is accepted as it is now: only the chosen candidate, under today's inputs."""
+    accept_stale_many(store, [target_key])
+
+
+def accept_stale_many(store: BookStore, target_keys: list[str]) -> None:
+    """Accept every target as is, or none: each is checked before any is recorded. Accepting one
+    changes no input of another, so what is recorded for each is what accepting it alone would."""
+    accepted = {key: _accepted(store, key) for key in target_keys}
+    store.state.accepted_stale.update(accepted)
     store.save_state()

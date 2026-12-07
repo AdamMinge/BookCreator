@@ -46,6 +46,9 @@ _INPUT_WORDS = {
 
 _UNSET: Any = object()
 
+# The `stale_by` key of pictures that are stale for another reason than a subject's new look.
+STALE_OTHER = "_other"
+
 
 def _join(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
@@ -283,41 +286,68 @@ class StalenessView:
         recorded, now = self.illustration_keys(illustration_id, selected.metadata, current)
         return self._status(key, recorded, now, selected.id)
 
+    def _changed_inputs(self, illustration_id: str) -> tuple[list[str], bool] | None:
+        """For a stale chosen picture: the input parts that changed since it was made (see
+        `illustration_input_parts`), and whether the local quality setting changed. None when the
+        picture is not stale, or was made before its parts were kept."""
+        if self.illustration_status(illustration_id) != "stale":
+            return None
+        selected = self.store.selected(f"{_ILLUSTRATION_PREFIX}{illustration_id}")
+        assert selected is not None
+        made_from = selected.metadata.get("fingerprint_parts")
+        if not isinstance(made_from, dict):  # made before the inputs were kept
+            return None
+        current = self.illustration_input_parts(illustration_id)
+        then, now = recorded_quality(selected.metadata), local_quality(self.store.spec)
+        changed = [
+            key for key in dict.fromkeys([*current, *made_from]) if current.get(key) != made_from.get(key)
+        ]
+        # a part present on one side only (a character added or taken out) counts as changed too
+        changed = [
+            key if not key.startswith("cast:") or (key in current and key in made_from) else "cast"
+            for key in changed
+        ]
+        return list(dict.fromkeys(changed)), then is not None and now is not None and then != now
+
     def illustration_stale_reason(self, illustration_id: str) -> str | None:
         """Why the chosen picture is stale, in words for the author; None unless it is."""
         if self.illustration_status(illustration_id) != "stale":
             return None
-        store = self.store
-        selected = store.selected(f"{_ILLUSTRATION_PREFIX}{illustration_id}")
-        made_from = selected.metadata.get("fingerprint_parts") if selected else None
-        if not isinstance(made_from, dict):  # made before the inputs were kept
+        found = self._changed_inputs(illustration_id)
+        if found is None:
             return "This picture was made before the scene, its characters or the art style changed."
-        current = self.illustration_input_parts(illustration_id)
-        names = {c.id: c.name for c in store.spec.characters}
-        changed: list[str] = []
-        then, now = recorded_quality(selected.metadata), local_quality(store.spec)  # type: ignore[union-attr]
-        if then is not None and now is not None and then != now:
-            changed.append("quality setting")
-        for key in dict.fromkeys([*current, *made_from]):
-            if current.get(key) == made_from.get(key):
-                continue
+        keys, quality = found
+        names = {c.id: c.name for c in self.store.spec.characters}
+        changed: list[str] = ["quality setting"] if quality else []
+        for key in keys:
             if key == "description":
                 changed.append("scene description")
             elif key == "aspect_ratio":
                 changed.append("picture shape")
             elif key == "style":
                 changed.append("art style")
-            elif key.startswith("cast:"):
-                if key in current and key in made_from:  # the same character, changed
-                    who = key.removeprefix("cast:")
-                    changed.append(f"look of {names.get(who, who)}")
-                else:
-                    changed.append("characters in the scene")
+            elif key.startswith("cast:"):  # the same character, changed
+                who = key.removeprefix("cast:")
+                changed.append(f"look of {names.get(who, who)}")
             elif key == "cast":
                 changed.append("characters in the scene")
         if not changed:
             return "This picture was made before the scene, its characters or the art style changed."
         return f"The {_join(list(dict.fromkeys(changed)))} changed after this picture was made."
+
+    def illustration_stale_by(self, illustration_id: str) -> list[str]:
+        """Who a stale chosen picture is stale by: the ids of the subjects in it whose look changed
+        since it was made, then `STALE_OTHER` when something else changed too (its description,
+        shape or cast, the art style, the quality setting). Empty unless it is stale."""
+        if self.illustration_status(illustration_id) != "stale":
+            return []
+        found = self._changed_inputs(illustration_id)
+        if found is None:
+            return [STALE_OTHER]
+        keys, quality = found
+        subjects = [key.removeprefix("cast:") for key in keys if key.startswith("cast:")]
+        other = quality or any(not key.startswith("cast:") for key in keys) or not subjects
+        return subjects + ([STALE_OTHER] if other else [])
 
     # -------------------------------------------------------------------- candidates
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from bookcreator.api.deps import ApiError, field_error, get_book, get_ctx, service_errors, writable_book
 from bookcreator.api.routes.books import book_payload
@@ -54,8 +54,17 @@ class RemainingBody(PilotBody):
 
 
 class AcceptBody(BaseModel):
+    """One target (`target`), or several accepted together (`targets`): exactly one of the two."""
+
     model_config = ConfigDict(extra="forbid")
-    target: str
+    target: str | None = None
+    targets: list[str] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _one_way(self) -> AcceptBody:
+        if (self.target is None) == (self.targets is None):
+            raise ValueError("Send either target or targets")
+        return self
 
 
 class CastBody(BaseModel):
@@ -177,9 +186,14 @@ def edit(
 
 @router.post("/books/{book_id}/accept-stale")
 def accept_stale(book_id: str, body: AcceptBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    """"Accept as is" for `illustration/<id>` or `references/<character id>`."""
+    """"Accept as is" for `illustration/<id>` or `references/<character id>`; with `targets`,
+    for all of them at once ("Keep all as they are"): all are accepted, or none is."""
     book = writable_book(ctx, book_id)
-    illustrations.accept_stale(book, body.target)
+    if body.targets is not None:
+        illustrations.accept_stale_many(book, body.targets)
+    else:
+        assert body.target is not None
+        illustrations.accept_stale(book, body.target)
     return book_payload(book)
 
 

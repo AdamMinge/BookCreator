@@ -985,3 +985,77 @@ def test_a_refused_start_approves_nothing(book, provider):
     run(illustrations.generate(book, ["ill-3-1", "ill-4-1"], 1, approve=True))
     wait(book)
     assert set(book.store.state.step_approvals) == {"story", "plan"}  # approved once the run was queued
+
+
+# ------------------------------------------------------- going back, many at once
+
+
+def _chosen_pictures(book, ids):
+    run(illustrations.generate(book, ids, 1))
+    wait(book)
+    choose_all(book, ids)
+
+
+def _new_look(book, cid, description):
+    characters.update_character(book, cid, {"description": description})
+    approve_refs(book.store, cid)  # approved again: the pictures drawn with the old look go stale
+
+
+def test_list_view_reports_stale_by_subject(book):
+    _chosen_pictures(book, ["ill-1-1", "ill-3-1", "ill-4-1"])
+    assert illustrations.list_view(book)["stale_by"] == {}
+    _new_look(book, "max", "max now wears a red scarf")
+    edit_description(book, "ill-3-1", "Zoe waves from the park bench")  # stale for another reason
+
+    stale_by = illustrations.list_view(book)["stale_by"]
+    # max is in 1-1 and 4-1 (with zoe, who did not change); 3-1 is stale only by its description
+    assert stale_by == {"max": ["ill-1-1", "ill-4-1"], "_other": ["ill-3-1"]}
+
+    illustrations.accept_stale(book, "illustration/ill-1-1")  # accepted is not stale any more
+    assert illustrations.list_view(book)["stale_by"] == {"max": ["ill-4-1"], "_other": ["ill-3-1"]}
+
+
+def test_list_view_names_every_subject_a_picture_is_stale_by(book):
+    _chosen_pictures(book, ["ill-4-1"])
+    _new_look(book, "max", "max now wears a red scarf")
+    _new_look(book, "zoe", "zoe now has short hair")
+    edit_description(book, "ill-4-1", "Both run to the swings")
+    assert illustrations.list_view(book)["stale_by"] == {
+        "max": ["ill-4-1"], "zoe": ["ill-4-1"], "_other": ["ill-4-1"],
+    }
+
+
+def test_accept_stale_many(client, book_id, book):
+    _chosen_pictures(book, ["ill-1-1", "ill-3-1", "ill-4-1"])
+    _new_look(book, "max", "max now wears a red scarf")
+    stale = ["illustration/ill-1-1", "illustration/ill-4-1"]
+    assert {illustration_status(book.store, t.split("/")[1]) for t in stale} == {"stale"}
+
+    # all or nothing: one target that cannot be accepted (no chosen picture) refuses the lot
+    refused = client.post(url(book_id, "accept-stale"), json={"targets": [*stale, "illustration/ill-2-1"]})
+    assert refused.status_code == 400, refused.text
+    assert {illustration_status(book.store, t.split("/")[1]) for t in stale} == {"stale"}
+    assert client.post(url(book_id, "accept-stale"), json={"targets": [*stale, "story"]}).status_code == 400
+    assert {illustration_status(book.store, t.split("/")[1]) for t in stale} == {"stale"}
+
+    accepted = client.post(url(book_id, "accept-stale"), json={"targets": stale})
+    assert accepted.status_code == 200, accepted.text
+    statuses = accepted.json()["statuses"]["illustrations"]
+    assert statuses["ill-1-1"] == statuses["ill-4-1"] == "accepted"
+    assert statuses["ill-3-1"] == "fresh"
+
+    # one target or a list, not both and not neither
+    assert client.post(url(book_id, "accept-stale"), json={}).status_code == 422
+    assert client.post(url(book_id, "accept-stale"), json={"targets": []}).status_code == 422
+    assert (
+        client.post(url(book_id, "accept-stale"), json={"target": stale[0], "targets": stale}).status_code == 422
+    )
+
+
+def test_the_book_says_which_pictures_use_each_character(client, book_id):
+    used_in = client.get(url(book_id)).json()["statuses"]["used_in"]
+    assert used_in == {
+        "max": ["ill-1-1", "ill-2-1", "ill-4-1", "cover"],
+        "zoe": ["ill-2-1", "ill-3-1", "ill-4-1"],
+        "rosa": ["ill-2-1"],
+    }

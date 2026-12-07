@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Literal, Protocol
 
-from bookcreator.core.models import Beat, BookSpec, Character, Illustration
+from bookcreator.core.models import Beat, BookSpec, Character, Illustration, PagePlan
 from bookcreator.core.store import BookError, BookStore
 
 # Every concrete subject model. Task 9: `Character | Place`.
@@ -115,14 +115,17 @@ def _in_beat(beat: Beat) -> set[str]:
     return {line.speaker for line in beat.lines} | {member.character_id for member in beat.cast}
 
 
+def pictures_with(plan: PagePlan | None, subject_id: str) -> list[str]:
+    """The ids of the pictures of `plan` that show a subject, in plan order."""
+    if plan is None:
+        return []
+    return [i.id for i in plan.illustrations if subject_id in _in_picture(i)]
+
+
 def usages(store: BookStore, subject_id: str) -> list[str]:
     """Where the current story and page plan use a subject, in words: "picture ill-2-1",
     "beat b3". Pictures first, then beats, each in order. Empty when nothing uses it."""
-    found: list[str] = []
-    plan = store.current_plan()
-    for illustration in plan.illustrations if plan is not None else []:
-        if subject_id in _in_picture(illustration):
-            found.append(f"picture {illustration.id}")
+    found = [f"picture {i}" for i in pictures_with(store.current_plan(), subject_id)]
     story = store.current_story()
     for beat in story.beats if story is not None else []:
         if subject_id in _in_beat(beat):

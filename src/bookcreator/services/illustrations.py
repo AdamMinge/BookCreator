@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from bookcreator.core.models import CastMember, Illustration, PagePlan, StoryDraft, Target
 from bookcreator.core.staleness import (
     accept_stale as _accept_stale,
+    accept_stale_many as _accept_stale_many,
     fingerprint,
     illustration_status,
 )
@@ -490,11 +491,15 @@ def list_view(book: OpenBook) -> dict[str, Any]:
             "illustrations": [],
             "pilot": {"ids": [], "ok": False, "count": generation.pilot_count},
             "remaining": [],
+            "stale_by": {},
             **shared,
         }
     pilot = store.state.pilot_ids
     items = []
+    stale_by: dict[str, list[str]] = {}
     for illustration in _ordered(plan):
+        for reason in view.illustration_stale_by(illustration.id):
+            stale_by.setdefault(reason, []).append(illustration.id)
         key = f"{_KEY}{illustration.id}"
         current = view.illustration_fingerprint(illustration.id)
         candidates = store.candidates(key)
@@ -523,6 +528,9 @@ def list_view(book: OpenBook) -> dict[str, Any]:
         "illustrations": items,
         "pilot": {"ids": list(pilot), "ok": pilot_ok(book, view), "count": generation.pilot_count},
         "remaining": remaining_ids(book, view),
+        # the stale pictures, by the subject whose new look made them stale ("_other": any other
+        # reason); a picture stale for two reasons is under both
+        "stale_by": stale_by,
         **shared,
     }
 
@@ -568,6 +576,14 @@ def accept_stale(book: OpenBook, target_key: str) -> None:
     """"Accept as is" for a picture (or a character's references)."""
     book.store.require_writable()
     _accept_stale(book.store, target_key)
+
+
+@locked
+def accept_stale_many(book: OpenBook, target_keys: list[str]) -> None:
+    """"Keep all as they are": every target is accepted as is, or none is (one that cannot be
+    accepted refuses the lot, before anything is recorded)."""
+    book.store.require_writable()
+    _accept_stale_many(book.store, target_keys)
 
 
 # ----------------------------------------------------------------------- clean up
