@@ -193,11 +193,12 @@ def accept_stale(book_id: str, body: AcceptBody, ctx: AppContext = Depends(get_c
     """"Accept as is" for `illustration/<id>` or `references/<character id>`; with `targets`,
     for all of them at once ("Keep all as they are"): all are accepted, or none is."""
     book = writable_book(ctx, book_id)
-    if body.targets is not None:
-        illustrations.accept_stale_many(book, body.targets)
-    else:
-        assert body.target is not None
-        illustrations.accept_stale(book, body.target)
+    with service_errors():  # an unknown character, place or thing is a 404
+        if body.targets is not None:
+            illustrations.accept_stale_many(book, body.targets)
+        else:
+            assert body.target is not None
+            illustrations.accept_stale(book, body.target)
     return book_payload(book)
 
 

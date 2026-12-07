@@ -465,6 +465,10 @@ def test_delete_book_with_active_jobs_is_refused(client, ctx):
         for delete_files in (True, False):
             response = client.request("DELETE", "/api/library", json={"path": str(path), "delete_files": delete_files})
             assert response.status_code == 409 and response.json()["code"] == "jobs_running"
+            assert response.json()["message"] == (
+                "Work is running on this book right now (pictures, the story or an export). "
+                "Pause or cancel it, then remove the book."
+            )
             assert path.is_dir() and book_id in ctx.open_books  # nothing was closed or deleted
     finally:
         gated.proceed.set()

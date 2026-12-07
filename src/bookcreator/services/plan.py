@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from bookcreator.core.models import Page, PagePlan, Panel, StoryDraft, TemplateId
 from bookcreator.core.validate import validate_plan
 from bookcreator.services import Conflict, NotFound, OpenBook, locked
+from bookcreator.services.plan_ids import fresh_id, used_ids
 from bookcreator.story.planner import panel_aspect, panel_text, reconcile_bubbles
 
 _COUNT = re.compile(r"^the plan has (\d+) content pages but the book needs (\d+)")
@@ -153,13 +154,6 @@ def _refuse(page_id: str | None, message: str) -> PlanInvalid:
     return PlanInvalid([{"page_id": page_id, "message": message}])
 
 
-def _fresh(prefix: str, taken: set[str]) -> str:
-    n = 1
-    while f"{prefix}-{n}" in taken:
-        n += 1
-    return f"{prefix}-{n}"
-
-
 def _commit(book: OpenBook, plan: PagePlan, dry_run: bool = False) -> PagePlan:
     try:
         plan = PagePlan.model_validate(plan.model_dump())
@@ -211,16 +205,16 @@ def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
         raise _refuse(page_id, f"Split after 1 to {parts - 1}, not {at}")
 
     taken_pages = {p.id for p in plan.pages}
-    second_id = _fresh("page", taken_pages)
+    second_id = fresh_id("page", taken_pages)
     if comic:
         first = page.model_copy(update={"panels": page.panels[:at], "template": f"comic_{at}"})
         second = Page(id=second_id, template=f"comic_{parts - at}", panels=page.panels[at:])
     else:
         panel = page.panels[0]
         illustration = next(i for i in plan.illustrations if i.id == panel.illustration_id)
-        taken = {i.id for i in plan.illustrations}
-        copy_id = _fresh("ill", taken)
-        panel_id = _fresh("panel", {p.id for pg in plan.pages for p in pg.panels})
+        taken = used_ids(book.store)  # an id that still holds an older picture's versions is not free
+        copy_id = fresh_id("ill", taken)
+        panel_id = fresh_id("panel", taken)
         plan.illustrations.append(illustration.model_copy(update={"id": copy_id}, deep=True))
         keep, rest = panel.beat_ids[:at], panel.beat_ids[at:]
         first = page.model_copy(

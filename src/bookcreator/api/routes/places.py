@@ -91,11 +91,16 @@ def update_place(
 
 
 @router.delete("/books/{book_id}/places/{place_id}")
-def delete_place(book_id: str, place_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    """Remove it; while a beat, panel or picture uses it, a 409 `in_use` that lists `usages`."""
+def delete_place(
+    book_id: str, place_id: str, from_story: bool = False, ctx: AppContext = Depends(get_ctx)
+) -> dict[str, Any]:
+    """Remove it; while a beat, panel or picture uses it, a 409 `in_use` that lists `usages`.
+
+    `?from_story=true` ("Remove it from the story too"): when only story beats name it, they
+    drop it first (one story revision, no text changed); any other use still refuses."""
     book = writable_book(ctx, book_id)
     with service_errors():
-        places.delete_place(book, place_id)
+        places.delete_place(book, place_id, from_story=from_story)
     return book_payload(book)
 
 

@@ -89,8 +89,8 @@ def remove(body: RemoveBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, bo
                 if book.store.root.resolve() == path and book.has_active_jobs():
                     raise Conflict(
                         "jobs_running",
-                        "Pictures are being made from this book right now. "
-                        "Pause or cancel them, then remove it.",
+                        "Work is running on this book right now (pictures, the story or an export). "
+                        "Pause or cancel it, then remove the book.",
                     )
         for book_id, book in list(ctx.open_books.items()):
             if book.store.root.resolve() == path:

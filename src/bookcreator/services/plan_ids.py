@@ -10,6 +10,7 @@ so an unchanged scene keeps its pictures and a scene never inherits another's.
 from __future__ import annotations
 
 from bookcreator.core.models import Illustration, PagePlan, Panel
+from bookcreator.core.store import BookStore
 
 
 def used_plan_ids(plans: list[PagePlan], illustration_targets: set[str]) -> set[str]:
@@ -21,7 +22,21 @@ def used_plan_ids(plans: list[PagePlan], illustration_targets: set[str]) -> set[
     return used
 
 
-def _fresh(prefix: str, taken: set[str]) -> str:
+def used_ids(store: BookStore) -> set[str]:
+    """The one rule for a new picture or panel id: every id any plan revision of the book ever
+    used, and every picture that has candidates. An id in this set may still hold an older
+    scene's versions, choice or pilot place, so it is never handed to a different scene."""
+    plans = [store.load_revision("plan", r["rev"]) for r in store.list_revisions("plan")]
+    targets = {
+        c.target.removeprefix("illustration/")
+        for c in store.all_candidates()
+        if c.target.startswith("illustration/")
+    }
+    return used_plan_ids([p for p in plans if isinstance(p, PagePlan)], targets)
+
+
+def fresh_id(prefix: str, taken: set[str]) -> str:
+    """`prefix-1`, `prefix-2`, ...: the first that is not in `taken`."""
     n = 1
     while f"{prefix}-{n}" in taken:
         n += 1
@@ -102,10 +117,10 @@ def carry_ids(old: PagePlan | None, new: PagePlan, used_ids: set[str]) -> PagePl
         else:
             ill_id, panel_id = illustration.id, panel.id
             if ill_id in taken:
-                ill_id = _fresh("ill", taken)
+                ill_id = fresh_id("ill", taken)
             taken.add(ill_id)
             if panel_id in taken:
-                panel_id = _fresh("panel", taken)
+                panel_id = fresh_id("panel", taken)
             taken.add(panel_id)
         illustration.id = ill_id
         panel.id, panel.illustration_id = panel_id, ill_id

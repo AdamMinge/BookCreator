@@ -341,3 +341,69 @@ def test_use_in_scenes_is_refused_while_the_plan_is_being_made(client, ctx, book
         wait(ctx, book_id)
     plan = ctx.open_books[book_id].store.current_plan()
     assert all(i.places == [] for i in plan.illustrations)
+
+
+def test_delete_from_story_over_http(client, ctx, book_id):
+    pid = add_garden(client, book_id)
+    plan_book(ctx, book_id)
+    store = ctx.open_books[book_id].store
+    draft = store.current_story().model_copy(deep=True)
+    draft.beats[0].places = [pid]
+    store.save_revision("story", draft)
+    revs = revisions(store, "story")
+
+    refused = client.delete(url(book_id, f"places/{pid}"))  # no flag: as before
+    assert refused.status_code == 409 and refused.json()["code"] == "in_use"
+    assert refused.json()["usages"] == ["beat b1"]
+    assert client.delete(url(book_id, f"places/{pid}"), params={"from_story": "maybe"}).status_code == 422
+    assert revisions(store, "story") == revs
+
+    deleted = client.delete(url(book_id, f"places/{pid}"), params={"from_story": "true"})
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["spec"]["places"] == []
+    assert len(revisions(store, "story")) == len(revs) + 1
+    assert store.current_story().beats[0].places == []
+
+
+def test_deleting_a_place_over_http_while_its_designs_are_made_is_a_409(client, ctx, book_id, monkeypatch):
+    pid = add_garden(client, book_id)
+    provider = ctx.image_factory(None, None)
+    gate = Gate(provider, monkeypatch)
+    assert client.post(url(book_id, f"places/{pid}/designs"), json={"count": 1}).status_code == 200
+    assert gate.started.wait(WAIT)
+    try:
+        refused = client.delete(url(book_id, f"places/{pid}"))
+        assert refused.status_code == 409 and refused.json()["code"] == "jobs_running"
+    finally:
+        gate.proceed.set()
+        wait(ctx, book_id)
+    assert client.delete(url(book_id, f"places/{pid}")).status_code == 200
+
+
+# ------------------------------------------------------ m6: accept-stale of an unknown subject
+
+
+@pytest.mark.parametrize("body", [{"target": "references/nobody"}, {"targets": ["references/nobody"]}])
+def test_accept_stale_of_an_unknown_subject_is_a_404(client, book_id, body):
+    refused = client.post(url(book_id, "accept-stale"), json=body)
+    assert refused.status_code == 404, refused.text
+    assert refused.json()["code"] == "not_found"
+
+
+def revisions(store, kind):
+    return [r["rev"] for r in store.list_revisions(kind)]
+
+
+class Gate:
+    """Holds the first picture of a run until the test opens it."""
+
+    def __init__(self, provider, monkeypatch):
+        self.started, self.proceed = threading.Event(), threading.Event()
+        real = provider.generate
+
+        def generate(request):
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+            return real(request)
+
+        monkeypatch.setattr(provider, "generate", generate)

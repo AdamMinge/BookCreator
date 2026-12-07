@@ -17,7 +17,7 @@ from typing import Any
 
 from bookcreator.core.models import Place
 from bookcreator.core.store import BookError
-from bookcreator.core.subjects import find_place, replace_subject, with_subject
+from bookcreator.core.subjects import find_place, replace_subject, usages, with_subject
 from bookcreator.services import NotFound, OpenBook, locked, photos, subjects
 from bookcreator.services import plan as plan_service
 from bookcreator.services.illustrations import reading_order, scene_name
@@ -79,10 +79,31 @@ def update_place(book: OpenBook, place_id: str, fields: dict[str, Any]) -> Place
 
 
 @locked
-def delete_place(book: OpenBook, place_id: str) -> None:
+def delete_place(book: OpenBook, place_id: str, *, from_story: bool = False) -> None:
     """Remove a place or thing and clear its state (`subjects.delete_subject`). Its images stay
-    in the folder; a beat, panel or picture that uses it blocks the removal (`subjects.InUse`)."""
-    find_place(book.store.spec, place_id)
+    in the folder; a beat, panel or picture that uses it blocks the removal (`subjects.InUse`).
+
+    Beat places come only from the story writer, and the Story step has no way to edit them. So
+    with `from_story` (the author said "Remove it from the story too"), a place that only story
+    beats name is first taken out of those beats: one story revision that drops this id and
+    changes no text. A picture the author ticked it for (or any other use) still blocks, with
+    the same refusal as without the option, and nothing is changed. Refused while the story or
+    the pages are being made, like every other writer of them."""
+    store = book.store
+    store.require_writable()
+    place = find_place(store.spec, place_id)
+    if from_story:
+        plan_service.require_no_live_run(book, "story")
+        plan_service.require_no_live_run(book, "plan")
+        where = usages(store, place_id)
+        if where and all(w.startswith("beat ") for w in where):
+            draft = store.current_story()
+            assert draft is not None  # a beat names it
+            draft = draft.model_copy(deep=True)
+            for beat in draft.beats:
+                beat.places = [p for p in beat.places if p != place_id]
+            subjects.require_no_live_run(book, place)  # before anything is changed
+            store.save_revision("story", draft)
     subjects.delete_subject(book, place_id)
 
 

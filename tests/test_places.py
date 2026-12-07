@@ -6,6 +6,7 @@ the characters use; these tests talk to the place entry points and to those seam
 
 import asyncio
 import io
+import threading
 from pathlib import Path
 
 import pytest
@@ -62,6 +63,7 @@ from bookcreator.images.prompts import place_design_request
 from bookcreator.services import Conflict, OpenBook, characters, places, subjects
 from bookcreator.services import plan as plan_service
 from bookcreator.services.plan_ids import carry_ids
+from bookcreator.services.settings_update import update_settings
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, new_book_spec
 from bookcreator.testing.fakes import VaryingImageProvider
@@ -706,3 +708,184 @@ def test_usages_count_places_and_panel_line_speakers(book):
     plan.pages[0].panels[0].lines = [Line(speaker="max", text="Hello")]
     store.save_revision("plan", plan)
     assert usages(store, "max") == ["picture ill-2", "picture ill-3", "panel pn1"]
+
+
+def revisions(store, kind):
+    return [r["rev"] for r in store.list_revisions(kind)]
+
+
+def name_in_beats(book, *beat_ids, extra=()):
+    """The story's beats `beat_ids` name the garden (and `extra` places); returns the draft."""
+    store = book.store
+    draft = store.current_story().model_copy(deep=True)
+    for beat in draft.beats:
+        if beat.id in beat_ids:
+            beat.places = ["garden", *extra]
+    store.save_revision("story", draft)
+    return draft
+
+
+# ------------------------------------------------------------------ I2: the story names it
+
+
+def test_delete_from_story_is_one_story_revision_that_drops_only_that_id_and_changes_no_text(book):
+    store = book.store
+    places.create_place(book, {"name": "Shed", "kind": "place"})
+    three_scenes(book)
+    name_in_beats(book, "b1", "b3", extra=("shed",))
+    before = store.current_story().model_copy(deep=True)
+    story_revs, plan_revs = revisions(store, "story"), revisions(store, "plan")
+
+    places.delete_place(book, "garden", from_story=True)
+
+    assert "garden" not in subject_ids(store.spec)
+    assert len(revisions(store, "story")) == len(story_revs) + 1  # exactly one
+    assert revisions(store, "plan") == plan_revs  # no picture named it: no plan revision
+    after = store.current_story()
+    assert [b.places for b in after.beats] == [["shed"], [], ["shed"]]
+    for was, now in zip(before.beats, after.beats):  # nothing but `places` differs
+        assert was.model_dump(exclude={"places"}) == now.model_dump(exclude={"places"})
+    assert after.outline == before.outline
+
+
+def test_delete_from_story_is_not_the_default(book):
+    store = book.store
+    three_scenes(book)
+    name_in_beats(book, "b1")
+    story_revs = revisions(store, "story")
+    with pytest.raises(Conflict) as refused:
+        places.delete_place(book, "garden")
+    assert refused.value.code == "in_use" and refused.value.usages == ["beat b1"]
+    assert "garden" in subject_ids(store.spec)
+    assert revisions(store, "story") == story_revs
+
+
+def test_delete_from_story_still_refuses_a_picture_or_line_the_author_chose(book):
+    store = book.store
+    three_scenes(book)
+    name_in_beats(book, "b1")
+    places.set_item_scenes(book, "garden", ["ill-2"])  # the author ticked it in Use in scenes
+    story_revs, plan_revs = revisions(store, "story"), revisions(store, "plan")
+    with pytest.raises(Conflict) as refused:
+        places.delete_place(book, "garden", from_story=True)
+    assert refused.value.code == "in_use"
+    assert refused.value.usages == ["picture ill-2", "beat b1"]
+    assert "garden" in subject_ids(store.spec)
+    assert revisions(store, "story") == story_revs and revisions(store, "plan") == plan_revs
+    assert store.current_story().beats[0].places == ["garden"]  # nothing was dropped
+
+
+def test_delete_from_story_with_nothing_using_it_just_deletes(book):
+    places.delete_place(book, "garden", from_story=True)
+    assert book.store.spec.places == []
+
+
+def test_delete_from_story_is_refused_while_the_story_or_the_pages_are_being_made(book, monkeypatch):
+    three_scenes(book)
+    name_in_beats(book, "b1")
+    for target in ("story", "plan"):
+        monkeypatch.setattr(
+            book.queue, "snapshot", lambda target=target: {"runs": [{"target": target, "state": "running"}]}
+        )
+        with pytest.raises(Conflict) as refused:
+            places.delete_place(book, "garden", from_story=True)
+        assert refused.value.code == "job_running"
+    assert book.store.current_story().beats[0].places == ["garden"]
+
+
+# --------------------------------------------------------- m1: a picture id is never reused
+
+
+def test_split_choose_merge_split_gives_the_new_picture_a_fresh_id(book):
+    store = book.store
+    n = store.spec.content_pages - 1
+    story_with(store, *(Beat(id=f"b{i}", action="a") for i in range(1, n + 2)))
+    pages = [Page(id="pg1", template="image_above_text",
+                  panels=[Panel(id="pn1", beat_ids=["b1", "b2"], illustration_id="ill-1-1")])]
+    pages += [Page(id=f"pg{i}", template="image_above_text",
+                   panels=[Panel(id=f"pn{i}", beat_ids=[f"b{i + 1}"], illustration_id=f"ill-{i}-1")])
+              for i in range(2, n + 1)]  # fmt: skip
+    pics = [Illustration(id=f"ill-{i}-1", description=f"Scene {i}", aspect_ratio=1.0) for i in range(1, n + 1)]
+    store.save_revision("plan", PagePlan(pages=pages, illustrations=pics))
+    original = {p.id for p in pics}
+
+    plan_service.split_page(book, "pg1")
+    first_copy = next(i.id for i in store.current_plan().illustrations if i.id not in original)
+    choose_picture(store, first_copy)
+    second = store.current_plan().pages[1].id
+    update_settings(book, {"content_pages": n})
+    plan_service.merge_pages(book, "pg1", second)
+    update_settings(book, {"content_pages": n + 1})
+    plan_service.split_page(book, "pg1")
+
+    plan = store.current_plan()
+    again = next(i.id for i in plan.illustrations if i.id not in original)
+    assert again != first_copy  # the first copy still has a version and a choice
+    assert store.selected(f"illustration/{again}") is None
+    panel_ids = [p.id for page in plan.pages for p in page.panels]
+    assert len(panel_ids) == len(set(panel_ids))
+
+
+# --------------------------------------------- m3: a subject with a live run is not removed
+
+
+class Gate:
+    """Holds the first picture of a run until the test opens it."""
+
+    def __init__(self, provider, monkeypatch):
+        self.started, self.proceed = threading.Event(), threading.Event()
+        real = provider.generate
+
+        def generate(request):
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+            return real(request)
+
+        monkeypatch.setattr(provider, "generate", generate)
+
+
+@pytest.mark.parametrize("subject_id,make,delete", [
+    ("garden", lambda book: places.generate_designs(book, "garden", 1), places.delete_place),
+    ("max", lambda book: characters.generate_designs(book, "max", 1), characters.delete_character),
+])  # fmt: skip
+def test_a_subject_is_not_removed_while_its_designs_are_being_made(book, monkeypatch, subject_id, make, delete):
+    gate = Gate(book.provider, monkeypatch)
+    asyncio.run(make(book))
+    assert gate.started.wait(WAIT)
+    try:
+        with pytest.raises(Conflict) as refused:
+            delete(book, subject_id)
+        assert refused.value.code == "jobs_running"
+        assert "being made" in refused.value.message and "Pause or cancel" in refused.value.message
+        assert subject_id in subject_ids(book.store.spec)
+    finally:
+        gate.proceed.set()
+    assert book.queue.wait_idle(WAIT)
+    delete(book, subject_id)  # nothing is running any more
+    assert subject_id not in subject_ids(book.store.spec)
+
+
+def test_a_paused_run_of_the_subject_also_blocks_the_removal(book, monkeypatch):
+    gate = Gate(book.provider, monkeypatch)
+    run_id = asyncio.run(places.generate_designs(book, "garden", 2))
+    assert gate.started.wait(WAIT)
+    book.queue.pause(run_id)
+    gate.proceed.set()
+    try:
+        with pytest.raises(Conflict) as refused:
+            places.delete_place(book, "garden")
+        assert refused.value.code == "jobs_running"
+    finally:
+        book.queue.resume(run_id)
+    assert book.queue.wait_idle(WAIT)
+
+
+def test_another_subjects_run_does_not_block_the_removal(book, monkeypatch):
+    gate = Gate(book.provider, monkeypatch)
+    asyncio.run(characters.generate_designs(book, "max", 1))
+    assert gate.started.wait(WAIT)
+    try:
+        places.delete_place(book, "garden")
+    finally:
+        gate.proceed.set()
+    assert book.queue.wait_idle(WAIT)

@@ -157,13 +157,31 @@ def require_unused(store: BookStore, subject: AnySubject) -> None:
         )
 
 
+_LIVE_RUN = ("pending", "running", "paused")
+
+
+def require_no_live_run(book: OpenBook, subject: AnySubject) -> None:
+    """Refuse (`Conflict("jobs_running")`) while a design or view run of `subject` is going, waiting
+    or paused: it would go on making pictures for a subject that is gone, into its folder."""
+    if book.queue is None:
+        return
+    target = run_target(subject)
+    if any(r["target"] == target and r["state"] in _LIVE_RUN for r in book.queue.snapshot()["runs"]):
+        raise Conflict(
+            "jobs_running",
+            f"Pictures of {subject.name} are being made right now. Pause or cancel them, then remove "
+            f"{subject.name}.",
+        )
+
+
 @locked
 def delete_subject(book: OpenBook, subject_id: str) -> None:
     """Remove a subject from the book and clear its state. Its images stay in the folder; a beat
-    or picture that uses it blocks the removal."""
+    or picture that uses it blocks the removal, and so does a live run of its designs or views."""
     store = book.store
     store.require_writable()
     subject = find_subject(store.spec, subject_id)
+    require_no_live_run(book, subject)
     require_unused(store, subject)
     store.save_spec(without_subject(store.spec, subject_id))
     delete_subject_state(store, subject_id)

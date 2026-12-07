@@ -27,7 +27,7 @@ from bookcreator.services.plan import (
     require_no_live_run,
     sync_text,
 )
-from bookcreator.services.plan_ids import carry_ids, used_plan_ids
+from bookcreator.services.plan_ids import carry_ids, used_ids
 from bookcreator.story import planner
 from bookcreator.text.base import TextError
 
@@ -181,19 +181,11 @@ async def write_story(book: OpenBook) -> str:
     return await _submit(book, "Story", "story", run, commit)
 
 
-def _used_ids(book: OpenBook) -> set[str]:
-    """Every picture and panel id any plan revision had, and every picture that has candidates."""
-    store = book.store
-    plans = [store.load_revision("plan", r["rev"]) for r in store.list_revisions("plan")]
-    targets = {c.target.removeprefix("illustration/") for c in store.all_candidates() if c.target.startswith("illustration/")}
-    return used_plan_ids([p for p in plans if isinstance(p, PagePlan)], targets)
-
-
 def _commit_generated_plan(book: OpenBook, plan: PagePlan) -> None:
     """A planned plan replaces the current one: pictures that tell the same part of the story
     keep their ids (so their versions and choices stay), and the pilot keeps the scenes still there."""
     state = book.store.state
-    plan = carry_ids(book.store.current_plan(), plan, _used_ids(book))
+    plan = carry_ids(book.store.current_plan(), plan, used_ids(book.store))
     book.store.save_revision("plan", follow_story(book, plan))
     still = {i.id for i in plan.illustrations}
     if any(i not in still for i in state.pilot_ids):
