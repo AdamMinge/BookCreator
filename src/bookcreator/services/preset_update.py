@@ -60,16 +60,18 @@ def update_token(kind: Kind, preset: BaseModel, current: BaseModel) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
 
 
-def _usable(store: BookStore) -> tuple[set[str], set[str]]:
-    """The characters whose references, and the illustrations whose chosen picture, can be used now."""
+def _usable(store: BookStore) -> tuple[set[str], set[str], set[str]]:
+    """The characters and the places and things whose approved looks, and the illustrations whose
+    chosen picture, can be used now."""
     characters = {c.id for c in store.spec.characters if references_status(store, c.id) in USABLE}
+    places = {p.id for p in store.spec.places if references_status(store, p.id) in USABLE}
     plan = store.current_plan()
     pictures = (
         {i.id for i in plan.illustrations if illustration_status(store, i.id) in USABLE}
         if plan is not None
         else set()
     )
-    return characters, pictures
+    return characters, places, pictures
 
 
 def _blocked(book: OpenBook, kind: Kind, preset: StylePreset | FormatPreset) -> str | None:
@@ -122,7 +124,7 @@ def update_from_preset(
         "blocked": None,
         "token": None,
         "applied": False,
-        "stale": {"characters": [], "illustrations": []},
+        "stale": {"characters": [], "places": [], "illustrations": []},
     }
     if preset is None:
         if not dry_run:
@@ -146,20 +148,24 @@ def update_from_preset(
 
     old_spec = store.spec
     new_spec = old_spec.model_copy(update={kind: preset})
-    before_characters, before_pictures = _usable(store)
+    before_characters, before_places, before_pictures = _usable(store)
     # The book as it would be, looked at through a throwaway copy of the store: `store.spec` is read
     # by other requests and by the picture jobs without the write lock, so it is never reassigned
     # for a look. (The copy shares everything but the spec, and is only read.)
     hypothetical = copy.copy(store)
     hypothetical.spec = new_spec
-    after_characters, after_pictures = _usable(hypothetical)
+    after_characters, after_places, after_pictures = _usable(hypothetical)
     plan = store.current_plan()
-    names = {c.id: c.name for c in old_spec.characters}
     answer["stale"] = {
         "characters": [
-            {"id": cid, "name": names.get(cid, cid)}
-            for cid in names
-            if cid in before_characters and cid not in after_characters
+            {"id": c.id, "name": c.name}
+            for c in old_spec.characters
+            if c.id in before_characters and c.id not in after_characters
+        ],
+        "places": [
+            {"id": p.id, "name": p.name}
+            for p in old_spec.places
+            if p.id in before_places and p.id not in after_places
         ],
         "illustrations": [
             {"id": i.id, "name": scene_name(plan, i)}

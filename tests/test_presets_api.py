@@ -338,14 +338,40 @@ def test_update_from_preset_reports_stale(client, ctx, made):
     assert "Changed prompt" in (store.root / "book.yaml").read_text(encoding="utf-8")
     # now the book matches its preset
     again = update(client, made, "style", True).json()
-    assert again["differs"] is False and again["stale"] == {"characters": [], "illustrations": []}
+    assert again["differs"] is False and again["stale"] == {"characters": [], "places": [], "illustrations": []}
+
+
+def test_update_from_preset_lists_the_places_and_things_whose_looks_go_stale(client, ctx, made):
+    store = ctx.open_books[made].store
+    for name, kind in (("Garden", "place"), ("Teddy", "thing"), ("Shed", "place")):
+        assert client.post(book_url(made, "places"), json={"name": name, "kind": kind}).status_code == 200
+    for pid in ("garden", "teddy"):  # Shed has no approved look: nothing to go out of date
+        store.state.references[pid] = ReferenceSet(
+            revision="r1", files={}, hashes={}, fingerprint=reference_inputs_fingerprint(store, pid)
+        )
+    store.save_state()
+    mine = listed(client, "style", "my-look")
+    client.put("/api/presets/style/my-look", json={**body_of(mine), "prompt": "Changed prompt"})
+
+    dry = update(client, made, "style", True).json()
+    assert dry["stale"]["places"] == [{"id": "garden", "name": "Garden"}, {"id": "teddy", "name": "Teddy"}]
+    assert [c["id"] for c in dry["stale"]["characters"]] == ["max"]
+    assert client.get(book_url(made)).json()["statuses"]["references"]["garden"] == "fresh"  # a dry run changes nothing
+
+    assert update(client, made, "style", False).json()["applied"] is True
+    after = client.get(book_url(made)).json()["statuses"]["references"]
+    assert (after["garden"], after["teddy"], after["shed"]) == ("stale", "stale", "missing")
+    assert update(client, made, "style", True).json()["stale"] == {"characters": [], "places": [], "illustrations": []}
+    # a format change makes no look stale
+    other = update(client, made, "format", True).json()
+    assert other["stale"]["places"] == []
 
 
 def test_updating_only_the_name_makes_nothing_stale(client, ctx, made):
     mine = listed(client, "style", "my-look")
     client.put("/api/presets/style/my-look", json={**body_of(mine), "name": "Renamed", "description": "New words"})
     answer = update(client, made, "style", True).json()
-    assert answer["differs"] is True and answer["stale"] == {"characters": [], "illustrations": []}
+    assert answer["differs"] is True and answer["stale"] == {"characters": [], "places": [], "illustrations": []}
     assert update(client, made, "style", False).status_code == 200
     assert set(client.get(book_url(made)).json()["statuses"]["illustrations"].values()) == {"fresh"}
 
