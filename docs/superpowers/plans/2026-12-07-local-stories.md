@@ -86,6 +86,71 @@
 - [ ] **Step 2:** For each, run the app's real outline → story → page plan (Tasks 2–3 prompts, through a `TextBackend` pointed at the engine with `format: "json"`) on two fixed books: a 12-page Polish picture book (a woman and her dog, genre Adventure, ages 5–7) and a 16-page English comic (genre Mystery, teen). Record: valid first answers, retries, length-target hit rate, total time, words/s, peak GPU memory, and a read-through note on story quality and dialogue (Polish grammar for Polish).
 - [ ] **Step 3:** Pick a default and 1–2 alternatives with labels (e.g. "faster", "better writing, slower"); record tags, sizes, recommended options (temperature, `think`), and the pass/fail against the local-only spec's Evaluation. Commit the script and the notes.
 
+### Task 4b: Pages grouped in code; the page plan asked in small parts (from the spike)
+
+The Task 4 spike found two problems. No model kept a comic's page count: it made 7, 39 or 59 pages for 16. The page plan of a 64-beat comic needs about 21K tokens.
+
+**Files:** `src/bookcreator/story/planner.py` (`generate_outline` beat count, `plan_pages`), tests in `tests/test_planner.py` and `tests/test_comics.py`, and `testing/fake_providers.py`.
+
+**Interfaces:** produces `group_beats(spec, beat_ids) -> list[list[list[str]]]`: pages → panels → beat ids, decided in code. `PLAN_CHUNK_PAGES = 4`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - **Comic outline size.**
+    - The comic outline prompt asks for about `round(content_pages × 2.5)` beats, clamped to the format's range (for example "about 40 beats (between 16 and 64)").
+    - An outline with a beat count outside the range is sent back with feedback naming the count.
+    - A picture-book outline with fewer beats than content pages is sent back.
+  - **`group_beats`.**
+    - It spreads beats over exactly `content_pages` pages in story order, every beat once.
+    - Comic pages hold between `panels_min` and `panels_max` panels, as evenly as possible, one beat per panel. When there are more beats than panels allow, a panel shows consecutive beats.
+    - Picture-book pages show one beat each, or consecutive beats when there are more beats than pages. Automatic plans make no spreads.
+  - **`plan_pages`.**
+    - It asks the model in parts of at most `PLAN_CHUNK_PAGES` pages.
+    - Each part gets its pages' fixed grouping.
+    - For each page the model chooses a `template` among those matching the page's panel count, and writes each picture (description, cast, places).
+    - Each part carries the previous picture's description for continuity.
+    - The covers come in a final small request.
+    - A rule error re-asks only that part.
+    - The whole plan still passes `validate_plan`.
+  - **Request size.** A 64-beat comic's largest page-plan request stays under 6K tokens, estimated at 4 characters per token.
+- [ ] **Step 2:** Run the tests; see them fail.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run the full check. Commit `feat(story): pages grouped in code and planned a few at a time`.
+
+### Task 4c: Writing fixes from the spike
+
+**Files:** `src/bookcreator/story/planner.py`, `src/bookcreator/core/models.py` (`Outline.voices: dict[str, str] = {}`), tests.
+
+- [ ] **Step 1: Write the failing tests:**
+  - **Voices.**
+    - The outline asks for one concrete voice note per declared character, for example "short, sarcastic, asks questions". These are stored in `Outline.voices`.
+    - Every story part uses a character's note in place of the generic voice line. An old outline without voices still works.
+  - **Real animals.** A character with `animal_body == "real"` is described in the characters block as making only animal sounds, never words. The story prompt says the same.
+  - **Arc labels.** The outline prompt says the arc labels stay in English. Turns are parsed by their `(bN)` ids whatever the label words are.
+  - **Undeclared speakers.**
+    - The outline and story prompts say that only declared characters speak.
+    - When the last try of a part fails only because of speakers who are not declared characters, those lines are dropped. Each such name is offered as a suggested new character. The story never fails for that alone.
+  - **Length targets.**
+    - Each beat's target is also given in sentences. Narration runs at about 13 words a sentence: "about 4–5 sentences (44–67 words)".
+    - A beat is sent back when it is under 70% of its low target. This replaces "under half".
+    - The comic range is 40–80% of the panel ceiling, instead of 60–90%.
+    - The 2–4 audience band gets 60% of the picture-book targets.
+- [ ] **Step 2:** Run the tests; see them fail.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run the full check. Commit `feat(story): voices, silent real animals and better length targets`.
+
+### Task 4d: Spike rerun on the fixed planner
+
+- [ ] Run `scripts/spike_story_models.py`:
+  - with `qwen3.5:9b` on both books;
+  - with Bielik v3.1 (`--format none`) on the Polish book at temperature 0.7 and at 0.3.
+- [ ] Record in the spike notes under "Rerun after Tasks 4b–4c":
+  - whether the comic now finishes;
+  - the length hit rate;
+  - the voices;
+  - whether the animals stay silent;
+  - Bielik's validity, time and Polish.
+- [ ] Confirm or change the pick. Commit the notes.
+
 ### Task 5: The "local" text provider and the story model choice
 
 **Files:**
@@ -97,6 +162,14 @@
 - [ ] **Step 1: Write the failing tests:** the local backend posts to the engine with the chosen tag, JSON format and streams progress; a story request while a picture batch runs waits for the queue's GPU gate or runs with `num_gpu: 0` (pick one per the local-only spec §1 and the queue's gate — the spec says CPU; if the queue already serialises text runs behind picture runs, keep that and show "Waiting for the pictures to finish" instead; record the choice); with the engine or story model not installed the Story step shows "Install the local AI engine and a story model in Settings" with a button to that section; Settings lists story models with Install/Remove, sizes and labels, and a "Story model" select of the installed ones.
 - [ ] **Step 2:** Run; see them fail.
 - [ ] **Step 3: Implement.**
+- **From the Task 4 spike** (see `docs/superpowers/notes/2026-12-07-story-model-spike.md`):
+  - **Story models.** Default `qwen3.5:9b`, "Qwen3.5 9B — recommended". Alternative `SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M`, "Bielik 11B — better Polish, slower".
+  - **Per-model options.** `json_mode` is off for Bielik, whose replies are parsed by `_extract_json`. Also temperature, top_p, `think: false`, and `num_ctx` (8192, or sized from the request up to 24576).
+  - **Engine errors.**
+    - A 500 "token repeat limit" is a retryable bad answer.
+    - A 400 (prompt longer than `num_ctx`, or samplers) and `done_reason: "length"` raise a clear error.
+  - **Stopping.** A stop check runs between `ask_json` attempts, so a cancelled run cannot overlap a new one on the engine.
+  - **Polish.** When a Polish book uses the default model, the Story step shows a hint: "For Polish, Bielik writes better Polish (slower)".
 - [ ] **Step 4:** Full check; screenshots of Settings and the Story step (not installed / installed / writing part 2 of 3) into `/tmp/claude-1000/s/169074202270/scratchpad/story-t5/`, looked at; commit `feat: stories are written by a local model in the app's engine`.
 
 ### Task 6: Remove paid providers (backend) and migrate old books
