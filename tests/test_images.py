@@ -850,10 +850,33 @@ def test_a_full_scene_prompt_stays_short(tmp_path):
         ("A cat 3 years old", "a cat"),
         ("A yellow duckling paddling about", "a yellow duckling"),  # an -ing noun is kept
         ("A lion king to his friends", "a lion king"),
+        # compound colours stay whole
+        ("A black and white cat with green eyes", "a black and white cat"),
+        ("A red and white rooster", "a red and white rooster"),
+        ("A brown and white dog", "a brown and white dog"),
+        ("A black and white spotted cow", "a white spotted cow"),  # at most 4 words, never "and ..."
+        ("A ginger or tabby kitten", "a ginger or tabby kitten"),
+        # no leading article, or a phrase that ends in no known noun: the first known word in looks
+        ("Golden retriever with a red collar", "a golden retriever"),
+        ("Fluffy, friendly, always muddy: a corgi with short legs", "a corgi"),
+        ("A cuddly fuzzball, really a guinea pig", "a guinea pig"),
+        ("A wonderful thing that is part dog", "a dog"),
+        ("A knightly young girl", "a knightly young girl"),  # a person word ends it
+        ("A glorp with three eyes", "a glorp"),  # nothing known anywhere: the phrase as found
     ],
 )
 def test_what_it_is_ends_at_the_noun_whatever_follows_it(looks, expected):
     assert what_it_is(Character(id="ruby", name="Ruby", kind="animal", looks=looks)) == expected
+
+
+def test_the_search_through_looks_finds_only_words_of_the_characters_kind():
+    def c(kind, looks):
+        return what_it_is(Character(id="pip", name="Pip", kind=kind, looks=looks))
+
+    assert c("animal", "A glorp that follows the girl everywhere") == "a glorp"
+    assert c("human", "A dreamer who loves her dog") == "a dreamer"
+    assert c("human", "Freckles and two braids, a girl of seven") == "a girl"
+    assert c("other", "Shiny metal, shaped like a dog") == "a dog"  # any kind for "other"
 
 
 def real_animal(looks, name="Pip", body="real"):
@@ -892,6 +915,10 @@ def test_the_real_animal_line_fits_the_animal():
     # the noun is found among the words, not only at the end
     assert "paws" in body_line_of(real_animal("A golden retriever with a red collar"))
     assert body_line_of(real_animal("A green parrot", body="storybook")) == ""
+    cat = real_animal("A black and white cat")
+    assert body_line_of(cat).startswith("Pip is a real black and white cat: on four legs, with a cat's")
+    assert four_legged(cat)
+    assert "a guinea pig's head, body and paws" in body_line_of(real_animal("A brown guinea pig"))
 
 
 def test_four_legged_is_true_only_for_a_real_animal_of_a_four_legged_kind():

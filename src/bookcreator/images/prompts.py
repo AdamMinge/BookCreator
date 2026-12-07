@@ -71,12 +71,57 @@ def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
 # ------------------------------------------------------- what a character is
 
 _KIND_NOUNS = {"human": "a person", "animal": "an animal"}
+# How a real animal's body is drawn, by a word of what it is: on four legs with paws or hooves,
+# a bird, a fish or sea animal, or legless. Any other animal gets a line without a leg count.
+# Two-word entries ("golden retriever") are names of their own and win over their last word.
+_BODIES: dict[str, str] = {
+    **dict.fromkeys(
+        "dog puppy pup hound retriever terrier poodle labrador spaniel collie shepherd beagle "
+        "dachshund husky pug corgi bulldog dalmatian cat kitten kitty fox wolf bear cub rabbit "
+        "bunny hare mouse rat hamster squirrel hedgehog chipmunk raccoon badger otter beaver mole "
+        "skunk ferret weasel lion tiger leopard cheetah panther elephant rhino rhinoceros hippo "
+        "hippopotamus panda koala".split()
+        + ["golden retriever", "labrador retriever", "german shepherd", "border collie",
+           "guinea pig", "polar bear", "grizzly bear"],  # fmt: skip
+        "paws",
+    ),
+    **dict.fromkeys(
+        "horse pony foal donkey mule zebra cow calf bull ox goat sheep lamb ram pig piglet deer "
+        "fawn reindeer moose elk camel llama alpaca giraffe unicorn antelope gazelle buffalo "
+        "bison".split(),
+        "hooves",
+    ),
+    **dict.fromkeys(
+        "bird parrot owl chicken chick hen rooster duck duckling goose gosling robin eagle penguin "
+        "swan pigeon dove sparrow crow raven magpie flamingo peacock stork heron hawk falcon "
+        "budgie canary toucan woodpecker starling seagull gull turkey ostrich".split(),
+        "bird",
+    ),
+    **dict.fromkeys(
+        "fish goldfish shark dolphin whale seahorse salmon trout carp koi clownfish".split(),
+        "fish",
+    ),
+    **dict.fromkeys("snake serpent worm earthworm slug snail".split(), "legless"),
+}
+# Words that name a person (or a person-like figure), which end a "what it is" phrase well.
+_PERSONS = frozenset(
+    "person people girl boy woman man child kid baby toddler teenager teen lady gentleman "
+    "grandma grandpa grandmother grandfather granny grandad mother mum mom father dad aunt uncle "
+    "sister brother daughter son princess prince queen king knight wizard witch pirate fairy "
+    "elf student teacher".split()
+)
+# Colour and pattern words: "black and white", "ginger or tabby" do not end the phrase.
+_COLOURS = frozenset(
+    "black white brown grey gray golden gold red orange yellow green blue purple pink tan cream "
+    "ginger silver beige chestnut tawny tabby spotted striped speckled dappled dark light pale "
+    "sandy fawn".split()
+)
 # Where the "what it is" part of `looks` ends: a punctuation mark, or a word that starts the
-# details ("A golden retriever dog | with a soft golden coat"). A word with a digit and a word
-# in -ing ("holding", "sitting") end it too; see `what_it_is`.
+# details ("A golden retriever dog | with a soft golden coat"). "and"/"or" (unless between
+# colours), a word with a digit and a word in -ing ("holding") end it too; see `what_it_is`.
 _WHAT_ENDS = re.compile(
     r"[,.;:!?()\[\]\u2013\u2014]| - |\s(?:with|without|who|that|which|whose|wearing|dressed|in|"
-    r"on|of|having|named|called|from|and|or|but|about|aged|like|to|for|at|by|plus|while|as|"
+    r"on|of|having|named|called|from|but|about|aged|like|to|for|at|by|plus|while|as|"
     r"near|under|over)\b",
     re.IGNORECASE,
 )
@@ -98,45 +143,97 @@ def _article(word: str) -> str:
     return "an" if word[:1].lower() in "aeiou" else "a"
 
 
-def what_it_is(character: Character) -> str:
-    """A short noun phrase for what `character` is: "a golden retriever dog", "a girl".
+def _last_part(word: str) -> str:
+    """The word that counts in a hyphenated one ("red-haired" -> "haired")."""
+    return word.rsplit("-", 1)[-1]
 
-    Read from the first words of `looks`, which by design starts by saying what it is ("A young
-    golden retriever dog with ..."): an optional leading "<name> is " or "<name>, " is skipped;
-    the text must then start with "a", "an" or "the" (anything else says nothing reliable about
-    what it is); it is cut at the first punctuation mark, detail or joining word (with, who,
-    that, wearing, in, of, and, or, about, aged, like, to, ...), word with a digit, or word in
-    -ing after the first (except nouns such as "duckling"); leading words of age, size or mood
-    (young, little, cheerful, "seven-year-old", ...) are dropped; and at most the last 4 words
-    are kept. The article is kept when nothing was dropped
-    ("a unicorn"), else chosen by the first letter. Without a usable `looks`: "a person" for a
-    human, "an animal" for an animal, "a character" otherwise."""
-    fallback = _KIND_NOUNS.get(character.kind, "a character")
-    text = " ".join(character.looks.split())
-    if character.name:
-        text = re.sub(rf"^{re.escape(character.name)}(?:\s+is|,)\s+", "", text, flags=re.I)
+
+def _known(word: str) -> bool:
+    return _last_part(word) in _BODIES or _last_part(word) in _PERSONS
+
+
+def _phrase(text: str) -> tuple[str, list[str], bool] | None:
+    """(article, words, changed) of the "what it is" phrase at the start of `text`, or None when
+    `text` does not start with "a", "an" or "the"."""
     article, _, rest = text.partition(" ")
     article = article.lower()
     if article not in ("a", "an", "the"):
-        return fallback
-    words = []
-    for word in _WHAT_ENDS.split(rest, maxsplit=1)[0].lower().split():
+        return None
+    head = _WHAT_ENDS.split(rest, maxsplit=1)[0].lower().split()
+    words: list[str] = []
+    for i, word in enumerate(head):
         ages = word.endswith(("-old", "-aged"))  # "seven-year-old", dropped below
         if any(ch.isdigit() for ch in word) and not ages:
             break  # "A boy aged 7", "A cat 3 years old"
         if words and word.endswith("ing") and word not in _ING_NOUNS:
             break  # "A brown bear holding a honey pot"
+        if word in ("and", "or"):
+            following = head[i + 1] if i + 1 < len(head) else ""
+            if not (words and words[-1] in _COLOURS and following in _COLOURS):
+                break  # "A golden retriever dog and Wika's best friend"
         words.append(word)
     kept = list(words)
     while kept and (kept[0] in _NOT_WHAT or kept[0].endswith(("-old", "-aged"))):
         kept.pop(0)
     kept = kept[-_WHAT_WORDS:]
-    if not kept:
-        return fallback
-    if kept != words or article == "the":
-        article = _article(kept[0])
-    return f"{article} {' '.join(kept)}"
+    while kept and kept[0] in ("and", "or"):
+        kept.pop(0)  # "black and white spotted cow" -> "white spotted cow", never "and ..."
+    return article, kept, kept != words
 
+
+def _first_known(text: str, kind: str) -> str:
+    """The first species (for an animal) or person word (for a human) named anywhere in `text`
+    ("golden retriever", "corgi", "girl"; either for any other kind), or ""."""
+    species, persons = kind != "human", kind != "animal"
+    words = [w.removesuffix("'s") for w in re.findall(r"[a-z]+(?:[-'][a-z]+)*", text.lower())]
+    for i, word in enumerate(words):
+        pair = f"{word} {words[i + 1]}" if i + 1 < len(words) else ""
+        if species and pair in _BODIES:
+            return pair
+        if (species and word in _BODIES) or (persons and word in _PERSONS):
+            return word
+    return ""
+
+
+def what_it_is(character: Character) -> str:
+    """A short noun phrase for what `character` is: "a golden retriever dog", "a girl".
+
+    Read from `looks`, which by design starts by saying what it is ("A young golden retriever
+    dog with ..."):
+
+    1. an optional leading "<name> is " or "<name>, " is skipped;
+    2. if the text starts with "a", "an" or "the", the phrase after it is cut at the first
+       punctuation mark, detail or joining word (with, who, that, wearing, in, of, about, aged,
+       like, to, ...; "and"/"or" only when not between two colours: "black and white" stays),
+       word with a digit, or word in -ing after the first (except nouns such as "duckling");
+       leading words of age, size or mood (young, little, cheerful, "seven-year-old", ...) are
+       dropped; at most the last 4 words are kept;
+    3. that phrase is the answer when it ends in a known noun: a species in `_BODIES` or a
+       person word (girl, woman, grandpa, ...);
+    4. otherwise the first known species (for an animal) or person word (for a human; either
+       for "other") anywhere in `looks` is ("Golden retriever with a red collar" -> "a golden
+       retriever"; a two-word entry keeps both words);
+    5. otherwise the phrase from 2 as it is ("a glorp"), else by kind: "a person" for a human,
+       "an animal" for an animal, "a character" otherwise.
+
+    The article is kept when nothing was dropped ("a unicorn"), else chosen by the first letter."""
+    fallback = _KIND_NOUNS.get(character.kind, "a character")
+    text = " ".join(character.looks.split())
+    if character.name:
+        text = re.sub(rf"^{re.escape(character.name)}(?:\s+is|,)\s+", "", text, flags=re.I)
+    phrase = _phrase(text)
+    answer = ""
+    if phrase and phrase[1]:
+        article, kept, changed = phrase
+        if changed or article == "the":
+            article = _article(kept[0])
+        answer = f"{article} {' '.join(kept)}"
+        if _known(kept[-1]):
+            return answer
+    known = _first_known(text, character.kind)
+    if known:
+        return f"{_article(known)} {known}"
+    return answer or fallback
 
 def _bare(what: str) -> str:
     """`what` without its article: "golden retriever dog"."""
@@ -161,44 +258,18 @@ def _real_animal(character: Character) -> bool:
     return character.kind == "animal" and character.animal_body == "real"
 
 
-# How a real animal's body is drawn, by a word of what it is: on four legs with paws or hooves,
-# a bird, a fish or sea animal, or legless. Any other animal gets a line without a leg count.
-_BODIES: dict[str, str] = {
-    **dict.fromkeys(
-        "dog puppy pup hound retriever terrier poodle labrador spaniel collie shepherd beagle "
-        "dachshund husky pug corgi bulldog dalmatian cat kitten kitty fox wolf bear cub rabbit "
-        "bunny hare mouse rat hamster squirrel hedgehog chipmunk raccoon badger otter beaver mole "
-        "skunk ferret weasel lion tiger leopard cheetah panther elephant rhino rhinoceros hippo "
-        "hippopotamus panda koala".split(),
-        "paws",
-    ),
-    **dict.fromkeys(
-        "horse pony foal donkey mule zebra cow calf bull ox goat sheep lamb ram pig piglet deer "
-        "fawn reindeer moose elk camel llama alpaca giraffe unicorn antelope gazelle buffalo "
-        "bison".split(),
-        "hooves",
-    ),
-    **dict.fromkeys(
-        "bird parrot owl chicken chick hen rooster duck duckling goose gosling robin eagle penguin "
-        "swan pigeon dove sparrow crow raven magpie flamingo peacock stork heron hawk falcon "
-        "budgie canary toucan woodpecker starling seagull gull turkey ostrich".split(),
-        "bird",
-    ),
-    **dict.fromkeys(
-        "fish goldfish shark dolphin whale seahorse salmon trout carp koi clownfish".split(),
-        "fish",
-    ),
-    **dict.fromkeys("snake serpent worm earthworm slug snail".split(), "legless"),
-}
 
 
 def _body(character: Character) -> tuple[str, str]:
-    """(kind of body, its word) for what the character is: the last word of `what_it_is` found
-    in `_BODIES` (the noun comes last: "golden retriever dog"), or ("", "") if none is."""
-    for word in reversed(_bare(what_it_is(character)).split()):
-        word = word.rsplit("-", 1)[-1]
-        if word in _BODIES:
-            return _BODIES[word], word
+    """(kind of body, its word) for what the character is: the last entry of `_BODIES` among the
+    words of `what_it_is` (the noun comes last: "golden retriever dog"; a two-word entry such as
+    "guinea pig" wins over its last word), or ("", "") if there is none."""
+    words = [_last_part(w) for w in _bare(what_it_is(character)).split()]
+    for i in reversed(range(len(words))):
+        pair = f"{words[i - 1]} {words[i]}" if i else ""
+        for entry in (pair, words[i]):
+            if entry in _BODIES:
+                return _BODIES[entry], entry
     return "", ""
 
 
