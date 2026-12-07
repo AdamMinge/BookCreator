@@ -82,6 +82,15 @@ def _subject_list(key: str) -> str:
     return "cast" if key.startswith("cast:") else "places"
 
 
+def _parts_by_subject(entries: list[dict], key: str, prefix: str) -> dict[str, str]:
+    """One hash per distinct subject of a picture ("cast:<id>" or "place:<id>"), over all the
+    entries that name it (a character may be in the cast twice, in two outfits)."""
+    grouped: dict[str, list[dict]] = {}
+    for entry in entries:
+        grouped.setdefault(entry[key], []).append(entry)
+    return {f"{prefix}:{subject_id}": fingerprint(group) for subject_id, group in grouped.items()}
+
+
 def _join(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
 
@@ -133,6 +142,10 @@ class StalenessView:
         except (OSError, BookError):
             return "missing"
 
+    def photo_hashes(self, rels: list[str]) -> list[str]:
+        """The hashes of the photos in use, sorted: what a change of photos is judged by."""
+        return sorted(self.photo_hash(rel) for rel in rels)
+
     # ----------------------------------------------------------------------- references
 
     def reference_inputs(self, subject: AnySubject, provider: str | None = None) -> dict:
@@ -157,7 +170,7 @@ class StalenessView:
             "default_outfit": character.default_outfit,  # the references show this outfit
             # only photos that are really used count, and so does the fact that they are used
             "photos_used": bool(photos),
-            "photos": sorted(self.photo_hash(rel) for rel in photos),
+            "photos": self.photo_hashes(photos),
             "style": style_image_fields(spec.style),
         }
 
@@ -168,7 +181,7 @@ class StalenessView:
             "description": place.description,
             "kind": place.kind,  # a place and a thing are drawn differently
             "photos_used": bool(photos),
-            "photos": sorted(self.photo_hash(rel) for rel in photos),
+            "photos": self.photo_hashes(photos),
             "style": style_image_fields(spec.style),
         }
 
@@ -247,45 +260,42 @@ class StalenessView:
 
     # ------------------------------------------------------------------- illustrations
 
-    def _cast_inputs(self, character_id: str, outfit: str) -> dict:
+    def _subject_inputs(self, subject: AnySubject, entry: dict, details: dict) -> dict:
+        """What a picture is made from, for one character, place or thing in it: `entry` leads
+        (its id key), then `details` (what differs by type), then the photos in use (they shape
+        the references, so a change of them stales the scenes too) and the approved reference
+        hashes."""
         store = self.store
-        try:
-            character = find_character(store.spec, character_id)
-        except NotFound:
-            return {"character": character_id, "missing": True}
-        references = store.state.references.get(character_id)
+        references = store.state.references.get(subject.id)
+        photos = photo_paths_used(store.spec, subject, recorded_provider(store, subject.id))
         return {
-            "character": character_id,
-            "description": character.description,
-            "outfit": character.outfits.get(outfit),
-            # photos shape the references, so a change of the photos in use stales the scenes too
-            "photos": sorted(
-                self.photo_hash(rel)
-                for rel in photo_paths_used(
-                    store.spec, character, recorded_provider(store, character_id)
-                )
-            ),
+            **entry,
+            **details,
+            "photos": self.photo_hashes(photos),
             "references": references.hashes if references else None,
         }
 
-    def _place_inputs(self, place_id: str) -> dict:
-        store = self.store
+    def _cast_inputs(self, character_id: str, outfit: str) -> dict:
         try:
-            place = find_place(store.spec, place_id)
+            character = find_character(self.store.spec, character_id)
+        except NotFound:
+            return {"character": character_id, "missing": True}
+        return self._subject_inputs(
+            character,
+            {"character": character_id},
+            {"description": character.description, "outfit": character.outfits.get(outfit)},
+        )
+
+    def _place_inputs(self, place_id: str) -> dict:
+        try:
+            place = find_place(self.store.spec, place_id)
         except NotFound:
             return {"place": place_id, "missing": True}
-        references = store.state.references.get(place_id)
-        return {
-            "place": place_id,
-            "description": place.description,
-            "kind": place.kind,
-            # photos shape the look, so a change of the photos in use stales the scenes too
-            "photos": sorted(
-                self.photo_hash(rel)
-                for rel in photo_paths_used(store.spec, place, recorded_provider(store, place_id))
-            ),
-            "references": references.hashes if references else None,
-        }
+        return self._subject_inputs(
+            place,
+            {"place": place_id},
+            {"description": place.description, "kind": place.kind},
+        )
 
     def _illustration_inputs(self, illustration_id: str) -> dict:
         illustration = self.illustration(illustration_id)
@@ -320,18 +330,10 @@ class StalenessView:
         cast = inputs.pop("cast")
         places = inputs.pop("places", None)
         parts = {key: fingerprint(value) for key, value in inputs.items()}
-        by_character: dict[str, list] = {}
-        for entry in cast:
-            by_character.setdefault(entry["character"], []).append(entry)
-        for character_id, entries in by_character.items():
-            parts[f"cast:{character_id}"] = fingerprint(entries)
+        parts.update(_parts_by_subject(cast, "character", "cast"))
         parts["cast"] = fingerprint([e["character"] for e in cast])  # who is in it, and in what order
         if places is not None:
-            by_place: dict[str, list] = {}
-            for entry in places:
-                by_place.setdefault(entry["place"], []).append(entry)
-            for place_id, entries in by_place.items():
-                parts[f"place:{place_id}"] = fingerprint(entries)
+            parts.update(_parts_by_subject(places, "place", "place"))
             parts["places"] = fingerprint([e["place"] for e in places])  # which, in what order
         return parts
 
