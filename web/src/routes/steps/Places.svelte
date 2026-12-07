@@ -55,11 +55,6 @@
   </StepHeader>
 
   <div class="add card">
-    <fieldset class="kinds">
-      <legend class="visually-hidden">Kind</legend>
-      <label class="radio"><input type="radio" name="new-kind" value="place" bind:group={newKind} disabled={readOnly} /> Place</label>
-      <label class="radio"><input type="radio" name="new-kind" value="thing" bind:group={newKind} disabled={readOnly} /> Thing</label>
-    </fieldset>
     <label for="new-place">New place or thing</label>
     <input
       id="new-place"
@@ -70,6 +65,11 @@
       placeholder={newKind === 'thing' ? 'Teddy' : "Grandma's garden"}
       onkeydown={(e) => e.key === 'Enter' && add()}
     />
+    <fieldset class="kinds">
+      <legend class="visually-hidden">Kind</legend>
+      <label class="radio"><input type="radio" name="new-kind" value="place" bind:group={newKind} disabled={readOnly} /> Place</label>
+      <label class="radio"><input type="radio" name="new-kind" value="thing" bind:group={newKind} disabled={readOnly} /> Thing</label>
+    </fieldset>
     <button type="button" class="btn" disabled={readOnly || act.working || !newName.trim()} onclick={add}>Add</button>
   </div>
 

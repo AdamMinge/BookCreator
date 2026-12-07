@@ -336,7 +336,8 @@
         </div>
       {/if}
       {#if places.length > 0}
-        <div class="things" role="group" aria-label="Places and things">
+        <div class="things" role="group" aria-labelledby="things-{info.id}">
+          <span id="things-{info.id}" class="muted label">Places and things</span>
           {#each places as place (place.id)}
             <button type="button" class="chip" aria-pressed={placeIds.includes(place.id)} onclick={() => togglePlace(place.id)}>
               {place.name}
@@ -454,6 +455,10 @@
     flex-wrap: wrap;
     gap: var(--space-2);
     padding-top: var(--space-1);
+  }
+  .things .label {
+    font-size: 0.85rem;
+    flex-basis: 100%;
   }
   .chip {
     padding: 0.3rem 0.8rem;
