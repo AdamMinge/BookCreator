@@ -211,7 +211,6 @@
 
 <style>
   .library {
-    margin-inline: auto;
     padding: 2rem 2rem 3rem;
     display: grid;
     gap: 1.5rem;

@@ -237,6 +237,20 @@ describe('Book, answers that steps hand up', () => {
     })
   })
 
+  it('keeps a gap of 1rem under the read-only banner, inside the column', async () => {
+    // jsdom lays nothing out: the banner is a block in the column, so the gap is its own margin
+    serve(makePayload({ read_only: true }))
+    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    const banner = await screen.findByText(/open read-only because another BookCreator window/)
+    expect(banner.closest('.step-column')).not.toBeNull()
+    expect(banner).toHaveClass('read-only')
+    const source = readFileSync(resolve(process.cwd(), 'src/routes/Book.svelte'), 'utf8')
+    const margin = /\.read-only\s*\{([^}]*)\}/.exec(source)?.[1] ?? ''
+    expect(Number(/margin-bottom:\s*([\d.]+)rem/.exec(margin)?.[1])).toBeGreaterThanOrEqual(1)
+    // .main holds the one column: no grid gap left over
+    expect(/\.main\s*\{([^}]*)\}/.exec(source)?.[1]).not.toMatch(/display:\s*grid|gap:/)
+  })
+
   it('scrolls a focused control clear of the sticky footer', () => {
     // jsdom does not lay anything out: the stylesheet says it. The footer is about 4.5rem tall (more
     // with a result under its buttons); the scroll container leaves at least that much room.

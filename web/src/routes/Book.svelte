@@ -143,7 +143,7 @@
     <main class="main">
       <div class="step-column" class:wide>
         {#if book.read_only}
-          <div class="banner warning" role="status">
+          <div class="banner warning read-only" role="status">
             This book is open read-only because another BookCreator window has it open. Close it there to make changes here.
           </div>
         {/if}
@@ -270,9 +270,10 @@
        of it, not left under it (WCAG 2.4.11). A little more than the footer's height. */
     scroll-padding-bottom: 7rem;
     padding: 1rem var(--gutter) 0;
-    display: grid;
-    gap: 1rem;
-    align-content: start;
+  }
+  /* the banner sits in the column, above the step: the space the old grid gap gave it */
+  .read-only {
+    margin-bottom: 1rem;
   }
   .bottom {
     grid-column: 2;

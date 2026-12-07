@@ -48,6 +48,13 @@ describe('page widths', () => {
     },
   )
 
+  it.each(['routes/Library.svelte', 'routes/NewBook.svelte', 'routes/PresetEditor.svelte', 'routes/Settings.svelte'])(
+    '%s leaves the centring to .step-column',
+    (path) => {
+      expect(read(path)).not.toMatch(/margin-inline:\s*auto/)
+    },
+  )
+
   it('puts the library in the wide column', () => {
     expect(read('routes/Library.svelte')).toMatch(/<section class="library step-column wide"/)
   })

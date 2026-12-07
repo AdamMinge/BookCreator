@@ -535,7 +535,6 @@
 
 <style>
   .presets {
-    margin-inline: auto;
     padding: 1.5rem 2rem 3rem;
     display: grid;
     gap: 1.25rem;
