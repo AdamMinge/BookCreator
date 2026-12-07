@@ -1,5 +1,7 @@
 # Story model spike (local stories, Task 4), 2026-12-07
 
+**Update after Tasks 4b–4c: see "Rerun after Tasks 4b–4c" at the end.** Qwen3.5 9B now finishes both books (28 of 28 first answers valid; 4.3 and 9.5 minutes). Bielik is withdrawn as the alternative because it cannot write the page plan without JSON mode.
+
 **Result: no candidate passes all three criteria.** The pick is **Qwen3.5 9B** (`qwen3.5:9b`) as
 the default. It passes two criteria on the 12-page Polish picture book: 15 of 15 first answers
 valid over three runs, and the whole book in 2.6 to 3.5 minutes. It fails the third: its Polish
@@ -318,3 +320,122 @@ uv run python scripts/spike_story_models.py run --model qwen3.5:9b --book en --n
 
 `--suffix` needs `=` when its value starts with `-`. The script starts the engine itself (from
 `--cache`, default `~/.cache/bookcreator-t6`) and stops it at the end of each run.
+
+## Rerun after Tasks 4b–4c (2026-12-07, HEAD 5818729)
+
+The rerun used the fixed planner:
+
+- comic outlines of about 2.5 beats a page, with the count checked;
+- `group_beats` and the page plan in parts of 4 pages, then the covers;
+- voice notes from the outline;
+- real animals make sounds only;
+- arc labels stay in English;
+- undeclared speakers are dropped on the last try;
+- targets are given in sentences, with a re-ask below 70% of the low target;
+- comic beats are 40–80% of the panel ceiling.
+
+The engine, cache and options are the same as above. Qwen3.5 9B ran with `num_ctx` 8192,
+`think: false`, JSON mode, temperature 0.7 and top_p 0.9. Bielik ran with `--format none`. The GPU
+was free for every run (41 MiB; no other program on it).
+
+Script changes:
+
+- the `ask_json` wrapper passes `rescue` through and records whether it was used;
+- the plan parts get a progress callback, so each `plan n/N` request is counted;
+- `story.txt` lists the outline's voice notes.
+
+Results are in `/tmp/claude-1000/s/169074202270/scratchpad/story-spike/rerun/`.
+
+| Run | End to end | Valid first answers (plan parts) | Retries | Length re-asks | Beats in target | Total time | Tokens/s | Peak card | Largest prompt, story / plan part (with answer) |
+|---|---|---|---|---|---|---|---|---|---|
+| qwen3.5:9b, Polish book | **yes** | **8/8** (plan 4/4) | 0 | 3 | 0/12 (all under; 401 words, about 33 a beat against 44–67) | **258 s** | 41.9 | 6535 MiB | 3408 (4.4K) / 1809 (2.8K) |
+| qwen3.5:9b, English comic | **yes**: 40 beats, 16 pages of `comic_2`/`comic_3`, 5 plan parts | **20/20** (plan 5/5) | 1 (inside a length re-ask) | 8 | 10/40 (30 under, 0 over; 26–53 words) | **572 s** (outline 52 s, story 362 s, plan 159 s) | 41.8 | 6535 MiB | 3818 (4.4K) / 2345 (4.0K) |
+| Bielik v3.1, Polish, temperature 0.7 | **no**: plan part 2 failed 3 times | 4/6 (plan 0/2) | 4 | 2 | 1/12 | 468 s when it failed | 15.6 | 6809 MiB | 4586 (5.3K) / 3202 (3.7K) |
+| Bielik v3.1, Polish, temperature 0.3 | **no**: plan part 3 failed 3 times | 5/7 (plan 1/3) | 5 | 3 | 0/12 | 646 s when it failed | 15.3 | 6811 MiB | 4704 (5.5K) / 3027 (3.7K) |
+
+**Context.** 8192 is now enough everywhere. The largest request with its answer was 5.5K tokens
+(a Bielik story part). With Qwen3.5 it was 4.4K. A comic plan part was 2.3K in and 1.7K out, about
+4.0K in all, close to the 4.25K estimated for a 64-beat plan part.
+
+**Qwen3.5 9B, English comic: finishes now, in 9.5 minutes.**
+
+- The voice notes are concrete:
+  - maya: "Short, punchy sentences; uses rhetorical questions; avoids admitting uncertainty…"
+  - leo: "Longer, measured sentences; uses technical terms quietly…"
+  - mr-harlow: "Formal, slightly archaic phrasing; uses nautical metaphors…"
+- The voices follow the notes:
+  - Maya: "Third flash already? This is ridiculous." / "Is this just a broken machine acting up?"
+  - Leo: "It's not random noise, Maya. The timing is exact."
+  - Harlow: "I must reach the apex now." / "I've held the beam steady in worse gales."
+- The comic is thinner than in the first spike. Most beats carry 2 lines of about 20 words, and
+  several late beats have a single line and no caption (b28–b30). There are 86 lines over 40
+  beats, against 201 over 64 before.
+- The plot has holes. The flashes "spell 'Leo'!" and nothing comes of it. Leo asks "That's my
+  name? Not a prank?"
+- It is still not naive: a lost diver's family code, a red herring, and a keeper who guides a
+  ship in.
+
+**Qwen3.5 9B, Polish book: finishes, but the Polish is no better.**
+
+- The dog keeps to sounds almost everywhere ("Woof! Woof! Grrr!", "Hau... hau..."). There are
+  two slips: "Hau! W dół! Tam!" has words, and "Hrrrff... grumble..." is English.
+- Pestka has no voice note, by design: no notes for real animals. Ola's note is concrete: "Mówi
+  krótko i pewnie, używa słów takich jak 'już', 'teraz' i 'musimy'…". Her lines follow it:
+  "Teraz! Patrz Pestka – tam jest ono! Musimy iść dalej!"
+- Errors as before:
+  - "ze swoim psiem Pestką", "chmury zagrzążają", "szlak stawa się"
+  - "niebo robi się ciemne jak obszar", "Jest tu nikogo!", "ucha mi się duszą"
+  - "chwyci", "liznie"
+  - the dog wears boots: "Buty Pestki"
+- A planning word leaked into the text: "zapach wilgoci, który czuł pies w beatcie b3".
+- The narration repeats the (now longer) outline summaries almost word for word.
+- The story is concrete and has a setup that pays off (a stone from grandpa as a waymark), but
+  it is thinner than in run 1.
+
+**Length targets.** All misses are still short, even after the re-ask at 70%: 3 of 3 Polish parts
+and 8 of 14 comic parts were sent back. The second answers were barely longer, and the planner
+keeps them. Polish beats run about 33 words against 44–67. Comic beats run about 21 words against
+26–53.
+
+**Bielik v3.1.** Its story and Polish:
+
+| | Temperature 0.7 | Temperature 0.3 |
+|---|---|---|
+| Story validity | 4 of 4 first answers valid | 4 of 4 first answers valid (one length re-ask failed and its first answer was kept) |
+| Undeclared speakers | none | none |
+| Polish | clean and natural ("Ola czuje, jak strach zaczyna ją ogarniać, gdy stoją w ciemnej jaskini") | clean, except that Pestka's gender drifts ("Pestka drepcze obok, gotowy", "jakby chciał powiedzieć") |
+| The dog's lines | stage directions written as lines ("pestka: Ostrzegawcze szczeknięcie i warczenie"): they would become speech bubbles of description | sounds only ("pestka: Hau! Hau!") |
+| Story | flat and preachy; out of order: they reach the lake in b8, then decide to follow Pestka in b9 | flat and moralising ("Nie warto ryzykować", "współpraca i wzajemne zaufanie pozwoliły im…") |
+| Ending | they reach the lake | the lake is never found: an honest but limp ending |
+
+It is still slow: 15 tokens/s, and 8–11 minutes before the plan.
+
+**Without JSON mode Bielik cannot write the multi-page plan parts.** It answers with one page
+where four are asked. Or it closes the `pages` list too early (`…}]}}, {"page": 10, …`), and the
+parser then finds a one-page object or no list. This happened in 5 of 5 failed plan answers, at
+both temperatures.
+
+### The pick, after the rerun
+
+**Confirmed: Qwen3.5 9B (`qwen3.5:9b`) is the default.**
+
+- It now produces both books end to end.
+- It got 28 of 28 first answers valid, plan parts included.
+- The Polish picture book takes 4.3 minutes and the 16-page comic 9.5 minutes. Both are under the
+  15-minute limit.
+- It stays fully on the GPU at `num_ctx` 8192 (6.5 GB on the card).
+- Polish grammar still **fails**.
+
+**Changed: Bielik 11B v3.1 is withdrawn as the alternative.** Its Polish is still the best. But
+with JSON mode impossible in this engine, it cannot produce the page plan, so no Bielik book
+finishes. It could come back if its JSON mode works, for example with a later engine or a JSON
+schema as `format`; that was not tried. The fixed planner was not rerun on Qwen3 8B or Gemma 3
+12B. For now there is no tested alternative. Task 5 can ship one story model, or list Qwen3 8B as
+"smaller download", untested on the new planner.
+
+### Still open
+
+- Polish quality from the default. The gap is the same as before.
+- Beats stay short of their targets, and the length re-ask does not fix it.
+- The narration copies the outline summaries.
+- The Qwen3.5 comic is thinner now (fewer lines a beat).

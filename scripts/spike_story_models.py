@@ -392,13 +392,21 @@ class Counter:
         self._orig = planner.ask_json
 
     def __enter__(self) -> Counter:
-        def counted(llm, system, prompt, parse, attempts=3):
+        def counted(llm, system, prompt, parse, attempts=3, rescue=None):
             before = len(self.backend.calls)
             kind = "length" if "Your previous answer had beats of the wrong length" in prompt else "request"
-            entry = {"step": self.backend.step, "kind": kind, "tries": 0, "ok": False}
+            entry = {"step": self.backend.step, "kind": kind, "tries": 0, "ok": False, "rescued": False}
             self.requests.append(entry)
+            if rescue is not None:
+                inner = rescue
+
+                def rescue(data, inner=inner):  # the last answer kept by the planner's rescue
+                    result = inner(data)
+                    entry["rescued"] = True
+                    return result
+
             try:
-                result = self._orig(llm, system, prompt, parse, attempts)
+                result = self._orig(llm, system, prompt, parse, attempts, rescue=rescue)
                 entry["ok"] = True
                 return result
             finally:
@@ -418,6 +426,8 @@ def story_text(spec, outline, beats, plan) -> str:
     rows = [f"# {outline.title_suggestion}", "", f"Premise line: {outline.premise_line}", ""]
     rows += ["Arc:"] + [f"- {a}" for a in outline.arc] + [""]
     rows += ["Setups:"] + [f"- {s.setup_beat} -> {s.payoff_beat}: {s.what}" for s in outline.setups] + [""]
+    voices = getattr(outline, "voices", {}) or {}
+    rows += ["Voices:"] + [f"- {k}: {v}" for k, v in voices.items()] + [""]
     targets = planner.word_targets(spec, outline)
     for beat in beats:
         low, high = targets.get(beat.id, (0, 0))
@@ -484,10 +494,13 @@ def run(args: argparse.Namespace) -> None:
             backend.step = "plan"
             if time.monotonic() > deadline:
                 raise TimeoutError(f"stopped: over {args.max_minutes} minutes before the plan")
-            plan = planner.plan_pages(spec, draft, backend)
+            def plan_progress(part: int, parts: int) -> None:
+                backend.step = f"plan {part}/{parts}"
+
+            plan = planner.plan_pages(spec, draft, backend, progress=plan_progress)
             (out / "plan.json").write_text(plan.model_dump_json(indent=1), encoding="utf-8")
             result["times"] = {"outline_s": round(t_outline), "story_s": round(t_story - t_outline),
-                               "plan_s": round(time.monotonic() - t_story)}
+                               "plan_s": round(time.monotonic() - started - t_story)}
     except Exception as exc:  # recorded: a failed book is a result too
         error = f"{type(exc).__name__}: {exc}"
         print("FAILED:", error, flush=True)
@@ -509,6 +522,9 @@ def run(args: argparse.Namespace) -> None:
         "requests": requests,
         "json_requests": len(first),
         "valid_first": sum(1 for r in first if r["ok"] and r["tries"] == 1),
+        "rescued": sum(1 for r in requests if r.get("rescued")),
+        "plan_requests": len([r for r in first if r["step"].startswith("plan")]),
+        "plan_valid_first": sum(1 for r in first if r["step"].startswith("plan") and r["ok"] and r["tries"] == 1),
         "retries": sum(1 for c in calls if c["retry_of_rejected"]),
         "length_reasks": sum(1 for r in requests if r["kind"] == "length"),
         "rejections": [c["rejected_because"] for c in calls if c["rejected_because"]],
@@ -556,7 +572,8 @@ def run(args: argparse.Namespace) -> None:
     elif outline is not None:
         (out / "story.txt").write_text(story_text(spec, outline, [], None), encoding="utf-8")
     summary = {k: result.get(k) for k in (
-        "error", "total_s", "gpu_others_peak_mib", "engine_errors", "json_requests", "valid_first", "retries", "length_reasks", "beats",
+        "error", "total_s", "gpu_others_peak_mib", "engine_errors", "json_requests", "valid_first",
+        "rescued", "plan_requests", "plan_valid_first", "suggested_characters", "times", "retries", "length_reasks", "beats",
         "in_target", "story_words", "story_words_per_s", "tokens_per_s", "gpu_peak_mib",
         "max_prompt_tokens", "max_prompt_plus_output", "hit_ctx_limit")}
     print(json.dumps(summary, ensure_ascii=False), flush=True)
