@@ -151,6 +151,36 @@ The Task 4 spike found two problems. No model kept a comic's page count: it made
   - Bielik's validity, time and Polish.
 - [ ] Confirm or change the pick. Commit the notes.
 
+### Task 4e: Prompt variants and a language pass (from the follow-up experiments)
+
+Evidence: the spike notes, "Follow-up experiments".
+
+**Files:** `src/bookcreator/story/planner.py`, `src/bookcreator/story/capacity.py`, `src/bookcreator/services/story.py` (progress), `testing/fake_providers.py`, tests.
+
+- [ ] **Step 1: Write the failing tests:**
+  - **Comics.**
+    - Story parts hold 2 beats (`COMIC_CHUNK_BEATS = 2`).
+    - When two or more characters who can speak are in a beat's cast, the beat asks for "at least 3 lines".
+  - **Both formats.**
+    - Each beat's outline summary appears under the label "What happens (do not copy these words; write the scene: what they see, do, say and feel)".
+    - The prompt says "Never mention beats, ids or the outline in the text".
+  - **A code check.**
+    - A part whose narration or lines contain a beat id (`\bb\d+\b`) or the word "beat" is sent back as a rule error.
+    - So is a real animal's line in a non-English book that contains an English sound word (woof, bark, growl, grumble, meow, purr, whine).
+  - **Language-aware capacity.**
+    - Words are estimated from a per-language average word length, `WORD_CHARS = {"en": 6.0, "pl": 7.0, …}` with a default of 6.5.
+    - `SENTENCE_WORDS` is per language (`en` 13, `pl` 9).
+    - When a beat is sent back for being short, the feedback asks for concrete additions ("add 2–3 sentences: what they see, hear and feel") on top of the numbers.
+  - **The language pass.**
+    - For a book whose language is not English, after all parts are written, the story model rereads the text in parts of 4 beats. It fixes grammar, spelling, agreement, invented words, calques and unnatural phrasing, and keeps the meaning, speakers, the number of lines, real animals' sound-only lines and the length.
+    - A part is kept only if it has the same ids, the same speakers and line counts, and words within ±15%. Otherwise the original part is kept.
+    - Progress shows "Checking the language, part N of M".
+    - English books skip the pass.
+    - Cancel stops between parts.
+- [ ] **Step 2:** Run them; see them fail.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run the full check. Commit `feat(story): no copied summaries, comic parts of two beats, language pass for non-English books`.
+
 ### Task 5: The "local" text provider and the story model choice
 
 **Files:**
@@ -163,13 +193,13 @@ The Task 4 spike found two problems. No model kept a comic's page count: it made
 - [ ] **Step 2:** Run; see them fail.
 - [ ] **Step 3: Implement.**
 - **From the Task 4 spike** (see `docs/superpowers/notes/2026-12-07-story-model-spike.md`):
-  - **Story models.** Default `qwen3.5:9b`, "Qwen3.5 9B — recommended". Alternative `SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M`, "Bielik 11B — better Polish, slower".
+  - **Story models.** Default `qwen3.5:9b`, "Qwen3.5 9B — recommended". No alternative ships: Bielik was withdrawn after Task 4d because the engine cannot run it in JSON mode. The model list keeps room for more.
   - **Per-model options.** `json_mode` is off for Bielik, whose replies are parsed by `_extract_json`. Also temperature, top_p, `think: false`, and `num_ctx` (8192, or sized from the request up to 24576).
   - **Engine errors.**
     - A 500 "token repeat limit" is a retryable bad answer.
     - A 400 (prompt longer than `num_ctx`, or samplers) and `done_reason: "length"` raise a clear error.
   - **Stopping.** A stop check runs between `ask_json` attempts, so a cancelled run cannot overlap a new one on the engine.
-  - **Polish.** When a Polish book uses the default model, the Story step shows a hint: "For Polish, Bielik writes better Polish (slower)".
+  - **Non-English books.** The Story step says that the text is checked for language, and that a read-through is still advised.
 - [ ] **Step 4:** Full check; screenshots of Settings and the Story step (not installed / installed / writing part 2 of 3) into `/tmp/claude-1000/s/169074202270/scratchpad/story-t5/`, looked at; commit `feat: stories are written by a local model in the app's engine`.
 
 ### Task 6: Remove paid providers (backend) and migrate old books
