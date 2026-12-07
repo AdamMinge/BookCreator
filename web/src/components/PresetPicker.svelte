@@ -36,6 +36,35 @@
   }
 </script>
 
+{#snippet sketch(box: { w: number; h: number }, comic: boolean)}
+  {@const pad = 4}
+  {@const innerW = box.w - pad * 2}
+  {@const innerH = box.h - pad * 2}
+  {@const wide = box.w > box.h * 1.2}
+  <svg class="page" width={box.w} height={box.h} viewBox="0 0 {box.w} {box.h}" focusable="false">
+    <rect class="paper" x="0.5" y="0.5" width={box.w - 1} height={box.h - 1} />
+    {#if comic}
+      <!-- panels: one wide, two below -->
+      {@const gap = 2}
+      {@const top = Math.round(innerH * 0.42)}
+      <rect class="art" x={pad} y={pad} width={innerW} height={top} />
+      <rect class="art" x={pad} y={pad + top + gap} width={(innerW - gap) / 2} height={innerH - top - gap} />
+      <rect class="art" x={pad + (innerW + gap) / 2} y={pad + top + gap} width={(innerW - gap) / 2} height={innerH - top - gap} />
+    {:else if wide}
+      <!-- picture on the left, text on the right -->
+      <rect class="art" x={pad} y={pad} width={Math.round(innerW * 0.58)} height={innerH} />
+      <rect class="ink" x={pad + Math.round(innerW * 0.58) + 3} y={pad + 2} width={Math.round(innerW * 0.4) - 3} height="2" />
+      <rect class="ink" x={pad + Math.round(innerW * 0.58) + 3} y={pad + 7} width={Math.round(innerW * 0.3)} height="2" />
+      <rect class="ink" x={pad + Math.round(innerW * 0.58) + 3} y={pad + 12} width={Math.round(innerW * 0.36)} height="2" />
+    {:else}
+      <!-- picture above, two lines of text below -->
+      <rect class="art" x={pad} y={pad} width={innerW} height={Math.round(innerH * 0.66)} />
+      <rect class="ink" x={pad} y={pad + Math.round(innerH * 0.66) + 4} width={innerW} height="2" />
+      <rect class="ink" x={pad} y={pad + Math.round(innerH * 0.66) + 9} width={Math.round(innerW * 0.6)} height="2" />
+    {/if}
+  </svg>
+{/snippet}
+
 <fieldset class="picker" aria-describedby={error ? `${name}-error` : undefined}>
   <legend>{label}</legend>
   <div class="grid">
@@ -52,7 +81,7 @@
         />
         <span class="thumb" aria-hidden="true">
           {#if box}
-            <span class="page" style:width="{box.w}px" style:height="{box.h}px"></span>
+            {@render sketch(box, 'kind' in item && item.kind === 'comic')}
           {:else if sample}
             <img src={sample} alt="" loading="lazy" onerror={() => (broken[item.id] = true)} />
           {:else if 'palette' in item}
@@ -97,13 +126,13 @@
     gap: 0.85rem;
     align-items: center;
     padding: 0.8rem;
-    border: 2px solid var(--line);
+    border: 2px solid var(--input-border);
     border-radius: var(--radius);
     background: var(--surface);
     cursor: pointer;
   }
   .option:hover {
-    border-color: var(--line-strong);
+    border-color: var(--ink-3);
   }
   .option.selected {
     border-color: var(--accent);
@@ -132,9 +161,19 @@
     overflow: hidden;
   }
   .page {
-    background: var(--surface);
-    border: 1px solid var(--line-strong);
     box-shadow: 2px 2px 0 var(--line);
+  }
+  .page .paper {
+    fill: var(--surface);
+    stroke: var(--input-border);
+  }
+  .page .art {
+    fill: var(--accent-soft);
+    stroke: var(--accent);
+    stroke-width: 0.75;
+  }
+  .page .ink {
+    fill: var(--ink-3);
   }
   .thumb img {
     width: 100%;

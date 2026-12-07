@@ -172,7 +172,7 @@
     position: relative;
     overflow: hidden;
     border-radius: var(--radius-sm);
-    background: #cfcbc5;
+    background: var(--canvas);
   }
   .layer {
     position: absolute;
@@ -182,7 +182,7 @@
     border: 0;
     display: block;
     transform-origin: 0 0;
-    background: #cfcbc5;
+    background: var(--canvas);
   }
   .updating {
     position: absolute;

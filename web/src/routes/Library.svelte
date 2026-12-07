@@ -103,7 +103,9 @@
       <a class="card new" href={hrefFor({ name: 'new' })}>
         <span class="plus" aria-hidden="true">+</span>
         <span class="title">New book</span>
-        <span class="muted">Start a picture book or comic</span>
+        <span class="muted">
+          {#if loaded && books.length === 0 && !message}No books yet. Start your first picture book or comic.{:else}Start a picture book or comic{/if}
+        </span>
       </a>
     </li>
     {#each books as book (book.path)}
@@ -149,10 +151,6 @@
       </li>
     {/each}
   </ul>
-
-  {#if loaded && books.length === 0 && !message}
-    <p class="muted empty">No books yet. Create your first one with the New book card.</p>
-  {/if}
 </section>
 
 {#if dialog?.kind === 'locate'}
@@ -212,12 +210,8 @@
 {/snippet}
 
 <style>
-  .badge.test {
-    background: #fff3c4;
-    color: #5c4400;
-  }
   .library {
-    max-width: 72rem;
+    max-width: var(--page-wide);
     margin: 0 auto;
     padding: 2rem 2rem 3rem;
     display: grid;
@@ -252,6 +246,7 @@
     color: var(--ink);
     text-decoration: none;
     text-align: center;
+    padding: 0 var(--space-5);
   }
   .new:hover {
     border-color: var(--accent);
@@ -264,7 +259,7 @@
     height: 3.5rem;
     border-radius: 50%;
     background: var(--accent);
-    color: #fff;
+    color: var(--accent-ink);
     font-size: 2rem;
     line-height: 1;
   }
@@ -278,14 +273,13 @@
     overflow: hidden;
   }
   .book.missing {
-    opacity: 0.85;
     border-style: dashed;
   }
   .cover {
     aspect-ratio: 4 / 3;
     display: grid;
     place-items: center;
-    background: linear-gradient(135deg, #dfe3fb, #f6e6d8);
+    background: linear-gradient(135deg, var(--cover-from), var(--cover-to));
     color: var(--accent);
     font-size: 3.5rem;
     font-weight: 700;
@@ -319,9 +313,6 @@
     display: flex;
     gap: 0.4rem;
     padding: 0.5rem 1rem 1rem;
-  }
-  .empty {
-    text-align: center;
   }
   .folder-label {
     font-weight: 600;

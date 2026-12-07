@@ -3,6 +3,7 @@
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
   import FolderInput from '../components/FolderInput.svelte'
   import FormField from '../components/FormField.svelte'
+  import LanguageSelect from '../components/LanguageSelect.svelte'
   import LocalEngineSection from '../components/LocalEngineSection.svelte'
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
@@ -252,9 +253,9 @@
               </select>
             {/snippet}
           </FormField>
-          <FormField label="Language" id="s-language" error={err('default_language')} hint="A short code, such as en or pl.">
+          <FormField label="Language" id="s-language" error={err('default_language')} hint="The language new books start with.">
             {#snippet children({ id, invalid, describedby })}
-              <input {id} name="default_language" class="input" bind:value={draft.default_language} aria-invalid={invalid} aria-describedby={describedby} />
+              <LanguageSelect {id} name="default_language" bind:value={draft.default_language} {invalid} {describedby} />
             {/snippet}
           </FormField>
           <FormField label="Audience" id="s-audience">
@@ -312,7 +313,7 @@
 
 <style>
   .settings {
-    max-width: 60rem;
+    max-width: var(--page-narrow);
     margin: 0 auto;
     padding: 2rem 2rem 3rem;
     display: grid;

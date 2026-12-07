@@ -110,10 +110,13 @@
   {/if}
 
   <div class="card make">
-    <label class="toggle">
-      <input type="checkbox" bind:checked={draft} disabled={readOnly || exporting} />
-      <span><strong>Draft</strong> Missing or out of date pictures become placeholders. The PDF is marked as a draft.</span>
-    </label>
+    <div class="toggle">
+      <input id="export-draft" type="checkbox" bind:checked={draft} disabled={readOnly || exporting} aria-describedby="export-draft-hint" />
+      <div>
+        <label for="export-draft"><strong>Draft</strong></label>
+        <p id="export-draft-hint" class="muted hint">Missing or out of date pictures become placeholders. The PDF is marked as a draft.</p>
+      </div>
+    </div>
     <div class="go">
       <button type="button" class="btn primary" disabled={readOnly || exporting || working || blocked || !checks} onclick={start}>
         {draft ? 'Export a draft' : 'Export the book'}
@@ -175,7 +178,7 @@
   .export {
     display: grid;
     gap: 1.1rem;
-    max-width: 56rem;
+    max-width: var(--page-narrow);
   }
   h1 {
     margin: 0 0 0.25rem;
@@ -193,6 +196,16 @@
     display: flex;
     gap: 0.6rem;
     align-items: flex-start;
+  }
+  .toggle input {
+    margin: 0.3rem 0 0;
+  }
+  .toggle label {
+    display: block;
+  }
+  .toggle .hint {
+    margin: 0.1rem 0 0;
+    font-size: 0.9rem;
   }
   .go {
     display: flex;

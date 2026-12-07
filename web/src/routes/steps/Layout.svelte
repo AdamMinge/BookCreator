@@ -611,6 +611,7 @@
             {@const picture = pictureOf(panel)}
             {@const where = selectedPage.panels.length > 1 ? `page ${n}, panel ${p + 1}` : `page ${n}`}
             <section class="panel" aria-label="Panel {p + 1} of page {n}" data-focus="panel/{panel.id}" tabindex="-1">
+              {#if selectedPage.panels.length > 1}<h3 class="panel-heading">Panel {p + 1}</h3>{/if}
               <div class="picture" data-focus="illustration/{panel.illustration_id}" tabindex="-1">
               {#if picture && panel.crop}
                 <CropHandles
@@ -677,7 +678,7 @@
   .layout {
     display: grid;
     gap: 1rem;
-    max-width: 80rem;
+    max-width: var(--page-wide);
   }
   header {
     display: flex;
@@ -739,6 +740,14 @@
   .panel {
     display: grid;
     gap: 0.8rem;
+  }
+  .panel-heading {
+    font-size: 0.95rem;
+    padding-top: 0.2rem;
+    border-top: 1px solid var(--line);
+  }
+  .panel:first-of-type .panel-heading {
+    border-top: 0;
   }
   .field {
     display: grid;

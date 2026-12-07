@@ -24,7 +24,7 @@ export async function createBook(
 ): Promise<string> {
   await page.getByRole('link', { name: /New book/ }).click()
   await page.getByLabel('Title', { exact: true }).fill(options.title)
-  await page.getByLabel('Language').fill(options.language ?? 'pl')
+  await page.getByLabel('Language').selectOption(options.language ?? 'pl')
   await page.getByLabel('Number of story pages').fill(String(options.pages))
   await page.getByRole('radio', { name: options.format }).check({ force: true })
   if (options.style) await page.getByRole('radio', { name: options.style }).check({ force: true })

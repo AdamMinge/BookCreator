@@ -400,7 +400,7 @@
   .story {
     display: grid;
     gap: 1.25rem;
-    max-width: 56rem;
+    max-width: var(--page-narrow);
   }
   header {
     display: flex;

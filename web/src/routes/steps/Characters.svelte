@@ -87,7 +87,7 @@
   .characters {
     display: grid;
     gap: 1.25rem;
-    max-width: 62rem;
+    max-width: var(--page-narrow);
   }
   h1 {
     margin: 0 0 0.25rem;
@@ -111,7 +111,8 @@
     font-weight: 550;
   }
   label.btn.disabled {
-    opacity: 0.55;
+    background: var(--disabled-bg);
+    color: var(--ink-3);
     cursor: not-allowed;
   }
   input:focus-visible + label.btn {

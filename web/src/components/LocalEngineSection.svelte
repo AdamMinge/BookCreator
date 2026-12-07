@@ -149,7 +149,7 @@
   .local {
     display: grid;
     gap: 0.6rem;
-    border-top: 1px solid var(--line, #ddd);
+    border-top: 1px solid var(--line);
     padding-top: 0.9rem;
   }
   h3 {

@@ -56,7 +56,7 @@
       {#each beat.lines as line, i (i)}
         <div class="line">
           <select
-            class="input"
+            class="select speaker"
             aria-label="Line {i + 1} speaker"
             bind:value={line.speaker}
             onchange={() => {
@@ -68,7 +68,7 @@
             {#if !known(line.speaker)}<option value={line.speaker}>{line.speaker}</option>{/if}
           </select>
           <textarea
-            class="input"
+            class="input text"
             rows="2"
             lang={language}
             aria-label="Line {i + 1} text"
@@ -76,7 +76,7 @@
             oninput={onedit}
             onblur={onleave}
           ></textarea>
-          <button type="button" class="btn small quiet" aria-label="Remove line {i + 1}" onclick={() => removeLine(beat, i)}>Remove</button>
+          <button type="button" class="btn small quiet remove" aria-label="Remove line {i + 1}" onclick={() => removeLine(beat, i)}>Remove</button>
         </div>
       {/each}
       <button type="button" class="btn small" disabled={disabled || characters.length === 0} onclick={() => addLine(beat)}>Add a line</button>
@@ -107,11 +107,25 @@
     gap: 0.25rem;
     font-size: 0.9rem;
   }
+  /* The speaker and Remove share a row; the line gets the full width under them. */
   .line {
     display: grid;
-    grid-template-columns: 7rem 1fr auto;
-    gap: 0.5rem;
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.4rem 0.5rem;
+    align-items: center;
+  }
+  .speaker {
+    min-width: 0;
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .remove {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .text {
+    grid-column: 1 / -1;
+    grid-row: 2;
   }
   textarea {
     width: 100%;

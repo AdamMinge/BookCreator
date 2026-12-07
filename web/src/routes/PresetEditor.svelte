@@ -262,10 +262,20 @@
           <div class="banner error" role="alert">{key}: {message}</div>
         {/each}
 
-        <form onsubmit={(e) => { e.preventDefault(); void save() }} novalidate>
+        <form class:readonly={readOnly} onsubmit={(e) => { e.preventDefault(); void save() }} novalidate>
           {#if styleDraft}
             <fieldset disabled={readOnly || busy}>
               <legend><h3>Art style</h3></legend>
+              <div class="sample">
+                {#if (row.preset as StylePresetInfo).sample_url}
+                  <img src={(row.preset as StylePresetInfo).sample_url} alt="A sample drawn in this style" />
+                {:else}
+                  <p class="muted">No sample picture yet; the palette is shown instead.</p>
+                  <div class="swatches" aria-hidden="true">
+                    {#each (row.preset as StylePresetInfo).palette as colour}<span style:background={colour}></span>{/each}
+                  </div>
+                {/if}
+              </div>
               <div class="grid">
                 <FormField label="Name" id="p-name" error={err('name')}>
                   {#snippet children({ id, invalid, describedby })}
@@ -331,16 +341,6 @@
                   </FormField>
                 </div>
               </fieldset>
-              <div class="sample">
-                {#if (row.preset as StylePresetInfo).sample_url}
-                  <img src={(row.preset as StylePresetInfo).sample_url} alt="A sample drawn in this style" />
-                {:else}
-                  <p class="muted">No sample picture yet; the palette is shown instead.</p>
-                  <div class="swatches" aria-hidden="true">
-                    {#each (row.preset as StylePresetInfo).palette as colour}<span style:background={colour}></span>{/each}
-                  </div>
-                {/if}
-              </div>
             </fieldset>
           {:else if formatDraft}
             <fieldset disabled={readOnly || busy}>
@@ -512,7 +512,7 @@
 
 <style>
   .presets {
-    max-width: 78rem;
+    max-width: var(--page-wide);
     margin: 0 auto;
     padding: 1.5rem 2rem 3rem;
     display: grid;
@@ -559,7 +559,7 @@
     cursor: pointer;
   }
   .item:hover {
-    border-color: var(--line-strong);
+    border-color: var(--input-border);
   }
   .item[aria-current='true'] {
     border-color: var(--accent);
@@ -630,6 +630,29 @@
     display: flex;
     gap: 0.75rem;
     align-items: center;
+  }
+  /* A built-in preset is shown as plain text: the controls are disabled, but not drawn as disabled. */
+  .readonly .input,
+  .readonly .textarea,
+  .readonly .select {
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink);
+    padding-inline: 0;
+    resize: none;
+    appearance: none;
+    text-overflow: ellipsis;
+  }
+  .readonly .textarea {
+    field-sizing: content;
+    min-height: 0;
+  }
+  .readonly .size .input {
+    padding-inline: 0.25rem;
+  }
+  .sample {
+    display: grid;
+    gap: 0.5rem;
   }
   .sample img {
     max-width: 16rem;

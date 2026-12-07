@@ -29,7 +29,7 @@ export const FIELDS: PrefField[] = [
   { key: 'max_requests_per_run', kind: 'int' },
   { key: 'default_format', kind: 'text', required: true, message: 'Choose a format.' },
   { key: 'default_style', kind: 'text', required: true, message: 'Choose an art style.' },
-  { key: 'default_language', kind: 'text', required: true, message: 'Enter a language, such as "en" or "pl".' },
+  { key: 'default_language', kind: 'text', required: true, message: 'Choose a language.' },
   { key: 'default_audience', kind: 'text' },
   { key: 'default_content_pages', kind: 'int' },
   { key: 'books_dir', kind: 'text', required: true, message: 'Choose a folder for new books.' },

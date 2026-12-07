@@ -249,3 +249,34 @@ describe('Based on a preset', () => {
     expect(await screen.findByRole('button', { name: 'Update art style from preset' })).toBeDisabled()
   })
 })
+
+describe('Book settings wording and layout', () => {
+  beforeEach(() => {
+    vi.mocked(api.get).mockResolvedValue(null)
+  })
+
+  it('shows the language by name and saves its code', async () => {
+    vi.mocked(api.put).mockImplementation(async (_path: string, patch: unknown) => makePayload({ spec: { ...makePayload().spec, ...(patch as object) } }))
+    show()
+    const language = screen.getByRole('combobox', { name: 'Language' })
+    expect(within(language).getByRole('option', { name: 'Polski' })).toHaveValue('pl')
+    await userEvent.selectOptions(language, 'Polski')
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/settings', { language: 'pl' }), { timeout: 3000 })
+  })
+
+  it('shows the number of story pages read-only, with a link to Pages', () => {
+    show()
+    expect(screen.queryByRole('textbox', { name: 'Number of story pages' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('page-count')).toHaveTextContent('12')
+    expect(screen.getByRole('link', { name: /Change it in Pages/ })).toHaveAttribute('href', '#/book/moon-rabbit/pages')
+  })
+
+  it('keeps the AI and picture settings in a closed Advanced section', () => {
+    show()
+    const advanced = screen.getByText('Advanced').closest('details')!
+    expect(advanced).not.toHaveAttribute('open')
+    expect(within(advanced).getByText('AI for this book')).toBeInTheDocument()
+    expect(within(advanced).getByRole('button', { name: 'Clean up unused images…' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Title').closest('details')).toBeNull()
+  })
+})

@@ -73,7 +73,7 @@ export function validateDraft(d: BookDraft, spec: BookSpec): Errors {
   const errors: Errors = {}
   if (!d.title.trim()) errors.title = 'Give your book a title.'
   else if (d.title.trim().length > 200) errors.title = 'Keep the title under 200 characters.'
-  if (!d.language.trim()) errors.language = 'Enter a language, such as "en" or "pl".'
+  if (!d.language.trim()) errors.language = 'Choose a language.'
   if (wholeNumber(d.contentPages) === null) errors.content_pages = WHOLE_NUMBER
 
   const hasMin = d.ageMin.trim() !== ''

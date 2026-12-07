@@ -47,6 +47,14 @@
     onedit()
   }
 
+  /** Which parts of the story a page shows, by number; an id that is not a plain number is never shown. */
+  function partsLabel(ids: string[]): string {
+    if (ids.length === 0) return 'no story parts'
+    const numbers = ids.map((id) => /^b(\d+)$/.exec(id)?.[1])
+    if (numbers.every((n) => n !== undefined)) return `Story ${ids.length === 1 ? 'part' : 'parts'} ${numbers.join(', ')}`
+    return `${ids.length} story ${ids.length === 1 ? 'part' : 'parts'}`
+  }
+
   let dragging: string | null = null
 </script>
 
@@ -139,7 +147,7 @@
             ondragend={() => (dragging = null)}>⋮⋮</span
           >
           <h3>Page {n}</h3>
-          <span class="muted beats">{page.panels.flatMap((p) => p.beat_ids).join(', ') || 'no story beats'}</span>
+          <span class="muted beats">{partsLabel(page.panels.flatMap((p) => p.beat_ids))}</span>
           <span class="spacer"></span>
           <button type="button" class="btn small quiet" aria-label="Move page {n} up" disabled={disabled || index === 0} onclick={() => onmove(page.id, index - 1)}>Up</button>
           <button type="button" class="btn small quiet" aria-label="Move page {n} down" disabled={disabled || index === plan.pages.length - 1} onclick={() => onmove(page.id, index + 1)}>Down</button>
@@ -254,7 +262,7 @@
     gap: 0.4rem;
   }
   .chip {
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--input-border);
     background: var(--surface);
     color: var(--ink);
     border-radius: 999px;
@@ -269,8 +277,12 @@
     font-weight: 650;
   }
   .chip:disabled {
-    opacity: 0.6;
+    background: var(--disabled-bg);
+    color: var(--ink-3);
     cursor: not-allowed;
+  }
+  .chip[aria-pressed='true']:disabled {
+    border-color: var(--ink-3);
   }
   .panel {
     display: grid;

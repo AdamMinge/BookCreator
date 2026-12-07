@@ -12,6 +12,7 @@
     disabled = false,
     size = 192,
     notices = {},
+    staleBadges = true,
   }: {
     bookId: string
     candidates: CandidateInfo[]
@@ -23,6 +24,8 @@
     size?: number
     /** A short warning to show on a picture, by candidate id. */
     notices?: Record<string, string>
+    /** Mark each out-of-date version. Off where the picture as a whole already says it is out of date. */
+    staleBadges?: boolean
   } = $props()
 
   const MAX_COMPARE = 4
@@ -56,6 +59,7 @@
           onclick={() => onselect(candidate.id)}
         >
           <img src={fileUrl(bookId, candidate.path, 256)} alt="{label} {i + 1}" loading="lazy" />
+          {#if chosen}<span class="tick" aria-hidden="true">✓</span>{/if}
         </button>
         <div class="meta">
           <label class="mark">
@@ -68,7 +72,7 @@
             Compare
           </label>
           {#if chosen}<span class="badge done">Chosen</span>{/if}
-          {#if candidate.stale}<span class="badge stale" title="Made before the character changed">Out of date</span>{/if}
+          {#if candidate.stale && staleBadges}<span class="badge stale" title="Made before the character changed">Out of date</span>{/if}
         </div>
         {#if notices[candidate.id]}<p class="notice">{notices[candidate.id]}</p>{/if}
       </li>
@@ -98,6 +102,7 @@
     align-content: start;
   }
   .pick {
+    position: relative;
     padding: 0;
     border: 3px solid transparent;
     border-radius: var(--radius-sm);
@@ -109,8 +114,24 @@
   .pick:hover:not(:disabled) {
     border-color: var(--line-strong);
   }
+  /* Chosen is a green frame with a tick on the corner, so it is not mistaken for the focus ring. */
   .chosen .pick {
-    border-color: var(--accent);
+    border-color: var(--done);
+  }
+  .tick {
+    position: absolute;
+    top: 0.4rem;
+    right: 0.4rem;
+    display: grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 50%;
+    background: var(--done);
+    color: var(--accent-ink);
+    font-size: 0.9rem;
+    font-weight: 700;
+    line-height: 1;
   }
   .pick:disabled {
     cursor: not-allowed;

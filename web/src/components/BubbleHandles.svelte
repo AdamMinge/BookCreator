@@ -144,7 +144,7 @@
     height: 1rem;
     margin: -0.5rem 0 0 -0.5rem;
     border-radius: 50%;
-    border: 2px solid #fff;
+    border: 2px solid var(--surface);
     background: var(--accent);
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
     cursor: crosshair;

@@ -93,7 +93,8 @@
     outline-offset: 2px;
   }
   label.btn.disabled {
-    opacity: 0.55;
+    background: var(--disabled-bg);
+    color: var(--ink-3);
     cursor: not-allowed;
   }
   .toggle {

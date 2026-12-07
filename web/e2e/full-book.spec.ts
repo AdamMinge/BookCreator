@@ -88,7 +88,7 @@ test('a comic: two pages, a dragged bubble that is still there when the book is 
   expect(Math.abs(stored.x - placed.x) + Math.abs(stored.y - placed.y)).toBeGreaterThan(0.01)
 
   // leave the book, make the server forget it (so that opening reads the files again), and reload
-  await page.getByRole('link', { name: 'Library' }).click()
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Library' }).click()
   await expect(page.getByRole('heading', { name: 'Your books' })).toBeVisible()
   expect((await page.request.post(`/api/books/${id}/close`)).ok()).toBe(true)
   await page.reload()

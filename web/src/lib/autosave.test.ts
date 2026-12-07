@@ -81,10 +81,10 @@ describe('book settings autosave', () => {
 
   it('does not send an invalid value, keeps it in the form and stays unsaved', async () => {
     render(BookSettings, { bookId: 'moon-rabbit', book: makePayload(), onsaved: vi.fn() })
-    const pages = screen.getByLabelText('Number of story pages')
+    const pages = screen.getByLabelText('Youngest reader (years)')
     await userEvent.clear(pages)
     await userEvent.type(pages, 'abc')
-    expect(await screen.findByText('Enter a whole number, 1 or more.')).toBeInTheDocument()
+    expect(await screen.findByText('Enter both ages as whole numbers, or leave both empty.')).toBeInTheDocument()
     await new Promise((r) => setTimeout(r, 900))
     expect(api.put).not.toHaveBeenCalled()
     expect(pages).toHaveValue('abc')
@@ -108,14 +108,14 @@ describe('book settings autosave', () => {
 
   it('sends the valid edits but keeps the old value for the field that is invalid', async () => {
     render(BookSettings, { bookId: 'moon-rabbit', book: makePayload(), onsaved: vi.fn() })
-    await userEvent.clear(screen.getByLabelText('Number of story pages'))
-    await userEvent.type(screen.getByLabelText('Number of story pages'), 'x')
+    await userEvent.clear(screen.getByLabelText('Youngest reader (years)'))
+    await userEvent.type(screen.getByLabelText('Youngest reader (years)'), 'x')
     await userEvent.clear(screen.getByLabelText('Dedication'))
     await userEvent.type(screen.getByLabelText('Dedication'), 'For Mia')
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 3000 })
     const patch = vi.mocked(api.put).mock.calls[0][1] as Record<string, unknown>
-    expect(patch).toEqual({ dedication: 'For Mia' }) // the invalid page count is not sent
-    expect(screen.getByLabelText('Number of story pages')).toHaveValue('x')
+    expect(patch).toEqual({ dedication: 'For Mia' }) // the invalid age is not sent
+    expect(screen.getByLabelText('Youngest reader (years)')).toHaveValue('x')
     expect(screen.getByRole('status')).toHaveTextContent('Unsaved changes')
   })
 

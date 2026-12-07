@@ -228,7 +228,7 @@
   .illustrations {
     display: grid;
     gap: 1.1rem;
-    max-width: 72rem;
+    max-width: var(--page-wide);
   }
   h1 {
     margin: 0 0 0.25rem;

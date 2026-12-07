@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte'
+import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { prefs, presets } from '../test-fixtures'
@@ -33,6 +33,29 @@ describe('NewBook', () => {
       content_pages: 12,
     })
     await waitFor(() => expect(window.location.hash).toBe('#/book/moon-rabbit'))
+  })
+
+  it('language picker lists names and saves the code', async () => {
+    vi.mocked(api.post).mockResolvedValue({ book_id: 'kot' })
+    render(NewBook)
+    const picker = await screen.findByRole('combobox', { name: 'Language' })
+    expect(picker).toHaveValue('en') // the default from the settings, shown by name
+    expect(within(picker).getByRole('option', { name: 'Polski' })).toHaveValue('pl')
+    expect(within(picker).getByRole('option', { name: 'English' })).toHaveValue('en')
+    await userEvent.selectOptions(picker, 'Polski')
+    await userEvent.type(screen.getByLabelText('Title'), 'Kot')
+    await userEvent.click(screen.getByRole('button', { name: 'Create book' }))
+    expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({ language: 'pl' })
+  })
+
+  it('keeps a language code that is not on the list, by its code', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) =>
+      path === '/presets' ? presets : { ...prefs, default_language: 'xx-YY' },
+    )
+    render(NewBook)
+    const picker = await screen.findByRole('combobox', { name: 'Language' })
+    expect(picker).toHaveValue('xx-YY')
+    expect(within(picker).getByRole('option', { name: /xx-YY/ })).toBeInTheDocument()
   })
 
   it('starts from the preferences’ default format and style', async () => {

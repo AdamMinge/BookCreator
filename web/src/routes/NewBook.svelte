@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import FormField from '../components/FormField.svelte'
+  import LanguageSelect from '../components/LanguageSelect.svelte'
   import PresetPicker from '../components/PresetPicker.svelte'
   import { api, ApiError } from '../lib/api'
   import { navigate } from '../lib/stores'
@@ -69,7 +70,7 @@
     event.preventDefault()
     const problems: Errors = {}
     if (!title.trim()) problems.title = 'Give your book a title.'
-    if (!language.trim()) problems.language = 'Enter a language, such as "en" or "pl".'
+    if (!language.trim()) problems.language = 'Choose a language.'
     const count = wholeNumber(pages)
     if (count === null) problems.content_pages = WHOLE_NUMBER
     if (!formatId) problems.format_id = 'Choose a format.'
@@ -129,9 +130,9 @@
             <input {id} class="input" bind:value={audience} aria-describedby={describedby} />
           {/snippet}
         </FormField>
-        <FormField label="Language" id="nb-language" error={errors.language} hint="A short code, such as en or pl.">
+        <FormField label="Language" id="nb-language" error={errors.language} hint="The language the story is written in.">
           {#snippet children({ id, invalid, describedby })}
-            <input {id} class="input" bind:value={language} oninput={() => clear('language')} aria-invalid={invalid} aria-describedby={describedby} />
+            <LanguageSelect {id} bind:value={language} onchange={() => clear('language')} {invalid} {describedby} />
           {/snippet}
         </FormField>
         <FormField label="Number of story pages" id="nb-pages" error={errors.content_pages}>
@@ -158,7 +159,7 @@
 
 <style>
   .new {
-    max-width: 60rem;
+    max-width: var(--page-narrow);
     margin: 0 auto;
     padding: 2rem 2rem 3rem;
     display: grid;

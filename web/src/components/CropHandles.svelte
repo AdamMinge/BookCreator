@@ -182,7 +182,7 @@
     height: 1.1rem;
     margin: -0.55rem 0 0 -0.55rem;
     border-radius: 50%;
-    border: 2px solid #fff;
+    border: 2px solid var(--surface);
     background: var(--accent);
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
     pointer-events: none;

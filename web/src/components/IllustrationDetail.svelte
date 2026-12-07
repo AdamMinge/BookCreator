@@ -224,6 +224,7 @@
         label="version"
         {disabled}
         size={220}
+        staleBadges={false}
         onselect={choose}
       />
     {/if}

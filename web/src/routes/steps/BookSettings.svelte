@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte'
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import FormField from '../../components/FormField.svelte'
+  import LanguageSelect from '../../components/LanguageSelect.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
@@ -281,9 +282,9 @@
           <input {id} name="title" class="input" bind:value={draft.title} aria-invalid={invalid} aria-describedby={describedby} />
         {/snippet}
       </FormField>
-      <FormField label="Language" id="f-language" error={err('language')} hint="A short code, such as en or pl.">
+      <FormField label="Language" id="f-language" error={err('language')} hint="The language the story is written in.">
         {#snippet children({ id, invalid, describedby })}
-          <input {id} name="language" class="input" bind:value={draft.language} aria-invalid={invalid} aria-describedby={describedby} />
+          <LanguageSelect {id} name="language" bind:value={draft.language} {invalid} {describedby} />
         {/snippet}
       </FormField>
       <FormField label="Audience" id="f-audience" hint="Who the book is for, in your own words.">
@@ -303,11 +304,13 @@
           {/snippet}
         </FormField>
       </div>
-      <FormField label="Number of story pages" id="f-pages" error={err('content_pages')} hint="Not counting the cover and front matter.">
-        {#snippet children({ id, invalid, describedby })}
-          <input {id} name="contentPages" class="input" inputmode="numeric" bind:value={draft.contentPages} aria-invalid={invalid} aria-describedby={describedby} />
-        {/snippet}
-      </FormField>
+      <div class="field">
+        <span class="field-label">Number of story pages</span>
+        <p class="readonly" data-testid="page-count">{book.spec.content_pages}</p>
+        <p class="hint">
+          Not counting the cover and front matter. <a href="#/book/{encodeURIComponent(bookId)}/pages">Change it in Pages</a>.
+        </p>
+      </div>
       <FormField label="Dedication" id="f-dedication">
         {#snippet children({ id })}
           <input {id} name="dedication" data-focus="dedication" class="input" bind:value={draft.dedication} />
@@ -358,6 +361,8 @@
     </div>
   </fieldset>
 
+  <details class="advanced">
+    <summary><h2>Advanced</h2><span class="muted">AI models, the local engine, request limits and picture cleanup</span></summary>
   <fieldset disabled={readOnly}>
     <legend><h2>AI for this book</h2></legend>
     <p class="muted note">These start from your global settings. Changing them here only changes this book.</p>
@@ -458,6 +463,7 @@
     {#if cleanupMessage}<p class="cleanup-note" role="status">{cleanupMessage}</p>{/if}
     {#if cleanupError}<p class="reload-error" role="alert">{cleanupError}</p>{/if}
   </fieldset>
+  </details>
 
   <fieldset disabled={readOnly}>
     <legend><h2>Presets</h2></legend>
@@ -552,13 +558,63 @@
   .settings {
     display: grid;
     gap: 1.5rem;
-    max-width: 56rem;
+    max-width: var(--page-narrow);
   }
   header {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
     gap: 1rem;
+  }
+  .advanced {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 0.4rem 1.25rem;
+    display: grid;
+  }
+  .advanced[open] {
+    gap: 1rem;
+    padding-bottom: 1.25rem;
+  }
+  .advanced summary {
+    cursor: pointer;
+    display: flex;
+    align-items: baseline;
+    gap: 0.75rem;
+    padding: 0.5rem 0;
+  }
+  .advanced summary h2 {
+    display: inline;
+  }
+  .advanced summary::before {
+    content: '▸';
+    color: var(--ink-2);
+  }
+  .advanced[open] summary::before {
+    content: '▾';
+  }
+  .advanced > fieldset {
+    margin-top: 1rem;
+  }
+  .field {
+    display: grid;
+    gap: 0.3rem;
+    align-content: start;
+  }
+  .field-label {
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  .readonly {
+    margin: 0;
+    padding: 0.5rem 0;
+    font-weight: 600;
+  }
+  .hint {
+    color: var(--ink-3);
+    font-size: 0.85rem;
+    margin: 0;
   }
   fieldset {
     border: 1px solid var(--line);

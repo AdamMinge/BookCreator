@@ -35,7 +35,7 @@
     <span class="badge {badge.kind}">{badge.text}</span>
   </div>
   <p class="muted small">
-    {info.candidate_count === 1 ? '1 version' : `${info.candidate_count} versions`}{#if info.pilot} · Pilot{/if}
+    {info.candidate_count === 1 ? '1 version' : `${info.candidate_count} versions`}{#if info.pilot}{' · '}Pilot{/if}
   </p>
   <button type="button" class="btn small" aria-label="Open {info.name}" aria-expanded={open} onclick={() => onopen(info.id)}>
     {open ? 'Close' : 'Open'}
