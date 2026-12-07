@@ -694,18 +694,32 @@ describe('Keeping the old look while a run is going', () => {
 })
 
 describe('Approving pictures made from older inputs', () => {
-  it('only says to make new versions when there is no approved look to keep', async () => {
+  it('shows the server\u2019s own words when there is no approved look to keep', async () => {
     serve(everyRole())
-    const refusal = 'The chosen pictures of Max were made before Max or the art style last changed, so they are already out of date. To go on, make new versions or keep the old look (Accept as is).'
+    // what the server says with nothing approved: it already leaves out the old look
+    const refusal = 'The chosen pictures of Max were made before Max or the art style last changed, so they are already out of date. To go on, make new versions.'
     vi.mocked(api.post).mockRejectedValue(new ApiError(409, refusal, { code: 'made_from_old_inputs' }))
     show(bookWith()) // never approved
     const approve = await screen.findByRole('button', { name: 'Approve references' })
     await waitFor(() => expect(approve).toBeEnabled())
     await userEvent.click(approve)
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('make new versions')
+    expect(alert).toHaveTextContent(refusal)
     expect(alert).not.toHaveTextContent(/Accept as is|old look/)
     expect(screen.queryByRole('button', { name: 'Keep the old look' })).not.toBeInTheDocument()
+  })
+
+  it('does not reword the server\u2019s message', async () => {
+    serve(everyRole())
+    const refusal = 'A message the server may word differently one day. Make new versions.'
+    vi.mocked(api.post).mockRejectedValue(new ApiError(409, refusal, { code: 'made_from_old_inputs' }))
+    show(bookWith())
+    const approve = await screen.findByRole('button', { name: 'Approve references' })
+    await waitFor(() => expect(approve).toBeEnabled())
+    await userEvent.click(approve)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(refusal)
+    expect(alert).not.toHaveTextContent('already out of date')
   })
 })
 

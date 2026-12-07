@@ -114,17 +114,7 @@
   const approve = () =>
     act.run(async () => {
       await flush()
-      try {
-        onbook(await api.post<BookPayload>(`${mine}/approve`))
-      } catch (e) {
-        // With no approved look, there is no old look to keep: the only way on is new versions.
-        if (e instanceof ApiError && e.code === 'made_from_old_inputs' && (status === 'missing' || status === undefined)) {
-          throw new Error(
-            `The chosen pictures of ${name} were made before ${name} or the art style last changed, so they are already out of date. To go on, make new versions.`,
-          )
-        }
-        throw e
-      }
+      onbook(await api.post<BookPayload>(`${mine}/approve`)) // a refusal is shown in the server's words
       notice = `${name}'s look is approved.`
       undoable = false
     })
