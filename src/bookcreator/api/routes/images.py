@@ -77,6 +77,8 @@ class EditBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     description: str | None = Field(default=None, max_length=4000)
     cast: list[CastBody] | None = None
+    places: list[str] | None = None  # the ids of the declared places and things in it; [] for none
+    reference_detail: Literal["full", "light"] | None = None  # "light": one image per character
 
 
 class CleanupBody(BaseModel):
@@ -180,6 +182,8 @@ def edit(
             illustration_id,
             body.description,
             [m.model_dump() for m in body.cast] if body.cast is not None else None,
+            body.places,
+            body.reference_detail,
         )
     return answer(book)
 

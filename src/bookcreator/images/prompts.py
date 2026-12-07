@@ -14,7 +14,7 @@ from bookcreator.core.models import BookSpec, Character, Place
 from bookcreator.core.staleness import photo_paths_used, reference_inputs_fingerprint
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore, sha256_file
-from bookcreator.core.subjects import Subject, find_character, find_subject
+from bookcreator.core.subjects import Subject, find_character, find_place, find_subject
 from bookcreator.images.base import Capabilities, ImageRequest, Reference
 from bookcreator.images.engine_options import engine_options
 
@@ -264,10 +264,31 @@ def view_request(
 # ---------------------------------------------------------------------- scenes
 
 
+def _read_references(
+    view: StalenessView, subject: Subject, roles: Sequence[str], who: str, again: str
+) -> list[Reference]:
+    """The approved reference files of `roles` of a character, place or thing, each checked
+    against the hash it was approved with. `who` names it in a message; `again` says what to do."""
+    store = view.store
+    approved = store.state.references[subject.id]
+    absent = [role for role in roles if role not in approved.files or role not in approved.hashes]
+    if absent:
+        raise BookError(f"{who} has no approved {', '.join(absent)} reference image. {again}")
+    references = []
+    for role in roles:
+        reference = _reference(store, approved.files[role], subject, role)
+        if reference.sha256 != approved.hashes[role]:
+            raise BookError(
+                f"The {_role_label(role)} reference image of {who} changed after it was approved. "
+                f"{again}"
+            )
+        references.append(reference)
+    return references
+
+
 def _approved_references(
     view: StalenessView, character: Character, roles: Sequence[str]
 ) -> list[Reference]:
-    store = view.store
     status = view.references_status(character.id)
     if status == "missing":
         raise BookError(
@@ -280,23 +301,50 @@ def _approved_references(
             f"The reference images of {character.name} ({character.id}) are out of date: {reason} "
             "Approve them again, or accept them as they are, before making pictures with them."
         )
-    approved = store.state.references[character.id]
-    absent = [role for role in roles if role not in approved.files or role not in approved.hashes]
-    if absent:
+    return _read_references(
+        view, character, roles, f"{character.name} ({character.id})",
+        "Approve this character's references again.",
+    )
+
+
+def _approved_look(view: StalenessView, place: Place, roles: Sequence[str]) -> list[Reference]:
+    """The approved look of a place or thing (its item roles): refused, with words, while it has
+    none or while it is out of date and not accepted as it is."""
+    status = view.references_status(place.id)
+    if status == "missing":
         raise BookError(
-            f"{character.name} ({character.id}) has no approved {', '.join(absent)} reference "
-            "image. Approve this character's references again."
+            f"{place.name} has no approved look yet. Approve it in Places & things before "
+            "making pictures with it."
         )
-    references = []
-    for role in roles:
-        reference = _reference(store, approved.files[role], character, role)
-        if reference.sha256 != approved.hashes[role]:
-            raise BookError(
-                f"The {_role_label(role)} reference image of {character.name} ({character.id}) "
-                "changed after it was approved. Approve this character's references again."
-            )
-        references.append(reference)
-    return references
+    if status == "stale":
+        reason = view.references_stale_reason(place.id)
+        raise BookError(
+            f"The look of {place.name} is out of date: {reason} Make new looks or keep the old "
+            "one (Accept as is) in Places & things."
+        )
+    return _read_references(
+        view, place, roles, f"{place.name} ({place.id})",
+        "Make and approve its look again in Places & things.",
+    )
+
+
+# Words for a place or a thing in a scene: what the engine must keep of its look.
+_PLACE_MUST = (
+    "The setting must match Reference image {n}: same layout, landmarks and colours, seen from "
+    "whatever angle the scene needs."
+)
+_THING_MUST = "It must look exactly like Reference image {n}."
+
+
+def _place_lines(places: list[Place], first: int) -> list[str]:
+    """The "Places and things in this picture" block; the references of `places` are numbered
+    from `first`, one each."""
+    lines = ["Places and things in this picture:"]
+    for n, place in enumerate(places, first):
+        must = (_PLACE_MUST if place.kind == "place" else _THING_MUST).format(n=n)
+        description = f"{_plain(place.description)}. " if _plain(place.description) else ""
+        lines.append(f"- {place.id} ({place.name}, {place.kind}): {description}{must}")
+    return lines
 
 
 def scene_request(
@@ -308,19 +356,28 @@ def scene_request(
     roles: Sequence[str] | None = None,
     view: StalenessView | None = None,
 ) -> ImageRequest:
-    """A scene or cover with every cast member's approved references attached, labeled in order.
+    """A scene or cover with every cast member's approved references attached, labeled in order,
+    and then the approved look of each place or thing in it, numbered on from them.
 
     Each character brings the reference roles the image engine asks for
-    (`capabilities.scene_roles["character"]`), or `roles` if given. Raises `BookError` naming a
-    character whose references are missing, stale or incomplete; nothing is ever left out
-    silently. A caller that makes many requests passes one `view`, so that the page plan and the
-    photo hashes are read once.
+    (`capabilities.scene_roles["character"]`; `capabilities.light_roles` for a picture that asks
+    for light references), or `roles` if given; a place or thing brings its one look
+    (`capabilities.scene_roles["item"]`). Raises `BookError` naming a character, place or thing
+    whose look is missing, stale or incomplete; nothing is ever left out silently, and the
+    number of references is never cut to fit (`Capabilities.check` refuses too many, with words).
+    A caller that makes many requests passes one `view`, so that the page plan and the photo
+    hashes are read once.
     """
     provider = _provider(spec)
     view = view or StalenessView(store)
     if view.plan is None:
         raise BookError("This book has no page plan yet")
     illustration = view.illustration(illustration_id)
+    character_roles = roles or (
+        capabilities.light_roles
+        if illustration.reference_detail == "light"
+        else capabilities.scene_roles["character"]
+    )
 
     members = []
     for member in illustration.cast:
@@ -348,9 +405,12 @@ def scene_request(
         if character.id in done:
             continue
         done.add(character.id)
-        references += _approved_references(
-            view, character, roles or capabilities.scene_roles["character"]
-        )
+        references += _approved_references(view, character, character_roles)
+    # Places and things come after every character, numbered on from their references.
+    items = [find_place(spec, place_id) for place_id in dict.fromkeys(illustration.places)]
+    first_item = len(references) + 1
+    for item in items:
+        references += _approved_look(view, item, capabilities.scene_roles["item"])
 
     if illustration.kind == "cover":
         framing = "A picture-book cover illustration with a clear focal point"
@@ -373,6 +433,8 @@ def scene_request(
                 "Each character must look exactly like its own reference images: same face, "
                 "hair, body shape, colours and outfit. Never mix up or swap characters."
             )
+    if items:
+        lines += _place_lines(items, first_item)
     width, height = _size(spec, illustration.aspect_ratio)
     return ImageRequest(
         operation="scene" if illustration.kind == "scene" else "cover",
@@ -388,6 +450,7 @@ def scene_request(
             "kinds": sorted({c.kind for c, _, _ in members}),
             "illustration_id": illustration_id,
             "characters": [c.id for c, _, _ in members],
+            "places": [item.id for item in items],
             **engine_options(spec),
         },
     )

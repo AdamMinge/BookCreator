@@ -739,6 +739,33 @@ def test_estimate_route(client, book_id):
     assert client.post(url(book_id, "illustrations/estimate"), json={"ids": []}).status_code == 422
 
 
+def test_the_picture_edit_takes_places_and_the_reference_detail_over_http(client, book_id, book):
+    from bookcreator.services import places
+
+    places.create_place(book, {"name": "Garden", "description": "A lawn"})
+    path = url(book_id, "illustrations/ill-2-1")  # Max, Zoe and Rosa
+    edited = client.put(path, json={"places": ["garden"], "reference_detail": "light"})
+    assert edited.status_code == 200, edited.text
+    shown = {i["id"]: i for i in edited.json()["illustrations"]}["ill-2-1"]
+    assert (shown["places"], shown["reference_detail"]) == (["garden"], "light")
+    assert shown["needed"] == 4 and shown["limit"] == 16  # 3 x one image + the garden; OpenAI takes 16
+    assert {i["id"]: i for i in edited.json()["illustrations"]}["ill-1-1"]["needed"] == 3
+
+    over = client.post(url(book_id, "illustrations/estimate"), json={"ids": ["ill-2-1"]}).json()
+    assert over["over_budget"] == []
+
+    kept = client.put(path, json={"description": "Max, Zoe and Rosa wave"})
+    assert kept.status_code == 200
+    again = {i["id"]: i for i in kept.json()["illustrations"]}["ill-2-1"]
+    assert (again["places"], again["reference_detail"]) == (["garden"], "light")  # not named: kept
+    assert client.put(path, json={"places": []}).json()["illustrations"][2]["places"] == []
+
+    unknown = client.put(path, json={"places": ["shed"]})
+    assert unknown.status_code == 422 and "unknown place or thing shed" in unknown.text
+    assert client.put(path, json={"reference_detail": "heavy"}).status_code == 422
+    assert client.put(path, json={"places": "garden"}).status_code == 422
+
+
 def test_the_whole_flow_over_http(client, ctx, book_id, book, provider):
     pilot = client.post(
         url(book_id, "illustrations/pilot"), json={**based_on(client, book_id, "pilot"), "versions": 2}

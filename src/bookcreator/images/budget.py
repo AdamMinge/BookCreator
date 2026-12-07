@@ -13,9 +13,11 @@ from bookcreator.images.base import Capabilities
 def reference_budget(capabilities: Capabilities, illustration: Illustration) -> tuple[int, int]:
     """(needed, limit): the reference images `illustration` would carry, and the most the engine
     takes. Each distinct character brings its scene roles (the light roles for a picture that
-    asks for light references), however often it appears in the cast."""
-    # Pictures cannot ask for light references yet; once they can, the field is read here.
-    light = getattr(illustration, "reference_detail", "full") == "light"
+    asks for light references), however often it appears in the cast; each distinct place or
+    thing brings its item roles, light or not."""
+    light = illustration.reference_detail == "light"
     roles = capabilities.light_roles if light else capabilities.scene_roles["character"]
     characters = {member.character_id for member in illustration.cast}
-    return len(characters) * len(roles), capabilities.max_references
+    items = set(illustration.places)
+    needed = len(characters) * len(roles) + len(items) * len(capabilities.scene_roles["item"])
+    return needed, capabilities.max_references

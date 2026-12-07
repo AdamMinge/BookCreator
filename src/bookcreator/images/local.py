@@ -531,7 +531,7 @@ class LocalEngine:
         if count > MAX_PROMPT_TOKENS:
             raise GenerationError(
                 f"This picture's description is too long for the local engine ({count} tokens; "
-                f"it takes {MAX_PROMPT_TOKENS}). Shorten the scene or character descriptions.",
+                f"it takes {MAX_PROMPT_TOKENS}). Shorten the scene, character or place descriptions.",
                 "invalid",
             )
         return -(-count // 64) * 64

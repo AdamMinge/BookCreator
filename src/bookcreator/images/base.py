@@ -45,7 +45,8 @@ class ImageRequest:
     """One image to make. `options` must stay JSON-serializable (it crosses to the GPU worker).
 
     `options["fingerprint"]` is the generation-input fingerprint the result is stored under;
-    `options["kinds"]` lists the kinds of the characters present, for `Capabilities.check`.
+    `options["kinds"]` lists the kinds of the characters present (never a place or a thing), for
+    `Capabilities.check`; `options["places"]` holds the ids of the places and things in a scene.
     """
 
     operation: Operation

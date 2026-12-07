@@ -335,6 +335,7 @@ def test_long_prompts_are_never_cut_silently(tmp_path):
     with pytest.raises(GenerationError) as info:
         engine.generate(request_for(spec, prompt="word " * 5000).to_dict(), tmp_path / "b.png")
     assert info.value.kind == "invalid" and "too long" in info.value.message
+    assert info.value.message.endswith("Shorten the scene, character or place descriptions.")
 
 
 def test_style_lora_is_loaded_pinned_and_triggered(tmp_path):

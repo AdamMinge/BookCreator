@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -31,6 +31,8 @@ from bookcreator.core.store import BookError
 from bookcreator.core.validate import validate_plan
 from bookcreator.images import prompts
 from bookcreator.images.base import Capabilities, GenerationError, ImageRequest
+from bookcreator.images.budget import reference_budget
+from bookcreator.images.engine_options import declared_capabilities
 from bookcreator.jobs.queue import ImageWork, JobError, JobRunning
 from bookcreator.services import Conflict, NotFound, OpenBook, locked
 from bookcreator.services import plan as plan_service
@@ -133,8 +135,10 @@ def _locations(plan: PagePlan, story: StoryDraft | None) -> dict[str, str]:
 
 def pilot_ids(plan: PagePlan, count: int, story: StoryDraft | None = None) -> list[str]:
     """The scenes to make first (never a cover): the one with the most characters, then one with
-    a single character (a close view), then one somewhere else; after that, scenes spread through
-    the book. No scene twice, and fewer than `count` when the book has fewer scenes."""
+    a single character (a close view); then scenes with a place or thing that no scene picked so
+    far shows (the one with the most such items first); then one somewhere else; after that,
+    scenes spread through the book. No scene twice, and fewer than `count` when the book has
+    fewer scenes."""
     scenes = [i for i in reading_order(plan) if i.kind == "scene"]
     if count < 1 or not scenes:
         return []
@@ -147,8 +151,17 @@ def pilot_ids(plan: PagePlan, count: int, story: StoryDraft | None = None) -> li
         if found is not None and found not in picked:
             picked.append(found)
 
+    def uncovered(scene: Illustration) -> int:
+        shown = {item for p in picked for item in p.places}
+        return len(set(scene.places) - shown)
+
     pick(max(scenes, key=lambda i: (size[i.id], -position[i.id])))
     pick(next((i for i in scenes if i not in picked and size[i.id] == 1), None))
+    while len(picked) < min(count, len(scenes)):  # a place or thing nobody shows yet
+        rest = [i for i in scenes if i not in picked and uncovered(i)]
+        if not rest:
+            break
+        pick(max(rest, key=lambda i: (uncovered(i), -position[i.id])))
     seen = {where[i.id] for i in picked if i.id in where}
     pick(next((i for i in scenes if i not in picked and i.id in where and where[i.id] not in seen), None))
     while len(picked) < min(count, len(scenes)):
@@ -224,10 +237,33 @@ def _chosen_ids(plan: PagePlan, ids: list[str]) -> list[Illustration]:
     return [by_id[i] for i in unique]
 
 
+def _capabilities(book: OpenBook) -> Capabilities | None:
+    """What the image engine takes, or None when that cannot be read now (no key, an engine that
+    is not installed, no picture jobs on this book): then no limit can be said."""
+    if book.queue is None:
+        return None
+    try:
+        return book.queue.capabilities()
+    except (GenerationError, BookError):
+        return None
+
+
+def _over_budget(capabilities: Capabilities | None, pictures: list[Illustration]) -> list[str]:
+    """The ids of the pictures that need more reference images than the engine takes."""
+    if capabilities is None:
+        return []
+    over = []
+    for picture in pictures:
+        needed, limit = reference_budget(capabilities, picture)
+        if needed > limit:
+            over.append(picture.id)
+    return over
+
+
 def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict[str, Any]:
     """What starting a batch of `ids` would do: the number of image requests (pictures × versions),
     whether they are paid, and how they compare with the run's request limit. `generate` submits
-    exactly `requests` of them."""
+    exactly `requests` of them. `over_budget` lists the pictures too big for the engine."""
     chosen = _chosen_ids(book.require_plan(_NEEDS_PLAN), ids)
     count = _versions(book, versions)
     generation = book.store.spec.generation
@@ -242,6 +278,9 @@ def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict
         "limit": limit,
         "over_limit": requests > limit,
         "after_limit": max(0, requests - limit),
+        # the pictures that carry more reference images than the engine takes (the start refuses
+        # them, with words); empty when the engine's limit cannot be read
+        "over_budget": _over_budget(_capabilities(book), chosen),
         "story_revision": book.store.state.current.get("story"),
         "plan_revision": book.store.state.current.get("plan"),
     }
@@ -517,6 +556,11 @@ def list_view(book: OpenBook) -> dict[str, Any]:
     pilot = store.state.pilot_ids
     making = book.queue.pending_targets() if book.queue is not None else set()
     names = {c.id: c.name for c in spec.characters}
+    # The reference images a picture carries, and how many the engine takes. When the engine
+    # cannot be asked (no key, not installed) there is no limit to say, but what a picture needs
+    # is still known from the engine's settings.
+    capabilities = _capabilities(book)
+    counting = capabilities or declared_capabilities(spec)
     items = []
     stale_by: dict[str, list[str]] = {}
     for illustration in reading_order(plan):
@@ -533,6 +577,10 @@ def list_view(book: OpenBook) -> dict[str, Any]:
                 "name": scene_name(plan, illustration),
                 "description": illustration.description,
                 "cast": [m.model_dump() for m in illustration.cast],
+                "places": list(illustration.places),
+                "reference_detail": illustration.reference_detail,
+                "needed": reference_budget(counting, illustration)[0],
+                "limit": capabilities.max_references if capabilities else None,
                 "aspect_ratio": illustration.aspect_ratio,
                 "status": view.illustration_status(illustration.id),
                 "stale_reason": view.illustration_stale_reason(illustration.id),
@@ -575,9 +623,14 @@ def edit_illustration(
     illustration_id: str,
     description: str | None = None,
     cast: list[dict[str, Any]] | None = None,
+    places: list[str] | None = None,
+    reference_detail: Literal["full", "light"] | None = None,
 ) -> None:
-    """Change a picture's scene description and/or who is in it. This is a new plan revision
-    through the plan's own validated save, so what it makes stale is the picture alone."""
+    """Change a picture's scene description, who is in it, which places and things are in it
+    (`places`: the ids in order, `[]` for none) and how many reference images it asks for
+    (`reference_detail`: "full", or "light" for one image per character). What is not given stays.
+    This is a new plan revision through the plan's own validated save (an unknown place or thing
+    is refused, `PlanInvalid`), so what it makes stale is the picture alone."""
     book.store.require_writable()
     plan_service.require_no_live_run(book, "plan")
     current = book.require_plan(_NEEDS_PLAN)
@@ -594,6 +647,10 @@ def edit_illustration(
             found.cast = [CastMember.model_validate(member) for member in cast]
         except ValidationError as exc:
             raise BookError("Each character in a picture needs an id and an outfit") from exc
+    if places is not None:
+        found.places = list(dict.fromkeys(places))
+    if reference_detail is not None:
+        found.reference_detail = reference_detail
     plan_service.save_plan(book, plan, current)
 
 
