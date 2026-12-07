@@ -2,7 +2,8 @@
 
     fix     A: a language-fix pass over a written Polish story (Bielik, or Qwen for comparison)
     schema  B: Bielik with a JSON schema as `format`: a small request, then a whole page plan
-    story   C: the story step again from a saved outline, with a prompt variant (c1, c2, c3)
+    story   C: the story step again from a saved outline, with a prompt variant (c0 only now: c1, c2
+            and c3 are historical, built into the planner since Task 4e, and refuse to run)
 
 It reuses `spike_story_models` (the engine, the backend that records every call, the books).
 Planner prompt functions are monkeypatched here for the variants; `src/` is not changed.
@@ -294,6 +295,12 @@ def _chunk_prompt_c2(spec, outline, chunk, part, parts, written, limits, *, comi
 
 
 def _apply(variant: str, comic: bool) -> None:
+    if variant != "c0":  # historical: these patches were written against the planner before Task 4e
+        raise SystemExit(
+            f"Variant {variant} is historical: it patched the planner as it was before Task 4e (one "
+            "SENTENCE_WORDS for every language, the old beat rows). The planner now has C2 for picture "
+            "books and C3 for comics built in, so run c0 to try today's prompt."
+        )
     if variant in ("c1", "c2", "c3"):
         planner._target = _target_at_least
     if variant in ("c2", "c3"):

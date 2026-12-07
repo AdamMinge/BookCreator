@@ -182,8 +182,9 @@ async def write_story(book: OpenBook) -> str:
         result = _asking(lambda: planner.write_story_with_suggestions(spec, outline, llm, progress=report))
         if planner.checks_language(spec):
             checking = lambda part, parts: report(part, parts, phase="language")  # noqa: E731
-            beats = planner.check_language(spec, result.draft.beats, llm, progress=checking)
-            result.draft = result.draft.model_copy(update={"beats": beats})
+            checked = planner.check_language(spec, result.draft.beats, llm, progress=checking)
+            result.draft = result.draft.model_copy(update={"beats": checked.beats})
+            result.unchecked_language_parts = checked.unchecked  # logged by the planner; not shown yet
         return result
 
     def commit(result: Any) -> None:

@@ -911,13 +911,17 @@ class LanguagePartsLLM(PartsLLM):
     """`PartsLLM` that also answers the language pass, with the text it is given ("word" made
     "słowo"); with `gated`, it waits for the test before it answers the pass's first request."""
 
-    def __init__(self, ctx, book_id, gated=False):
+    def __init__(self, ctx, book_id, gated=False, broken=False):
         super().__init__(ctx, book_id)
         self.gated, self.started, self.proceed = gated, threading.Event(), threading.Event()
+        self.broken = broken  # answer the pass with no JSON
 
     def complete(self, system, user):
         if "Check the language" not in user:
             return super().complete(system, user)
+        if self.broken:
+            self.calls.append((system, user))
+            return "no JSON here"
         if self.gated and not self.started.is_set():
             self.started.set()
             assert self.proceed.wait(WAIT), "the test never opened the gate"
@@ -946,6 +950,24 @@ def test_a_non_english_story_is_checked_for_language_after_it_is_written(client,
     assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2, "phase": "language"}
     beats = client.get(url(book_id, "story")).json()["draft"]["beats"]
     assert len(beats) == 6 and all(b["narration"] == " ".join(["słowo"] * 20) for b in beats)
+
+
+def test_a_language_check_that_never_works_keeps_the_text_as_written_and_logs_it(client, ctx, book_id, caplog):
+    import logging
+
+    client.put(url(book_id, "settings"), json={"language": "pl"}).raise_for_status()
+    seed(ctx, book_id, story=draft(6), plan=False)
+    parts = LanguagePartsLLM(ctx, book_id, broken=True)
+    ctx.text_factory = lambda spec, secrets: parts
+    with caplog.at_level(logging.WARNING, logger="bookcreator.story.planner"):
+        started = client.post(url(book_id, "story/write")).json()
+        wait(ctx, book_id)
+    assert len(parts.calls) == 2 + 2 * 3  # two parts written, then each language part tried three times
+    run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
+    assert run["state"] == "complete"
+    beats = client.get(url(book_id, "story")).json()["draft"]["beats"]
+    assert all(b["narration"] == " ".join(["word"] * 20) for b in beats)
+    assert caplog.text.count("kept as written") == 2
 
 
 def test_an_english_story_skips_the_language_check(client, ctx, book_id):

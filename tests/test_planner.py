@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 
 import pytest
@@ -1546,6 +1547,8 @@ def test_a_comic_asks_for_at_least_three_lines_when_two_who_can_speak_share_a_be
     write_story(spec, make_draft(4).outline, llm)
     user = llm.calls[0][1]
     assert "When two or more characters who can speak are in a beat's cast, write at least 3 lines for that beat" in user
+    bubbles = planner.comic_budget(spec, 4).bubbles
+    assert f"- b1, 3–{bubbles} lines, about " in user  # the row's range starts where the rule does
     assert "Real animals cannot speak" in user and "A beat with one character in its cast may have fewer" in user
     # a book with one character who can speak (max, and zo the real cat) is not asked for it
     llm = ScriptedLLM([beats_reply(ids(1, 2), words=30), beats_reply(ids(3, 4), words=30)])
@@ -1568,6 +1571,7 @@ def test_a_comic_panel_of_two_bubbles_asks_for_as_many_lines_as_it_holds(tmp_pat
     write_story(spec, make_draft(4).outline, llm)
     user = llm.calls[0][1]
     assert "write at least 2 lines for that beat" in user and "at least 3 lines" not in user
+    assert "- b1, 2 lines, about " in user
     assert "a panel holds at most 2 speech bubbles" in user  # the budget stays the upper limit
 
 
@@ -1591,24 +1595,50 @@ def test_a_part_that_mentions_a_beat_or_its_id_is_sent_back_naming_the_beat_and_
     spec = pl_spec(tmp_path)
     reply = beats_reply(ids(1, 4))
     leaked = with_text(reply, beat=2, narration="Zapach wilgoci, który czuł pies w beatcie b3.")
-    shout = with_text(reply, beat=1, lines=[("max", "Look, B2 again!")])
-    llm = ScriptedLLM([leaked, shout, reply])
+    loan = with_text(reply, beat=1, lines=[("max", "To był dobry beat, prawda?")])
+    llm = ScriptedLLM([leaked, loan, reply])
     draft = write_story(spec, make_draft(4).outline, llm)
     assert len(llm.calls) == 3 and draft.beats[2].narration.startswith("b3text")
     first = llm.calls[1][1].split("rejected:")[1]
-    assert "beat b3" in first and '"beatcie"' in first and '"b3"' in first and NO_META in first
+    assert "beat b3" in first and '"beatcie b3"' in first and NO_META in first
     second = llm.calls[2][1].split("rejected:")[1]
-    assert "beat b2" in second and '"B2"' in second
-    # an English book is checked as well: "beats" in any form
-    llm = ScriptedLLM([with_text(reply, beat=0, narration="The next beats will tell."), reply])
-    write_story(make_spec(tmp_path), make_draft(4).outline, llm)
-    assert len(llm.calls) == 2 and '"beats"' in llm.calls[1][1].split("rejected:")[1]
+    assert "beat b2" in second and '"beat"' in second
+    # an English book: a beat word next to an id, and the outline's own ids
+    for text in ("Beat b4 begins at the shore.", "And so beat 3 ends.", "Back to b2 we go."):
+        llm = ScriptedLLM([with_text(reply, beat=0, narration=text + PAD), reply])
+        write_story(make_spec(tmp_path), make_draft(4).outline, llm)
+        assert len(llm.calls) == 2 and "beat b1: the text mentions" in llm.calls[1][1], text
 
 
-def test_a_mention_of_a_beat_on_the_last_try_still_fails_the_story(tmp_path):
-    reply = with_text(beats_reply(["b1"]), narration="As the outline says in b1, Max runs." + PAD)
-    with pytest.raises(PlanningError, match='beat b1.*"b1"'):
-        write_story(pl_spec(tmp_path), make_draft(1).outline, ScriptedLLM([reply] * 3))
+def test_ordinary_words_names_and_other_ids_are_not_mentions_of_beats(tmp_path):
+    spec = pl_spec(tmp_path)
+    spec.characters.append(Character(id="beata", name="Beata", description="a girl"))
+    spec.characters.append(Character(id="bea", name="Beatrix Potts", description="a woman"))
+    texts = [
+        "Beata biegnie, a Beatka i Beatrix patrzą.",  # names, and words that start with them
+        "Witaminy B12 i B2, autobus b9, pokój B3.",  # not the outline's ids (b1-b4), or not lowercase
+        "Beaty?",  # a name's form
+    ]
+    for text in texts:
+        llm = ScriptedLLM([with_text(beats_reply(ids(1, 4)), beat=0, narration=text + PAD)])
+        write_story(spec, make_draft(4).outline, llm)
+        assert len(llm.calls) == 1, text
+    english = make_spec(tmp_path)
+    for text in ("Her heart beat fast, and the drums beat on.", "They beat the storm; the beaten path, the beats of rain."):
+        llm = ScriptedLLM([with_text(beats_reply(ids(1, 4)), beat=0, narration=text + PAD)])
+        write_story(english, make_draft(4).outline, llm)
+        assert len(llm.calls) == 1, text
+
+
+def test_a_last_try_that_fails_only_for_a_mention_of_a_beat_is_kept_as_it_is(tmp_path):
+    reply = with_text(beats_reply(["b1"]), narration="As the outline says in beat b1, Max runs." + PAD)
+    llm = ScriptedLLM([reply] * 3)
+    draft = write_story(pl_spec(tmp_path), make_draft(1).outline, llm)
+    assert len(llm.calls) == 3 and draft.beats[0].narration.startswith("As the outline says")
+    # any other fault still fails the part
+    bad = with_text(reply, lines=[("zo", "Miau")])  # zo is not in the beat's cast
+    with pytest.raises(PlanningError, match="zo speaks but is not in the beat's cast"):
+        write_story(pl_spec(tmp_path), make_draft(1).outline, ScriptedLLM([bad] * 3))
 
 
 def test_an_english_sound_from_a_real_animal_in_a_non_english_book_is_sent_back(tmp_path):
@@ -1647,10 +1677,10 @@ def test_a_last_try_that_fails_only_for_an_english_sound_is_kept_as_it_is(tmp_pa
     result = write_story_with_suggestions(spec, make_draft(1).outline, ScriptedLLM([json.dumps(both)] * 3))
     assert [line.speaker for line in result.draft.beats[0].lines] == ["zo"]
     assert [c.id for c in result.suggested_characters] == ["dziadek"]
-    # with a mention of a beat as well: it fails
+    # with a mention of a beat as well: both are content, so it is kept as it is
     worse = with_text(reply, narration="W beatcie kot mruczy." + PAD)
-    with pytest.raises(PlanningError, match="beat"):
-        write_story(spec, make_draft(1).outline, ScriptedLLM([worse] * 3))
+    draft = write_story(spec, make_draft(1).outline, ScriptedLLM([worse] * 3))
+    assert draft.beats[0].narration.startswith("W beatcie")
 
 
 def test_words_and_sentences_are_counted_by_the_books_language(tmp_path):
@@ -1678,6 +1708,8 @@ def test_words_and_sentences_are_counted_by_the_books_language(tmp_path):
 
 
 def test_a_short_beat_is_asked_for_concrete_additions_on_top_of_the_numbers(tmp_path):
+    from bookcreator.story.planner import comic_budget
+
     spec = make_spec(tmp_path)
     low, high = word_targets(spec, make_draft(1).outline)["b1"]
     llm = ScriptedLLM([beats_reply(["b1"], words=10), beats_reply(["b1"], words=low)])
@@ -1691,7 +1723,9 @@ def test_a_short_beat_is_asked_for_concrete_additions_on_top_of_the_numbers(tmp_
     low, high = word_targets(comic, make_draft(1).outline)["b1"]
     llm = ScriptedLLM([beats_reply(["b1"], words=3), beats_reply(["b1"], words=low)])
     write_story(comic, make_draft(1).outline, llm)
-    assert f"beat b1 is 3 words; aim for {low}–{high}: add 1–2 lines: a reply, a question or a reaction" in llm.calls[1][1]
+    bubbles = comic_budget(comic, 1).bubbles
+    assert (f"beat b1 is 3 words; aim for {low}–{high}: add 1–2 lines (at most {bubbles} in all), "
+            "or make a reply longer") in llm.calls[1][1]
 
 
 # ---------------------------------------------------------------- the language pass
@@ -1720,7 +1754,7 @@ def test_an_english_book_has_no_language_pass(tmp_path):
     assert checks_language(pl_spec(tmp_path)) and checks_language(make_spec(tmp_path, language="de"))
     beats = written(4)
     llm = ScriptedLLM([])
-    assert check_language(make_spec(tmp_path), beats, llm) == beats and llm.calls == []
+    assert check_language(make_spec(tmp_path), beats, llm).beats == beats and llm.calls == []
 
 
 def test_the_language_pass_rereads_the_story_in_parts_of_four_and_keeps_the_rest_of_each_beat(tmp_path):
@@ -1730,7 +1764,7 @@ def test_the_language_pass_rereads_the_story_in_parts_of_four_and_keeps_the_rest
     beats = written(6)
     llm = ScriptedLLM([fixed_reply(beats[:4]), fixed_reply(beats[4:])])
     seen = []
-    out = check_language(spec, beats, llm, progress=lambda n, m: seen.append((n, m)))
+    out = check_language(spec, beats, llm, progress=lambda n, m: seen.append((n, m))).beats
     assert LANGUAGE_CHUNK_BEATS == 4 and len(llm.calls) == 2 and seen == [(1, 2), (2, 2)]
     assert [b.id for b in out] == ids(1, 6)
     assert out[0].narration.startswith("b1text słowo") and out[0].lines[0].text == "hello!"
@@ -1753,12 +1787,12 @@ def test_the_language_pass_keeps_real_animals_to_their_sounds(tmp_path):
     spec = pl_spec(tmp_path)  # zo: a real cat
     beats = written(1)
     llm = ScriptedLLM([fixed_reply(beats)])
-    check_language(spec, beats, llm)
+    check_language(spec, beats, llm).beats
     user = llm.calls[0][1]
     assert "Zo" in user and "a real cat" in user and "never words" in user and "English" in user
     spec.characters = spec.characters[:1]
     llm = ScriptedLLM([fixed_reply(beats)])
-    check_language(spec, beats, llm)
+    check_language(spec, beats, llm).beats
     assert "real" not in llm.calls[0][1].split("Keep:")[1].split("Answer")[0]
 
 
@@ -1778,7 +1812,7 @@ def test_a_language_fix_that_changes_the_shape_or_length_keeps_the_original_part
     spec = pl_spec(tmp_path)
     beats = written(2)  # 24 words in the part: 15% is 3.6 words
     llm = ScriptedLLM([fixed_reply(beats, change)] * 3)
-    out = check_language(spec, beats, llm)
+    out = check_language(spec, beats, llm).beats
     assert out == beats and len(llm.calls) == 3  # ask_json's own tries, then the original
     assert "rejected" in llm.calls[1][1]
 
@@ -1790,7 +1824,7 @@ def test_a_language_fix_within_fifteen_percent_with_speakers_by_name_is_kept(tmp
     beats = written(2)  # 24 words
     longer = lambda b: {**b, "narration": b["narration"] + " a",  # noqa: E731
                         "lines": [{"speaker": "Max", "text": x["text"]} for x in b["lines"]]}
-    out = check_language(spec, beats, ScriptedLLM([fixed_reply(beats, longer)]))
+    out = check_language(spec, beats, ScriptedLLM([fixed_reply(beats, longer)])).beats
     assert out != beats and out[0].narration.endswith("słowo a") and out[0].lines[0].speaker == "max"
 
 
@@ -1801,10 +1835,10 @@ def test_a_language_fix_with_an_english_animal_sound_keeps_the_original(tmp_path
     beats = [b.model_copy(update={"lines": [Line(speaker="zo", text="Miau")]}) for b in written(1)]
     woof = lambda b: {**b, "lines": [{"speaker": "zo", "text": "Woof"}]}  # noqa: E731
     llm = ScriptedLLM([fixed_reply(beats, woof)] * 3)
-    assert check_language(spec, beats, llm) == beats and len(llm.calls) == 3
+    assert check_language(spec, beats, llm).beats == beats and len(llm.calls) == 3
 
 
-def test_a_failed_language_request_keeps_the_original_and_never_fails_the_story(tmp_path):
+def test_a_failed_language_request_keeps_the_original_and_never_fails_the_story(tmp_path, caplog):
     from bookcreator.story.planner import check_language
     from bookcreator.text.base import TextError
 
@@ -1816,11 +1850,57 @@ def test_a_failed_language_request_keeps_the_original_and_never_fails_the_story(
             raise TextError("The engine is not running.")
 
     beats = written(6)
-    assert check_language(pl_spec(tmp_path), beats, Down()) == beats
+    checked = check_language(pl_spec(tmp_path), beats, Down())
+    assert checked.beats == beats and checked.unchecked == 2
     assert Down.calls == 2  # one try a part: a backend error is not retried
     llm = ScriptedLLM(["not json"] * 3 + [fixed_reply(beats[4:])])
-    out = check_language(pl_spec(tmp_path), beats, llm)
-    assert out[:4] == beats[:4] and out[4].narration != beats[4].narration
+    with caplog.at_level(logging.WARNING, logger="bookcreator.story.planner"):
+        checked = check_language(pl_spec(tmp_path), beats, llm)
+    assert checked.beats[:4] == beats[:4] and checked.beats[4].narration != beats[4].narration
+    assert checked.unchecked == 1
+    assert "language check of part 1 of 2 kept as written" in caplog.text
+
+
+def test_the_language_pass_refuses_a_beat_that_grows_past_a_fifth_or_its_page(tmp_path):
+    from bookcreator.story.planner import check_language
+
+    spec = pl_spec(tmp_path)
+    beats = written(4, words=20)  # 80 words: +15% is 12
+    grows = lambda b: {**b, "narration": b["narration"] + (" więcej" * 12 if b["id"] == "b1" else "")}  # noqa: E731
+    llm = ScriptedLLM([fixed_reply(beats, grows)] * 3)
+    assert check_language(spec, beats, llm).beats == beats and len(llm.calls) == 3  # b1 +60%, the part +15%
+    assert "beat b1" in llm.calls[1][1].split("rejected:")[1]
+    # a fifth more is fine, and a tiny beat may change by two words
+    fifth = lambda b: {**b, "narration": b["narration"] + (" więcej" * 4 if b["id"] == "b1" else "")}  # noqa: E731
+    assert check_language(spec, beats, ScriptedLLM([fixed_reply(beats, fifth)])).beats != beats
+    tiny = [b.model_copy(update={"narration": "", "lines": [Line(speaker="max", text="Jest tu nikogo!")]}) for b in beats]
+    better = lambda b: {**b, "lines": [{"speaker": "max", "text": "Nikogo tu nie ma!"}]} if b["id"] == "b1" else b  # noqa: E731
+    out = check_language(spec, tiny, ScriptedLLM([fixed_reply(tiny, better)])).beats
+    assert out[0].lines[0].text == "Nikogo tu nie ma!"
+    # never past what its page holds
+    spec.format.typography.body_pt = 40  # a tiny text box
+    from bookcreator.story.planner import _limits_for
+
+    room = _limits_for(spec, [b.id for b in beats])["b1"][2] - LINE_BREAK_WORDS
+    assert room < 24  # b1 at a fifth more: 24 words
+    llm = ScriptedLLM([fixed_reply(beats, fifth)] * 3)
+    assert check_language(spec, beats, llm).beats == beats
+    assert "more than its page holds" in llm.calls[1][1]
+
+
+@pytest.mark.parametrize("change", [
+    lambda b: {**b, "narration": ""},
+    lambda b: {**b, "narration": None},
+    lambda b: {**b, "lines": [{"speaker": "max", "text": " "}]},
+])
+def test_the_language_pass_refuses_an_emptied_narration_or_line(tmp_path, change):
+    from bookcreator.story.planner import check_language
+
+    beats = written(4, words=40)  # an emptied caption is a small share of the part
+    first_only = lambda b: change(b) if b["id"] == "b1" else b  # noqa: E731
+    llm = ScriptedLLM([fixed_reply(beats, first_only)] * 3)
+    assert check_language(pl_spec(tmp_path), beats, llm).beats == beats and len(llm.calls) == 3
+    assert "beat b1" in llm.calls[1][1].split("rejected:")[1] and "empty" in llm.calls[1][1]
 
 
 def test_a_stopped_language_pass_asks_nothing_more(tmp_path):
@@ -1836,7 +1916,7 @@ def test_a_stopped_language_pass_asks_nothing_more(tmp_path):
     beats = written(8)
     llm = ScriptedLLM([fixed_reply(beats[:4])])
     with pytest.raises(Stop):
-        check_language(pl_spec(tmp_path), beats, llm, progress=progress)
+        check_language(pl_spec(tmp_path), beats, llm, progress=progress).beats
     assert len(llm.calls) == 1
 
 
@@ -1845,7 +1925,7 @@ def test_a_part_with_no_words_is_not_sent_to_the_language_pass(tmp_path):
 
     beats = [b.model_copy(update={"narration": "", "lines": []}) for b in written(4)]
     llm = ScriptedLLM([])
-    assert check_language(pl_spec(tmp_path), beats, llm) == beats and llm.calls == []
+    assert check_language(pl_spec(tmp_path), beats, llm).beats == beats and llm.calls == []
 
 
 def test_the_fake_story_writer_gives_the_language_pass_its_text_back_unchanged(tmp_path):
@@ -1856,5 +1936,15 @@ def test_the_fake_story_writer_gives_the_language_pass_its_text_back_unchanged(t
     llm = FakeStoryLLM()
     draft = write_story(spec, generate_outline(spec, llm), llm)
     before = len(llm.calls)
-    assert check_language(spec, draft.beats, llm) == draft.beats
+    assert check_language(spec, draft.beats, llm).beats == draft.beats
     assert len(llm.calls) == before + 3  # 12 beats: three parts of four
+
+
+def test_a_beat_with_no_text_gets_a_plain_what_happens_label(tmp_path):
+    from bookcreator.story.planner import _chunk_prompt
+
+    spec = make_spec(tmp_path)
+    outline = make_draft(2).outline
+    user = _chunk_prompt(spec, outline, ["b1", "b2"], 1, 1, [], {"b1": (0, 0, 0), "b2": (44, 67, 90)})
+    assert "- b1, no text.\n  What happens: s\n" in user
+    assert f"- b2, about 4–5 sentences (44–67 words).\n  {LABEL}: s" in user
