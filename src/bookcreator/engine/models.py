@@ -12,7 +12,7 @@ import json
 import logging
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -35,6 +35,13 @@ class EngineModel:
     name: str  # what the author sees
     bytes: int  # the download size
     purpose: Literal["checker", "story"]
+    # A story model's request settings (`text.local`): whether the engine is asked for JSON
+    # (`format: "json"`; a model whose engine cannot do that has its replies read by the
+    # planner's `_extract_json` instead), whether it thinks first, and its Ollama `options`
+    # (`num_ctx` is the smallest context; a larger request gets more, see `text.local`).
+    json_mode: bool = True
+    think: bool = False
+    options: dict[str, Any] = field(default_factory=dict, hash=False)
 
 
 # The picture checker: Qwen3-VL 4B Instruct in 4-bit (Q4_K_M), the model Task 1 measured.
@@ -51,7 +58,33 @@ MODELS: dict[str, EngineModel] = {
         bytes=3_337_225_651,
         purpose="checker",
     ),
+    # The story model: Qwen3.5 9B in 4-bit, the pick of the story-model spike (Task 4,
+    # docs/superpowers/notes/2026-12-07-story-model-spike.md, "The pick, after the rerun"): every
+    # answer valid, a 12-page book in about 4 minutes, fully on an 8 GB card at num_ctx 8192.
+    # Its Polish needs a read-through. No alternative is listed: Bielik 11B writes better Polish
+    # but this engine cannot run it in JSON mode. Size: the registry manifest, 2026-12-07.
+    "qwen3.5:9b": EngineModel(
+        id="qwen3.5:9b",
+        tag="qwen3.5:9b",
+        name="Qwen3.5 9B — recommended",
+        bytes=6_550_825_550,
+        purpose="story",
+        json_mode=True,
+        think=False,
+        options={"temperature": 0.7, "top_p": 0.9, "num_ctx": 8192},
+    ),
 }
+
+DEFAULT_STORY_MODEL = "qwen3.5:9b"
+
+
+def story_models() -> list[EngineModel]:
+    """The story models, in the order Settings lists them (the recommended one first)."""
+    return [m for m in MODELS.values() if m.purpose == "story"]
+
+
+def is_story_model(model_id: object) -> bool:
+    return isinstance(model_id, str) and model_id in MODELS and MODELS[model_id].purpose == "story"
 
 
 def manifest_path(models_dir: Path, tag: str) -> Path:

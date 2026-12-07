@@ -389,6 +389,31 @@ def test_write_looks_failures_are_reported(client, ctx, book_id):
     assert response.status_code == 502 and response.json()["message"]
 
 
+def test_looks_are_asked_as_plain_text_and_the_model_is_let_go(client, ctx, book_id):
+    calls: list[str] = []
+
+    class Story:
+        def __init__(self, plain=False):
+            self.plain = plain
+
+        def plain_text(self):
+            calls.append("plain_text")
+            return Story(plain=True)
+
+        def complete(self, system, user):
+            calls.append(f"complete(plain={self.plain})")
+            return "A small brown dog."
+
+        def release(self):
+            calls.append(f"release(plain={self.plain})")
+
+    ctx.text_factory = lambda spec, secrets: Story()
+    cid = client.post(url(book_id, "characters"), json={"name": "Rex"}).json()["character_id"]
+    response = client.post(url(book_id, f"characters/{cid}/looks"))
+    assert response.status_code == 200 and response.json()["looks"] == "A small brown dog."
+    assert calls == ["plain_text", "complete(plain=True)", "release(plain=True)"]
+
+
 def test_looks_are_cut_to_400_characters(client, ctx, book_id):
     class Long:
         def complete(self, system, user):

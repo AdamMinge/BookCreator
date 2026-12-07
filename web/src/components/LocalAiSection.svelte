@@ -5,8 +5,20 @@
   import { api } from '../lib/api'
   import { subscribe } from '../lib/events'
   import type { EngineModelStatus, EngineStatus } from '../lib/types'
+  import FormField from './FormField.svelte'
+  import Select from './Select.svelte'
 
-  let { checkPictures = true }: { checkPictures?: boolean } = $props()
+  let {
+    checkPictures = true,
+    storyModel = '',
+    focusOnLoad = false,
+  }: {
+    checkPictures?: boolean
+    /** The story model chosen in Settings (a model id). */
+    storyModel?: string
+    /** Move the focus to this section's heading once it is shown (Settings opened at it). */
+    focusOnLoad?: boolean
+  } = $props()
 
   const HINT = 'Checks each new picture for the right characters and remakes it if they are wrong (up to 2 more times).'
 
@@ -15,9 +27,23 @@
   let busy = $state(false)
   // svelte-ignore state_referenced_locally
   let checking: boolean = $state(checkPictures) // the switch; saved at once when changed
+  // svelte-ignore state_referenced_locally
+  let chosenStory: string = $state(storyModel) // the Story model choice; saved at once when changed
+  let heading: HTMLHeadingElement | undefined = $state()
 
   const usable = $derived.by(() => engine != null && (engine.installed || engine.source === 'system'))
   const checker = $derived.by(() => engine?.models.find((m) => m.purpose === 'checker') ?? null)
+  const installedStories = $derived.by((): EngineModelStatus[] =>
+    (engine?.models ?? []).filter((m: EngineModelStatus) => m.purpose === 'story' && m.installed),
+  )
+  // the choice shows the chosen model; one that is not installed shows the first installed one
+  const storyValue = $derived(
+    installedStories.some((m) => m.id === chosenStory) ? chosenStory : (installedStories[0]?.id ?? ''),
+  )
+  const PURPOSE_WORDS: Record<EngineModelStatus['purpose'], string> = {
+    checker: 'Checks the pictures',
+    story: 'Writes the stories',
+  }
 
   function gb(bytes: number): string {
     return `${(bytes / 1e9).toFixed(1)} GB`
@@ -38,6 +64,10 @@
     } catch (e) {
       problem = e instanceof Error ? e.message : 'The engine’s state could not be read.'
     }
+    if (focusOnLoad && heading) {
+      heading.scrollIntoView?.({ block: 'start' })
+      heading.focus({ preventScroll: true })
+    }
   }
 
   async function act(call: () => Promise<EngineStatus>, fallback: string): Promise<void> {
@@ -54,11 +84,25 @@
 
   const install = () => act(() => api.post<EngineStatus>('/engine/install'), 'The install could not start.')
   const cancelInstall = () => act(() => api.del<EngineStatus>('/engine/install'), 'The install could not be stopped.')
-  const pull = (id: string) => act(() => api.post<EngineStatus>(`/engine/models/${id}`), 'The download could not start.')
-  const remove = (id: string) => act(() => api.del<EngineStatus>(`/engine/models/${id}`), 'This could not be done.')
+  // a model id can hold ":" and "." (an Ollama tag): it is one part of the path
+  const modelPath = (id: string) => `/engine/models/${encodeURIComponent(id)}`
+  const pull = (id: string) => act(() => api.post<EngineStatus>(modelPath(id)), 'The download could not start.')
+  const remove = (id: string) => act(() => api.del<EngineStatus>(modelPath(id)), 'This could not be done.')
   // its own route: a Cancel that comes just after the download finished must not remove the model
   const cancelPull = (id: string) =>
-    act(() => api.del<EngineStatus>(`/engine/models/${id}/pull`), 'The download could not be stopped.')
+    act(() => api.del<EngineStatus>(`${modelPath(id)}/pull`), 'The download could not be stopped.')
+
+  async function chooseStory(value: string): Promise<void> {
+    const before = chosenStory
+    chosenStory = value
+    problem = null
+    try {
+      await api.put('/settings', { story_model: value })
+    } catch (e) {
+      chosenStory = before
+      problem = e instanceof Error ? e.message : 'The setting could not be saved.'
+    }
+  }
 
   async function toggleChecks(value: boolean): Promise<void> {
     checking = value
@@ -98,9 +142,9 @@
   onDestroy(() => unsubscribe?.())
 </script>
 
-<section class="card section engine" aria-labelledby="engine-title">
-  <h2 id="engine-title">Local AI engine</h2>
-  <p class="muted">Runs AI models on this computer (Ollama, set up by BookCreator). Pictures and text sent to it stay here.</p>
+<section class="card section engine" id="local-ai" aria-labelledby="engine-title">
+  <h2 id="engine-title" tabindex="-1" bind:this={heading}>Local AI engine</h2>
+  <p class="muted">Runs AI models on this computer (Ollama, set up by BookCreator): the story model writes the stories, the picture checker checks the pictures. Pictures and text sent to it stay here.</p>
 
   {#if engine}
     <dl>
@@ -135,6 +179,7 @@
         {#each engine.models as model (model.id)}
           <li>
             <span class="name">{model.name}</span>
+            <span class="muted">{PURPOSE_WORDS[model.purpose]}</span>
             <span class="muted">{gb(model.bytes)}</span>
             {#if model.state === 'pulling'}
               <progress max={Math.max(model.total, 1)} value={model.done} aria-label={`${model.name} download`}></progress>
@@ -152,6 +197,22 @@
           </li>
         {/each}
       </ul>
+    {/if}
+
+    {#if installedStories.length > 0}
+      <div class="story-model">
+        <FormField label="Story model" id="engine-story-model" hint="The model that writes the outline, the story and the page plan.">
+          {#snippet children({ id, describedby })}
+            <Select
+              {id}
+              value={storyValue}
+              options={installedStories.map((m) => ({ value: m.id, label: m.name }))}
+              {describedby}
+              onchange={chooseStory}
+            />
+          {/snippet}
+        </FormField>
+      </div>
     {/if}
 
     {#if checker?.installed}
@@ -228,6 +289,13 @@
   }
   .row-note {
     flex-basis: 100%;
+  }
+  .story-model {
+    max-width: 24rem;
+  }
+  h2:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
   }
   .switch {
     display: grid;

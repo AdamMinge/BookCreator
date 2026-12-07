@@ -17,6 +17,10 @@
   import type { FormatPresetInfo, StylePresetInfo } from '../lib/types'
   import { errorFor, type Errors } from '../lib/validate'
 
+  // `section`: the part of Settings to open at ("local-ai": the Local AI engine, where the story
+  // model is installed; the Story step leads there).
+  let { section = null }: { section?: string | null } = $props()
+
   let saved: Prefs | null = $state(null)
   let draft: Record<string, string> = $state({})
   let serverErrors: Errors = $state({})
@@ -146,7 +150,7 @@
               <Select
                 {id}
                 bind:value={draft.text_provider}
-                options={[{ value: '', label: 'Default (Anthropic)' }, ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))]}
+                options={[{ value: '', label: 'Default (local)' }, ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))]}
                 onchange={() => touched('text_provider')}
               />
             {/snippet}
@@ -255,7 +259,11 @@
         <LocalEngineSection auto={saved.image_provider === 'local'} />
       </section>
 
-      <LocalAiSection checkPictures={saved.check_pictures !== false} />
+      <LocalAiSection
+        checkPictures={saved.check_pictures !== false}
+        storyModel={typeof saved.story_model === 'string' ? saved.story_model : ''}
+        focusOnLoad={section === 'local-ai'}
+      />
 
       <SecretsSection />
 

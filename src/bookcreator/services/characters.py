@@ -137,7 +137,15 @@ def write_looks(book: OpenBook, character_id: str) -> str:
     lines.append(f"Description: {character.description or '(none)'}")
     lines.append(f"Default outfit: {outfit or '(none)'}")
     backend = book.ctx.text_factory(book.store.spec, book.ctx.secrets)
-    reply = backend.complete(_LOOKS_SYSTEM, "\n".join(lines)).strip()
+    plain = getattr(backend, "plain_text", None)  # the local story model answers JSON otherwise
+    if callable(plain):
+        backend = plain()
+    try:
+        reply = backend.complete(_LOOKS_SYSTEM, "\n".join(lines)).strip()
+    finally:
+        release = getattr(backend, "release", None)  # the story model lets go of the graphics card
+        if callable(release):
+            release()
     if not reply:
         raise TextError("The text provider sent no description. Try again, or write the line yourself.")
     return reply[:LOOKS_LIMIT].strip()

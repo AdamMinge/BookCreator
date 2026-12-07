@@ -52,6 +52,22 @@ function engine(overrides: Partial<EngineStatus> = {}): EngineStatus {
   }
 }
 
+function story(overrides: Partial<EngineModelStatus> = {}): EngineModelStatus {
+  return {
+    id: 'qwen3.5:9b',
+    tag: 'qwen3.5:9b',
+    name: 'Qwen3.5 9B — recommended',
+    bytes: 6_550_825_550,
+    purpose: 'story',
+    state: 'not_installed',
+    installed: false,
+    done: 0,
+    total: 6_550_825_550,
+    message: '',
+    ...overrides,
+  }
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   handler = null
@@ -159,5 +175,45 @@ describe('Local AI engine', () => {
     await userEvent.click(await within(row).findByRole('button', { name: 'Remove' }))
     expect(api.del).toHaveBeenCalledTimes(2)
     expect(api.del).toHaveBeenLastCalledWith('/engine/models/checker')
+  })
+
+  it('lists the story model with its label and size, and installs and removes it', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce(engine({ installed: true, state: 'stopped', models: [checker(), story()] }))
+    render(LocalAiSection, { checkPictures: true, storyModel: 'qwen3.5:9b' })
+    const models = await screen.findByRole('list', { name: 'Models' })
+    const row = within(models).getByText('Qwen3.5 9B — recommended').closest('li') as HTMLElement
+    expect(within(row).getByText('Writes the stories')).toBeInTheDocument()
+    expect(within(row).getByText('6.6 GB')).toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Story model' })).toBeNull() // none installed yet
+
+    vi.mocked(api.post).mockResolvedValueOnce(engine({ installed: true, state: 'stopped', models: [checker(), story({ state: 'installed', installed: true })] }))
+    await userEvent.click(within(row).getByRole('button', { name: 'Install (6.6 GB)' }))
+    expect(api.post).toHaveBeenCalledWith('/engine/models/qwen3.5%3A9b')
+    const installed = (await within(screen.getByRole('list', { name: 'Models' })).findByText('Qwen3.5 9B — recommended')).closest('li') as HTMLElement
+    vi.mocked(api.del).mockResolvedValueOnce(engine({ installed: true, state: 'stopped', models: [checker(), story()] }))
+    await userEvent.click(within(installed).getByRole('button', { name: 'Remove' }))
+    expect(api.del).toHaveBeenCalledWith('/engine/models/qwen3.5%3A9b')
+  })
+
+  it('offers a Story model choice of the installed story models, and saves it', async () => {
+    const other = story({ id: 'other:7b', tag: 'other:7b', name: 'Other 7B — faster', state: 'installed', installed: true })
+    vi.mocked(api.get).mockResolvedValueOnce(
+      engine({ installed: true, state: 'stopped', models: [checker(), story({ state: 'installed', installed: true }), other, story({ id: 'gone:1b', name: 'Gone 1B' })] }),
+    )
+    vi.mocked(api.put).mockResolvedValue({})
+    render(LocalAiSection, { checkPictures: true, storyModel: 'qwen3.5:9b' })
+    const select = await screen.findByRole('combobox', { name: 'Story model' })
+    expect(select).toHaveTextContent('Qwen3.5 9B — recommended')
+    await userEvent.click(select)
+    const options = screen.getAllByRole('option').map((o) => o.textContent)
+    expect(options).toEqual(['Qwen3.5 9B — recommended', 'Other 7B — faster']) // only the installed ones
+    await userEvent.click(screen.getByRole('option', { name: 'Other 7B — faster' }))
+    expect(api.put).toHaveBeenCalledWith('/settings', { story_model: 'other:7b' })
+  })
+
+  it('with one story model installed, the Story model choice shows it', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce(engine({ installed: true, state: 'stopped', models: [checker(), story({ state: 'installed', installed: true })] }))
+    render(LocalAiSection, { checkPictures: true, storyModel: 'qwen3.5:9b' })
+    expect(await screen.findByRole('combobox', { name: 'Story model' })).toHaveTextContent('Qwen3.5 9B — recommended')
   })
 })

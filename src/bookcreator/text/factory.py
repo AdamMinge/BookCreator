@@ -1,14 +1,18 @@
-"""Build the story-text backend a book asks for. Keys come from `Secrets`, never from the environment."""
+"""Build the story-text backend a book asks for. Keys come from `Secrets`, never from the environment.
+
+"local" (the default) is a story model in the app's local AI engine (`text.local`)."""
 
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
+from typing import Any
 
 from bookcreator.core.models import GenerationSettings
 from bookcreator.settings.secrets import Secrets
 from bookcreator.text.base import TextBackend, TextError
 
-PROVIDERS = ("anthropic", "openai", "codex", "ollama")
+PROVIDERS = ("local", "anthropic", "openai", "codex", "ollama")
 
 
 def available_text_providers(secrets: Secrets) -> list[str]:
@@ -26,8 +30,48 @@ def available_text_providers(secrets: Secrets) -> list[str]:
     return found
 
 
-def make_text_backend(spec_generation: GenerationSettings, secrets: Secrets) -> TextBackend:
+def story_model_for(engine: Any, book_model: str | None, chosen: str | None) -> Any:
+    """The story model a book's text is written with: the book's own `text_model` when it names
+    an installed story model, else the one chosen in Settings when installed, else any installed
+    story model. None when no story model is installed."""
+    from bookcreator.engine.models import MODELS, is_story_model, story_models
+
+    wanted = [m for m in (book_model, chosen) if is_story_model(m)] + [m.id for m in story_models()]
+    for model_id in dict.fromkeys(wanted):
+        if engine.models.installed(model_id):
+            return MODELS[model_id]
+    return None
+
+
+def _local_backend(
+    spec_generation: GenerationSettings,
+    engine: Any,
+    story_model: str | None,
+    before_request: Callable[[], None] | None,
+) -> TextBackend:
+    from bookcreator.text.local import INSTALL, LocalTextBackend
+
+    if engine is None or not engine.runnable():
+        raise TextError(INSTALL)
+    model = story_model_for(engine, spec_generation.text_model, story_model)
+    if model is None:
+        raise TextError(f"No story model is installed. {INSTALL}")
+    return LocalTextBackend(engine, model, before_request=before_request)
+
+
+def make_text_backend(
+    spec_generation: GenerationSettings,
+    secrets: Secrets,
+    *,
+    engine: Any = None,
+    story_model: str | None = None,
+    before_request: Callable[[], None] | None = None,
+) -> TextBackend:
+    """The backend for the book's `text_provider`. "local" needs the app's `engine` (with the
+    story model chosen in Settings, `story_model`) and runs `before_request` before each request."""
     provider, model = spec_generation.text_provider, spec_generation.text_model or None
+    if provider == "local":
+        return _local_backend(spec_generation, engine, story_model, before_request)
     if provider == "anthropic":
         from bookcreator.text.anthropic import DEFAULT_MODEL, AnthropicTextBackend
 

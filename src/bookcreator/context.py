@@ -43,10 +43,6 @@ class BackendNotConfigured(RuntimeError):
     """A text or image backend was asked for before one was set up."""
 
 
-def _text_backend(spec: BookSpec, secrets: Secrets) -> Any:
-    return make_text_backend(spec.generation, secrets)
-
-
 def _image_provider(spec: BookSpec, secrets: Secrets, models_dir: Path | None = None) -> Any:
     generation = spec.generation
     if generation.image_provider == "openai":
@@ -74,7 +70,8 @@ class AppContext:
     secrets: Secrets
     library: Library
     presets_dir: Path
-    text_factory: BackendFactory = _text_backend
+    # None: the real backends (`default_text_backend`), the local one on this context's engine.
+    text_factory: BackendFactory = None  # type: ignore[assignment]
     # None: the real providers (`default_image_provider`), with this context's model folder.
     image_factory: BackendFactory = None  # type: ignore[assignment]
     # True when the fake providers are in use (the UI then shows a banner).
@@ -93,6 +90,8 @@ class AppContext:
     checker_factory: Callable[[], Any] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
+        if self.text_factory is None:
+            self.text_factory = self.default_text_backend
         if self.image_factory is None:
             self.image_factory = self.default_image_provider
         if self.local_download is None:
@@ -109,6 +108,20 @@ class AppContext:
     def models_dir(self) -> Path:
         """Where downloaded local models live: the `models` folder of the cache folder."""
         return Path(self.prefs.cache_dir).expanduser() / MODELS_DIR
+
+    def default_text_backend(self, spec: BookSpec, secrets: Secrets) -> Any:
+        """The real text backend for a book (its own settings choose which). A "local" book gets
+        the story model chosen in Settings, in this context's engine; before each of its requests
+        the graphics card is freed for it (`engine.gpu.before_story_request`)."""
+        from bookcreator.engine.gpu import before_story_request
+
+        return make_text_backend(
+            spec.generation,
+            secrets,
+            engine=self.engine,
+            story_model=self.prefs.story_model,
+            before_request=lambda: before_story_request(self),
+        )
 
     def default_image_provider(self, spec: BookSpec, secrets: Secrets) -> Any:
         """The real image provider for a book (its own settings choose which)."""

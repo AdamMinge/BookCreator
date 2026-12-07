@@ -34,7 +34,7 @@
     {:else if $route.name === 'presets'}
       <div class="scroll"><PresetEditor /></div>
     {:else if $route.name === 'settings'}
-      <div class="scroll"><Settings /></div>
+      <div class="scroll"><Settings section={$route.section ?? null} /></div>
     {:else}
       {#key $route.id}
         <Book id={$route.id} step={$route.step} focus={$route.focus ?? null} />

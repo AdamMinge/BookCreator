@@ -310,8 +310,10 @@ export interface JobRun {
   /** Bumped on every change; a higher one is newer news. */
   seq?: number
   /** A text run written in parts (the story): the part it is on, and how many there are; with
-   * `phase: 'language'` once the story is written and its language is being checked. */
-  progress?: { part: number; parts: number; phase?: 'language' } | null
+   * `phase: 'language'` once the story is written and its language is being checked. A run on
+   * the local story model adds the words of the answer written so far, and `waiting` while it
+   * waits for pictures (of another book) to finish. */
+  progress?: { part?: number; parts?: number; phase?: 'language'; words?: number; waiting?: boolean } | null
 }
 
 export type ItemState = 'pending' | 'running' | 'complete' | 'failed' | 'unknown' | 'cancelled'
@@ -448,6 +450,8 @@ export interface StoryView {
   suggested_characters: Character[]
   /** Ids the story names that the book does not declare. */
   missing_characters: string[]
+  /** The book is written locally, and the local AI engine or a story model is not installed. */
+  story_model_missing?: boolean
   book: BookPayload
 }
 

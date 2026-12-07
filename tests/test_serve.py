@@ -92,3 +92,33 @@ def test_the_e2e_server_checks_pictures_with_the_fake_checker_and_its_answers_fi
         assert checker.check(picture, []) == CheckResult("failed", ["x"])
     finally:
         ctx.shutdown()
+
+
+def test_the_fake_story_takes_as_long_as_the_text_delay_file_says_and_stops_with_its_run(tmp_path):
+    import time
+
+    from bookcreator.text.base import RunHooks, run_hooks
+
+    ctx = serve.build_context(tmp_path)
+    try:
+        assert ctx.prefs.text_provider == "local"
+        llm = ctx.text_factory(None, None)
+        started = time.monotonic()
+        assert llm.complete("s", "u") == "OK"
+        assert time.monotonic() - started < 0.2  # no file: no delay
+        (tmp_path / serve.TEXT_DELAY_FILE).write_text("0.3\n")
+        words: list[int] = []
+        with run_hooks(RunHooks(written=words.append)):
+            assert llm.complete("s", "u") == "OK"
+        assert words and words == sorted(words)
+
+        class Stopped(Exception):
+            pass
+
+        def stop():
+            raise Stopped
+
+        with run_hooks(RunHooks(checkpoint=stop)), pytest.raises(Stopped):
+            llm.complete("s", "u")
+    finally:
+        ctx.shutdown()

@@ -149,6 +149,56 @@ def test_ask_json_gives_up_after_attempts():
     assert len(llm.calls) == 3
 
 
+class LoopingLLM(ScriptedLLM):
+    """Answers with the replies in order; a reply that is an exception is raised instead."""
+
+    def complete(self, system, user):
+        reply = super().complete(system, user)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def test_ask_json_asks_again_after_an_answer_the_engine_stopped_for_repeating():
+    from bookcreator.text.base import BadAnswer
+
+    llm = LoopingLLM([BadAnswer("The story model repeated itself until the engine stopped it."), '{"a": 1}'])
+    assert ask_json(llm, "s", "p", lambda o: o["a"]) == 1
+    assert len(llm.calls) == 2
+    assert "repeated itself" in llm.calls[1][1]  # the second ask says why the first was not used
+    llm = LoopingLLM([BadAnswer("looped")] * 3)
+    with pytest.raises(PlanningError, match="looped"):
+        ask_json(llm, "s", "p", lambda o: o)
+
+
+def test_ask_json_does_not_retry_other_text_errors():
+    from bookcreator.text.base import TextError
+
+    llm = LoopingLLM([TextError("The story model's answer was cut off."), '{"a": 1}'])
+    with pytest.raises(TextError, match="cut off"):
+        ask_json(llm, "s", "p", lambda o: o)
+    assert len(llm.calls) == 1
+
+
+def test_ask_json_checks_for_a_stop_before_every_try():
+    from bookcreator.text.base import RunHooks, run_hooks
+
+    class Stopped(Exception):
+        pass
+
+    llm = ScriptedLLM(["x", '{"a": 1}'])
+    checks: list[int] = []
+
+    def checkpoint():
+        checks.append(len(llm.calls))
+        if len(llm.calls) == 1:
+            raise Stopped  # the run was cancelled while the first answer came back
+
+    with run_hooks(RunHooks(checkpoint=checkpoint)), pytest.raises(Stopped):
+        ask_json(llm, "s", "p", lambda o: o["a"])
+    assert checks == [0, 1] and len(llm.calls) == 1  # no second request
+
+
 def test_scripted_llm_runs_out_clearly():
     llm = ScriptedLLM(["a"])
     llm.complete("s", "u")

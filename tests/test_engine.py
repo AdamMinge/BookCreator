@@ -619,7 +619,7 @@ def test_engine_routes_with_the_fake_engine_never_download_or_spawn(tmp_path, mo
     with api_client(ctx) as client:
         status = client.get("/api/engine").json()
         assert status["state"] == "not_installed" and status["download_bytes"] == runtime.ENGINE_BYTES
-        assert [m["id"] for m in status["models"]] == ["checker"]
+        assert [m["id"] for m in status["models"]] == ["checker", "qwen3.5:9b"]
         assert status["models"][0]["bytes"] == MODELS["checker"].bytes
         assert not checker_ready(ctx)
         assert client.post("/api/engine/install").status_code == 202
@@ -904,3 +904,110 @@ def test_cancel_route_stops_a_pull_and_remove_route_refuses_while_pulling(tmp_pa
     assert status["state"] == "failed" and status["message"].startswith("Download stopped.")
     assert not any(path == "/api/delete" for _, path, _ in ollama.requests)
     engine.stop()
+
+
+# ------------------------------------------------------------------ the story model
+
+
+def test_the_story_model_is_installed_and_removed_through_the_engine_routes(tmp_path):
+    ctx = use_fake_providers(make_ctx(tmp_path))
+    with api_client(ctx, 5594) as client:
+        client.post("/api/engine/install")
+        story = next(m for m in client.get("/api/engine").json()["models"] if m["purpose"] == "story")
+        assert (story["id"], story["name"], story["bytes"]) == ("qwen3.5:9b", "Qwen3.5 9B — recommended", 6_550_825_550)
+        assert story["installed"] is True
+        assert client.delete("/api/engine/models/qwen3.5%3A9b").status_code == 200
+        story = next(m for m in client.get("/api/engine").json()["models"] if m["purpose"] == "story")
+        assert story["installed"] is False
+        assert client.post("/api/engine/models/qwen3.5%3A9b").status_code == 202
+
+
+def test_the_story_model_pref_round_trips_through_the_api(tmp_path):
+    from bookcreator.settings.prefs import load_prefs
+
+    ctx = make_ctx(tmp_path)
+    with api_client(ctx, 5595) as client:
+        assert client.get("/api/settings").json()["story_model"] == "qwen3.5:9b"
+        assert client.put("/api/settings", json={"story_model": "qwen3.5:9b"}).json()["story_model"] == "qwen3.5:9b"
+    assert load_prefs(ctx.config_dir).story_model == "qwen3.5:9b"
+
+
+class StubQueue:
+    """A book's job queue as the GPU hand-off sees it."""
+
+    def __init__(self, active=False, pictures=()):
+        self.active = active
+        self.pictures = list(pictures)  # what `making_pictures` answers, one reading at a time
+        self.released = 0
+
+    def has_active(self):
+        return self.active
+
+    def release_provider(self):
+        self.released += 1
+        return True
+
+    def making_pictures(self):
+        return self.pictures.pop(0) if self.pictures else False
+
+
+class StubBook:
+    def __init__(self, queue):
+        self.queue = queue
+
+
+def gpu_ctx(*queues):
+    import threading
+
+    class Ctx:
+        books_lock = threading.RLock()
+        open_books = {f"book-{i}": StubBook(q) for i, q in enumerate(queues)}
+
+    return Ctx()
+
+
+def test_before_a_story_request_idle_picture_workers_let_go(tmp_path):
+    from bookcreator.engine.gpu import before_story_request
+
+    idle, busy = StubQueue(), StubQueue(active=True)
+    before_story_request(gpu_ctx(idle, busy), pause=0)
+    assert (idle.released, busy.released) == (1, 0)  # a book with work keeps its worker
+
+
+def test_a_story_request_waits_while_another_book_makes_pictures():
+    from bookcreator.engine.gpu import before_story_request
+    from bookcreator.text.base import RunHooks, run_hooks
+
+    other = StubQueue(active=True, pictures=[True, True, False])
+    seen: list = []
+    hooks = RunHooks(checkpoint=lambda: seen.append("check"), waiting=lambda on: seen.append(("waiting", on)))
+    with run_hooks(hooks):
+        before_story_request(gpu_ctx(other), pause=0)
+    assert seen == [("waiting", True), "check", "check", ("waiting", False)]
+    assert other.pictures == []
+
+
+def test_a_story_run_stopped_while_it_waits_for_pictures_stops_waiting():
+    from bookcreator.engine.gpu import before_story_request
+    from bookcreator.text.base import RunHooks, run_hooks
+
+    class Stopped(Exception):
+        pass
+
+    def stop():
+        raise Stopped
+
+    other = StubQueue(active=True, pictures=[True] * 100)
+    seen: list = []
+    with run_hooks(RunHooks(checkpoint=stop, waiting=lambda on: seen.append(on))), pytest.raises(Stopped):
+        before_story_request(gpu_ctx(other), pause=0)
+    assert seen == [True, False]
+
+
+def test_a_story_request_outside_a_run_does_not_wait_for_pictures_it_says_so():
+    from bookcreator.engine.gpu import PICTURES_BUSY, before_story_request
+    from bookcreator.text.base import TextError
+
+    with pytest.raises(TextError) as info:
+        before_story_request(gpu_ctx(StubQueue(active=True, pictures=[True])), pause=0)
+    assert str(info.value) == PICTURES_BUSY

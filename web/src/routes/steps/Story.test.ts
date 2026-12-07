@@ -256,6 +256,39 @@ describe('Story', () => {
     expect(screen.getByRole('status', { name: 'Story progress' })).not.toHaveTextContent(/Writing part/)
   })
 
+  it('says how many words are written, and when the story waits for the pictures', async () => {
+    vi.mocked(api.get).mockResolvedValue(view())
+    const writing = run('running', { progress: { part: 2, parts: 3, words: 140 } })
+    const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [writing], onbook: vi.fn() })
+    const status = await screen.findByRole('status', { name: 'Story progress' })
+    expect(status).toHaveTextContent('Writing part 2 of 3… 140 words written.')
+    // waiting in another book's queue: the run shows it
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { progress: { part: 1, parts: 3, waiting: true } })], onbook: vi.fn() })
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Waiting for the pictures to finish…')
+    // waiting in this book's queue behind a picture batch
+    const pictures = run('running', { run_id: 'p1', label: 'Illustrations', target: 'illustrations', kind: 'images' })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [pictures, run('pending', { kind: 'text' })], onbook: vi.fn() })
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Waiting for the pictures to finish…')
+    // an outline run (no parts) shows only the words
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { progress: { words: 12 } })], onbook: vi.fn() })
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Working on the story… 12 words written.')
+  })
+
+  it('says to install the local AI engine and a story model, with a button to that part of Settings', async () => {
+    show({ view: view({ story_model_missing: true }) })
+    const note = await screen.findByText('Install the local AI engine and a story model in Settings')
+    expect(note).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Open Local AI engine settings' }))
+    expect(window.location.hash).toBe('#/settings?section=local-ai')
+    window.location.hash = ''
+  })
+
+  it('says nothing about installing when the story model is there', async () => {
+    show({ view: view({ story_model_missing: false }) })
+    await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+    expect(screen.queryByText('Install the local AI engine and a story model in Settings')).not.toBeInTheDocument()
+  })
+
   it('tells the author of a book not in English that its text is checked for language', async () => {
     const note = 'The text is checked for language once it is written. A read-through is still a good idea.'
     vi.mocked(api.get).mockResolvedValue(view())

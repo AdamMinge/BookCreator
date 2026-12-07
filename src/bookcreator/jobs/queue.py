@@ -30,6 +30,14 @@ phases, one model on the graphics card at a time:
 Pause stops before the next check or remake, and resume goes on from there. Cancel leaves the
 versions not checked yet "not_checked", and never keeps two tries of a version: a remake that is
 back but not checked is deleted. A check never resumes after the app closed.
+
+Text runs. A text run starts only when nothing else is in flight, and nothing starts while its
+request is out, so a story request on the local AI engine never shares the graphics card with a
+picture, a check or an older story request (one of a run that was cancelled or paused, which
+stops at its next checkpoint). A text run whose work runs on the engine (`TextWork.local_gpu`)
+makes the picture worker and the checker let go of the card first, as a check does; its work
+unloads the story model when it ends. Its requests can stop the run (`text.base.checkpoint`) and
+show their progress (`written`, `waiting`) through `text.base.run_hooks`.
 """
 
 from __future__ import annotations
@@ -63,7 +71,7 @@ from bookcreator.jobs.records import (
     TextWork,
     new_run_id,
 )
-from bookcreator.text.base import TextError
+from bookcreator.text.base import RunHooks, TextError, run_hooks
 
 __all__ = ["ImageWork", "JobError", "JobNotFound", "JobQueue", "JobRunning", "JobState", "TextWork"]
 
@@ -210,6 +218,7 @@ class JobQueue:
         self._checker_factory = checker_factory
         self._checker: Any = None  # the picture checker that may hold the graphics card
         self._checking = False  # a check is in flight: nothing else starts (one model on the card)
+        self._texting = False  # a text request is in flight: nothing else starts (the same)
         self._releasing = False
         self._stopping = False  # quitting: nothing new starts
         self._interrupted = False  # quitting with "cancel" killed the (local) work in flight
@@ -472,6 +481,16 @@ class JobQueue:
 
     # ------------------------------------------------------------- inspecting
 
+    def making_pictures(self) -> bool:
+        """True while a picture run of this book goes (it has started and is not paused or over)
+        or a picture request of one is still in flight: the graphics card is the pictures'."""
+        with self._cond:
+            return any(
+                r.kind == "images"
+                and (r.state == "running" or any(i.state == "running" or i.busy for i in r.items))
+                for r in self._runs.values()
+            )
+
     def has_active(self) -> bool:
         """True while something is running or waiting to run (paused work is not active)."""
         with self._cond:
@@ -727,7 +746,7 @@ class JobQueue:
         work in flight still finishes): nothing starts while a check is in flight, and a check or
         a remake starts only when nothing else is in flight. So the checker and the picture model
         never hold the card together, and the provider is never let go under a request."""
-        if self._stopping or self._checking:
+        if self._stopping or self._checking or self._texting:
             return None
         for run in list(self._runs.values()):
             if run.state not in LIVE_STATES:
@@ -763,10 +782,11 @@ class JobQueue:
             serial = getattr(self._provider, "serial", False)
             if action == "make" and running >= (1 if serial else _value(self._concurrency)):
                 return None
-        elif running:
-            return None
+        elif running or self._inflight:
+            return None  # a text run starts when nothing else is in flight (a paused run's picture)
         if action == "make":
             item.state = "running"  # written down as such with the request, right before it
+            self._texting = run.kind == "text"
         else:
             item.busy = True
             self._checking = action == "check"
@@ -783,6 +803,7 @@ class JobQueue:
     def _unstart_locked(self, item: Item, action: Action) -> None:
         """Undo the marks of a task that was handed out but never started."""
         if action == "make":
+            self._texting = False  # nothing else starts while a text item is out: this was it
             if item.state == "running":
                 item.state = "pending"
         else:
@@ -1035,6 +1056,8 @@ class JobQueue:
                 item.busy = False
                 if action == "check":
                     self._checking = False
+                if run.kind == "text":
+                    self._texting = False
                 if action != "make" and run.state in FINAL_STATES:
                     item.stage = None
                 self._inflight -= 1
@@ -1282,11 +1305,31 @@ class JobQueue:
             pass  # something is still staged
 
     def _do_text(self, run: Run, item: Item) -> None:
+        work = run.text
+        provider = checker = None
         with self._cond:
             if not self._may_call_locked(run, item, 1):
                 return
-        work = run.text
+            if work is not None and work.local_gpu:
+                # the story model needs the card: the picture worker and the checker let go of
+                # it first (nothing of theirs is in flight: a text run starts only then)
+                provider, self._provider = self._provider, None
+                checker, self._checker = self._checker, None
+                self._gpu_handed_over = False
+        if checker is not None:
+            _release_checker(checker)
+        if provider is not None:
+            _release(provider)
         error: str | None = None
+
+        def stop_here() -> None:
+            """Raise if the run must not go on (cancelled, paused, quitting). Under the lock."""
+            if self._closed or self._stopping or run.state not in LIVE_STATES:
+                raise _TextStopped
+
+        def checkpoint() -> None:
+            with self._cond:
+                stop_here()
 
         def report(part: int, parts: int, phase: str | None = None) -> None:
             """Where text work written in parts may stop: before each part (and before a part
@@ -1294,16 +1337,32 @@ class JobQueue:
             further request is made for it. A `phase` (the story's "language" check, after it
             is written) is shown with the part."""
             with self._cond:
-                if self._closed or self._stopping or run.state not in LIVE_STATES:
-                    raise _TextStopped
+                stop_here()
                 run.progress = {"part": part, "parts": parts} | ({"phase": phase} if phase else {})
                 self._changed(run)
 
+        def progress(**change: Any) -> None:
+            """Words written so far, or waiting for pictures: shown with the part, if any."""
+            with self._cond:
+                if self._closed:
+                    return
+                shown = {k: v for k, v in (run.progress or {}).items() if k not in ("words", "waiting")}
+                shown.update({k: v for k, v in change.items() if v})
+                if shown != (run.progress or {}):
+                    run.progress = shown or None
+                    self._changed(run)
+
+        hooks = RunHooks(
+            checkpoint=checkpoint,
+            written=lambda words: progress(words=words),
+            waiting=lambda on: progress(waiting=on),
+        )
         try:
             if work is None:
                 raise JobError(INTERRUPTED_TEXT)
             try:
-                result = work.run(report) if work.reports else work.run()
+                with run_hooks(hooks):
+                    result = work.run(report) if work.reports else work.run()
             except _TextStopped:
                 with self._cond:
                     if self._closed:

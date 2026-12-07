@@ -61,7 +61,7 @@ from bookcreator.story.capacity import (
     word_chars,
 )
 from bookcreator.story.genres import audience_band, author_role, genre_label, readers, story_guide
-from bookcreator.text.base import TextBackend, TextError
+from bookcreator.text.base import BadAnswer, TextBackend, TextError, checkpoint
 
 T = TypeVar("T")
 log = logging.getLogger(__name__)
@@ -117,20 +117,30 @@ def ask_json(
     """Ask for JSON and `parse` it. A rejected answer is retried with the reason appended.
 
     `parse` raises (ValueError, ValidationError, KeyError, TypeError) for an answer it rejects.
-    When the last answer is rejected, `rescue` (if given) may still make something of it: it
-    raises as `parse` does when it cannot, and the reason `parse` gave is reported. Raises
-    `PlanningError` after the last attempt.
+    An answer the backend could not use (`BadAnswer`: the model looped until the engine stopped
+    it) is rejected the same way; any other `TextError` ends the asking. When the last answer is
+    rejected, `rescue` (if given) may still make something of it: it raises as `parse` does when
+    it cannot, and the reason `parse` gave is reported. Raises `PlanningError` after the last
+    attempt.
+
+    Before every try the run's stop checkpoint is asked (`text.base.checkpoint`), so a run that
+    was cancelled meanwhile sends no further request to the engine.
     """
     asked = prompt
     last = "no answer"
     for attempt in range(attempts):
-        reply = llm.complete(system, asked)
+        checkpoint()
         data: object = None
         try:
-            data = _extract_json(reply)
-            return parse(data)
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
-            last = _describe(exc)
+            reply = llm.complete(system, asked)
+        except BadAnswer as exc:
+            last = str(exc)
+        else:
+            try:
+                data = _extract_json(reply)
+                return parse(data)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                last = _describe(exc)
         if rescue is not None and data is not None and attempt == attempts - 1:
             try:
                 return rescue(data)

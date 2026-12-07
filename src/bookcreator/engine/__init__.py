@@ -15,3 +15,17 @@ def checker_ready(ctx: Any) -> bool:
     (Whether the author wants checks is `ctx.prefs.check_pictures`.)"""
     engine = ctx.engine
     return bool(engine.runnable() and engine.models.installed("checker"))
+
+
+def story_model_missing(ctx: Any, generation: Any) -> bool:
+    """A book whose text is written locally cannot be written here yet: the engine is not
+    runnable, or no story model is installed in it. False for a book that names another provider."""
+    if generation.text_provider != "local":
+        return False
+    from bookcreator.engine.models import story_models
+
+    engine = ctx.engine
+    try:
+        return not (engine.runnable() and any(engine.models.installed(m.id) for m in story_models()))
+    except Exception:
+        return True

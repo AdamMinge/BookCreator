@@ -1,6 +1,7 @@
 // The choices the settings screens offer. Providers are named by the ids the backends register.
 
 export const TEXT_PROVIDERS = [
+  { id: 'local', label: 'Local (this computer)' },
   { id: 'anthropic', label: 'Anthropic' },
   { id: 'openai', label: 'OpenAI' },
   { id: 'codex', label: 'Codex CLI' },

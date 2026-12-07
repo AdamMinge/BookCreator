@@ -214,7 +214,8 @@ def test_the_end_to_end_server_runs_on_the_fake_providers_inside_its_own_folder(
     ctx = build_context(tmp_path / "e2e")
     try:
         assert ctx.fake_providers is True
-        assert ctx.text_factory is fake_providers.fake_text_backend
+        # the fake story writer, slowed only when the e2e data folder says so (`text-delay`)
+        assert isinstance(ctx.text_factory(None, None), fake_providers.FakeStoryLLM)
         # the same fake pictures, slowed only when the e2e data folder says so (`image-delay`)
         from bookcreator.testing.fakes import VaryingImageProvider
 

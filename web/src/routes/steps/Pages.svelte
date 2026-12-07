@@ -234,7 +234,7 @@
     <div class="banner error" role="alert">The last try did not work: {failure} Your current plan was kept.</div>
   {/if}
   {#if generating}
-    <p class="banner" role="status" aria-label="Plan progress">{#if part}Planning the pages, part {part.part} of {part.parts}…{:else}Planning the pages…{/if} They appear here when they are ready.</p>
+    <p class="banner" role="status" aria-label="Plan progress">{#if part?.waiting}Waiting for the pictures to finish…{:else if part?.parts}Planning the pages, part {part.part} of {part.parts}…{:else}Planning the pages…{/if} They appear here when they are ready.</p>
   {/if}
 
   <div class="card controls">

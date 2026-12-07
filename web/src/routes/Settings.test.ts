@@ -162,3 +162,17 @@ describe('Settings local quality', () => {
     expect(vi.mocked(api.get).mock.calls.some((c) => c[0] === '/local/readiness')).toBe(false)
   })
 })
+
+describe('Settings, Local AI engine', () => {
+  it('opens at the Local AI engine section when asked to', async () => {
+    render(Settings, { section: 'local-ai' })
+    const heading = await screen.findByRole('heading', { name: 'Local AI engine' })
+    await waitFor(() => expect(document.activeElement).toBe(heading))
+  })
+
+  it('offers the local story model as the text provider, and it is the default', async () => {
+    render(Settings)
+    const select = await screen.findByRole('combobox', { name: 'Text provider' })
+    expect(select).toHaveTextContent('Local (this computer)')
+  })
+})

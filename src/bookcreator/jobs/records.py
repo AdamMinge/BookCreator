@@ -69,12 +69,18 @@ class TextWork:
 
     With `reports`, `run` takes one argument, `report(part, parts, phase=None)`, to call as it
     moves on (a story written in parts); the run's summary then shows `"progress": {"part",
-    "parts"}`, and `"phase"` when one is given (the story's "language" check)."""
+    "parts"}`, and `"phase"` when one is given (the story's "language" check). Its requests may
+    add `"words"` (of the answer being written) and `"waiting"` (for pictures to finish) through
+    `text.base`.
+
+    `local_gpu`: the work's requests go to the local AI engine on this computer's graphics card
+    (a story model): the queue's picture worker and picture checker let go of the card first."""
 
     kind: str
     run: Callable[..., object]
     commit: Callable[[object], None]
     reports: bool = False
+    local_gpu: bool = False
 
 
 @dataclass

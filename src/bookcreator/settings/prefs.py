@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 import platformdirs
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError, field_validator
 
 from bookcreator.core.models import (
     BookSpec,
@@ -25,6 +25,7 @@ from bookcreator.core.models import (
     StoryInputs,
 )
 from bookcreator.core.store import BookError, atomic_write
+from bookcreator.engine.models import DEFAULT_STORY_MODEL, is_story_model
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.settings.secrets import Secrets
 
@@ -32,7 +33,9 @@ log = logging.getLogger(__name__)
 
 PREFS_FILE = "prefs.yaml"
 MODELS_DIR = "models"  # the cache folder's subfolder for downloaded local models
-DEFAULT_TEXT_PROVIDER = "anthropic"
+# Stories are written by a story model in the app's own local AI engine. (A book or a prefs file
+# that names another provider keeps it for now.)
+DEFAULT_TEXT_PROVIDER = "local"
 
 
 def _default_books_dir() -> str:
@@ -47,8 +50,12 @@ class Preferences(BaseModel):
     # Unknown keys are dropped so a prefs file from a newer version still loads.
     model_config = ConfigDict(extra="ignore")
 
-    text_provider: str | None = None
+    text_provider: str | None = DEFAULT_TEXT_PROVIDER
     text_model: str | None = None
+    # The story model the local AI engine writes with (an `engine.models` id of purpose "story").
+    # About this computer, not a book: a book uses it unless its own `text_model` names another
+    # installed story model.
+    story_model: str = DEFAULT_STORY_MODEL
     image_provider: Literal["openai", "local"] = "openai"
     openai_model: str = "gpt-image-2.5-flare"
     openai_quality: Literal["low", "medium", "high"] = "medium"
@@ -72,6 +79,12 @@ class Preferences(BaseModel):
     # Check each new picture with the local picture checker (when it is installed). About this
     # computer, not a book: books do not copy it.
     check_pictures: bool = True
+
+    @field_validator("story_model", mode="before")
+    @classmethod
+    def _known_story_model(cls, value: object) -> object:
+        # a model this version does not list (an older or newer prefs file) gives the default
+        return value if is_story_model(value) else DEFAULT_STORY_MODEL
 
 
 def default_config_dir() -> Path:
@@ -111,13 +124,6 @@ def slugify(title: str) -> str:
     return slug or "book"
 
 
-def _first_text_provider(secrets: Secrets | None) -> str:
-    from bookcreator.text.factory import available_text_providers
-
-    found = available_text_providers(secrets if secrets is not None else Secrets())
-    return found[0] if found else DEFAULT_TEXT_PROVIDER
-
-
 def new_book_spec(
     prefs: Preferences,
     title: str,
@@ -132,7 +138,8 @@ def new_book_spec(
 
     `overrides` are `BookSpec` fields (`id`, `language`, `page_size`, `characters`, ...); a
     `generation` dict is merged over the generation settings taken from `prefs`. Without a text
-    provider in `prefs`, the first one usable with `secrets` is taken (else `DEFAULT_TEXT_PROVIDER`).
+    provider in `prefs`, the book gets `DEFAULT_TEXT_PROVIDER` ("local"). (`secrets` is no longer
+    read here; it is accepted so callers need not change.)
     """
     fmt = next((f for f in list_formats(user_dir) if f.id == format_id), None)
     if fmt is None:
@@ -142,7 +149,7 @@ def new_book_spec(
         raise BookError(f"No style preset {style_id!r}")
 
     generation: dict[str, Any] = {
-        "text_provider": prefs.text_provider or _first_text_provider(secrets),
+        "text_provider": prefs.text_provider or DEFAULT_TEXT_PROVIDER,
         "text_model": prefs.text_model,
         "image_provider": prefs.image_provider,
         "openai_model": prefs.openai_model,

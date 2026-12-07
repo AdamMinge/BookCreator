@@ -2188,3 +2188,227 @@ def test_a_run_that_cannot_even_be_failed_on_disk_ends_in_memory_and_the_queue_g
         assert run_of(queue, again)["state"] == "complete"
     finally:
         queue.close()
+
+
+# ------------------------------------------------------------- story text on the local engine
+
+from bookcreator.text import base as text_base  # noqa: E402
+
+
+class StoryRequest:
+    """Text work as a story run on the local engine makes it: `local_gpu`, one request at a time.
+    The request waits for the test when `gated`; while it is out, `asking` is True."""
+
+    def __init__(self, order=None, gated=False, pictures=None, checker=None):
+        self.order = order if order is not None else []
+        self.gated = gated
+        self.pictures, self.checker = pictures, checker
+        self.started, self.proceed = threading.Event(), threading.Event()
+        self.asking = False
+        self.overlaps = 0
+        self.committed: list[object] = []
+
+    def run(self, report):
+        report(1, 1)
+        if self.pictures is not None and self.pictures.holding:
+            self.overlaps += 1
+        if self.checker is not None and getattr(self.checker, "checking", False):
+            self.overlaps += 1
+        self.asking = True
+        self.order.append("story")
+        try:
+            self.started.set()
+            if self.gated:
+                assert self.proceed.wait(WAIT), "the test never opened the gate"
+            text_base.checkpoint()  # as the local backend does while the answer streams
+        finally:
+            self.asking = False
+        return "story"
+
+    def work(self) -> TextWork:
+        return TextWork("story", self.run, self.committed.append, reports=True, local_gpu=True)
+
+
+def test_a_story_run_releases_the_picture_worker_and_the_checker_before_its_request(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    checker = RecordingChecker(order, pictures=pictures)
+    queue = checking_queue(store, pictures, checker, order)
+    story = StoryRequest(order, pictures=pictures)
+    submit_checked(queue, ["ill-1"], store)
+    run_id = asyncio.run(queue.submit_text("Story", story.work()))
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert order == ["unload", "make", "release(images)", "check", "release(checker)", "story"]
+    assert story.overlaps == 0 and story.committed == ["story"]
+    assert run_of(queue, run_id)["state"] == "complete"
+
+
+def test_a_story_run_after_an_unchecked_batch_lets_the_picture_worker_go_first(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    queue = JobQueue(store, lambda: pictures, RecordingHub(), 100, 1, backoff=FAST,
+                     before_local_gpu=lambda: order.append("unload"))
+    story = StoryRequest(order, pictures=pictures)
+    submit(queue, ["ill-1", "ill-2"], store)
+    asyncio.run(queue.submit_text("Story", story.work()))
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert order == ["unload", "make", "make", "release(images)", "story"]
+    assert story.overlaps == 0
+
+
+def test_text_work_that_needs_no_engine_keeps_the_picture_worker(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    queue = JobQueue(store, lambda: pictures, RecordingHub(), 100, 1, backoff=FAST)
+    submit(queue, ["ill-1"], store)
+    asyncio.run(queue.submit_text("Export", TextWork("export", lambda: order.append("export"), lambda r: None)))
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert order == ["make", "export", "release(images)"]  # let go only when the queue is idle
+
+
+def test_a_story_run_waits_while_a_paused_runs_picture_request_is_in_flight(store):
+    pictures = PromptGatedProvider("draw ill-1")
+    queue = queue_for(store, pictures)
+    story = StoryRequest()
+    first = submit(queue, ["ill-1"], store)
+    assert pictures.started.wait(WAIT)
+    queue.pause(first)  # its request stays in flight
+    run_id = asyncio.run(queue.submit_text("Story", story.work()))
+    time.sleep(0.3)
+    try:
+        assert not story.started.is_set()  # the pictures still have the card
+        assert run_of(queue, run_id)["state"] == "pending"
+        pictures.proceed.set()
+        assert queue.wait_idle(WAIT)
+        assert story.committed == ["story"]
+    finally:
+        pictures.proceed.set()
+        queue.close()
+
+
+def test_nothing_starts_while_a_cancelled_story_request_is_still_out(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    queue = JobQueue(store, lambda: pictures, RecordingHub(), 100, 1, backoff=FAST)
+    story = StoryRequest(order, gated=True)
+    story_id = asyncio.run(queue.submit_text("Story", story.work()))
+    assert story.started.wait(WAIT)
+    queue.cancel(story_id)
+    again = StoryRequest(order)
+    asyncio.run(queue.submit_text("Story", again.work()))  # the target is free again
+    submit(queue, ["ill-1"], store)
+    time.sleep(0.3)
+    try:
+        assert order == ["story"]  # neither the new story run nor the pictures started
+        story.proceed.set()
+        assert queue.wait_idle(WAIT)
+        assert order == ["story", "story", "make", "release(images)"]
+        assert story.committed == [] and run_of(queue, story_id)["state"] == "cancelled"
+        assert again.committed == ["story"]
+    finally:
+        story.proceed.set()
+        queue.close()
+
+
+def test_a_story_request_and_a_picture_check_never_run_together(store):
+    order: list[str] = []
+    pictures = WatchedPictures(order)
+    checker = WatchedChecker(order, gate={1}, pictures=pictures)
+    queue = checking_queue(store, pictures, checker, order)
+    story = StoryRequest(order, gated=True, checker=checker)
+    # a check in flight: the story waits
+    first = submit_checked(queue, ["ill-1"], store)
+    assert checker.started.wait(WAIT)
+    asyncio.run(queue.submit_text("Story", story.work()))
+    time.sleep(0.3)
+    assert not story.started.is_set()
+    checker.proceed.set()
+    assert story.started.wait(WAIT)
+    # a story request in flight: a new batch and its check wait
+    pictures.checker = checker
+    later = submit_checked(queue, ["ill-2"], store)
+    time.sleep(0.3)
+    try:
+        assert order.count("check") == 1 and order.count("make") == 1
+        story.proceed.set()
+        assert queue.wait_idle(WAIT)
+        assert story.overlaps == 0 and pictures.overlaps == 0
+        assert order == [
+            "unload", "make", "release(images)", "check", "release(checker)", "story",
+            "unload", "make", "release(images)", "check", "release(checker)",
+        ]  # fmt: skip
+        assert run_of(queue, first)["state"] == run_of(queue, later)["state"] == "complete"
+    finally:
+        checker.proceed.set()
+        story.proceed.set()
+        queue.close()
+
+
+def test_a_story_run_shows_the_words_written_and_when_it_waits_for_pictures(store):
+    hub = RecordingHub()
+    queue = queue_for(store, FakeImageProvider(), hub)
+    seen: list = []
+
+    def run(report):
+        report(2, 3)
+        text_base.waiting(True)
+        seen.append(dict(queue.snapshot()["runs"][-1]["progress"]))
+        text_base.waiting(False)
+        text_base.written(12)
+        seen.append(dict(queue.snapshot()["runs"][-1]["progress"]))
+        text_base.written(40)
+        return "story"
+
+    run_id = asyncio.run(queue.submit_text("Story", TextWork("story", run, lambda r: None, reports=True)))
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert seen == [{"part": 2, "parts": 3, "waiting": True}, {"part": 2, "parts": 3, "words": 12}]
+    assert run_of(queue, run_id)["progress"] == {"part": 2, "parts": 3, "words": 40}
+    events = [e["progress"] for _, e in hub.events if e.get("run_id") == run_id and e.get("progress")]
+    assert {"part": 2, "parts": 3, "words": 12} in events
+
+
+def test_a_cancelled_story_run_stops_at_the_next_checkpoint(store):
+    queue = queue_for(store, FakeImageProvider())
+    story = StoryRequest(gated=True)
+    run_id = asyncio.run(queue.submit_text("Story", story.work()))
+    assert story.started.wait(WAIT)
+    queue.cancel(run_id)
+    story.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert story.committed == []
+    assert run_of(queue, run_id)["state"] == "cancelled" and items_of(queue, run_id) == ["cancelled"]
+
+
+def test_outside_a_run_the_checkpoints_do_nothing():
+    text_base.checkpoint()
+    text_base.written(3)
+    text_base.waiting(True)
+
+
+def test_making_pictures_is_true_only_while_a_picture_run_goes(store):
+    pictures = GatedProvider(gate={1})
+    queue = queue_for(store, pictures)
+    assert queue.making_pictures() is False
+    story = StoryRequest(gated=True)
+    asyncio.run(queue.submit_text("Story", story.work()))
+    assert story.started.wait(WAIT)
+    run_id = submit(queue, ["ill-1"], store)
+    try:
+        assert queue.making_pictures() is False  # queued behind the story: not making pictures yet
+        story.proceed.set()
+        assert pictures.started.wait(WAIT)
+        assert queue.making_pictures() is True
+        queue.pause(run_id)
+        assert queue.making_pictures() is True  # its request is still out
+        pictures.proceed.set()
+        assert queue.wait_stopped(WAIT)
+        assert queue.making_pictures() is False
+    finally:
+        story.proceed.set()
+        pictures.proceed.set()
+        queue.close()

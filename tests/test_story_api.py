@@ -1086,3 +1086,101 @@ def test_raising_the_page_count_past_the_beats_plans_wordless_pages_that_sync_an
     assert html.count("Edited b") == 3
     issues = check_book(store, draft=True)
     assert {i["code"] for i in issues} == {"missing_image"}, issues  # only the pictures not made yet
+
+
+# ----------------------------------------------------------- the local story model
+
+
+class ReleasingLLM(ScriptedLLM):
+    """A story model that records when it is let go (as the local backend unloads it)."""
+
+    def __init__(self, replies):
+        super().__init__(replies)
+        self.released = 0
+
+    def release(self):
+        self.released += 1
+
+
+def test_every_story_run_lets_the_story_model_go_when_it_ends(client, ctx, book_id):
+    seed(ctx, book_id, plan=False)
+    made: list[ReleasingLLM] = []
+
+    def factory(spec, secrets):
+        made.append(ReleasingLLM([OUTLINE_REPLY]))
+        return made[-1]
+
+    ctx.text_factory = factory
+    client.post(url(book_id, "story/outline"))
+    wait(ctx, book_id)
+    assert len(made) == 1 and made[0].released == 1 and len(made[0].calls) == 1
+    failing = ReleasingLLM([])  # every request fails: it is let go all the same
+    ctx.text_factory = lambda spec, secrets: failing
+    client.post(url(book_id, "story/outline"))
+    wait(ctx, book_id)
+    assert failing.released == 1
+
+
+def test_a_local_book_runs_its_story_on_the_graphics_card_and_others_do_not(client, ctx, book_id):
+    from bookcreator.jobs.queue import JobQueue
+
+    seen: list[bool] = []
+    real = JobQueue.submit_text
+
+    async def spy(self, label, work):
+        seen.append(work.local_gpu)
+        return await real(self, label, work)
+
+    ctx.text_factory = lambda spec, secrets: ScriptedLLM([OUTLINE_REPLY, OUTLINE_REPLY])
+    try:
+        JobQueue.submit_text = spy
+        client.post(url(book_id, "story/outline"))  # this book names "anthropic"
+        wait(ctx, book_id)
+        store = store_of(ctx, book_id)
+        spec = store.spec.model_copy(deep=True)
+        spec.generation.text_provider = "local"
+        store.save_spec(spec)
+        client.post(url(book_id, "story/outline"))
+        wait(ctx, book_id)
+    finally:
+        JobQueue.submit_text = real
+    assert seen == [False, True]
+
+
+def test_the_story_view_says_when_the_story_model_is_missing(client, ctx, book_id):
+    from bookcreator.testing.fake_providers import FakeLocalEngine
+
+    assert client.get(url(book_id, "story")).json()["story_model_missing"] is False  # "anthropic"
+    store = store_of(ctx, book_id)
+    spec = store.spec.model_copy(deep=True)
+    spec.generation.text_provider = "local"
+    store.save_spec(spec)
+    ctx.engine = FakeLocalEngine()  # not installed
+    assert client.get(url(book_id, "story")).json()["story_model_missing"] is True
+    ctx.engine.install()  # the engine, and with it (in the fake) its models
+    assert client.get(url(book_id, "story")).json()["story_model_missing"] is False
+    ctx.engine.models.remove("qwen3.5:9b")
+    assert client.get(url(book_id, "story")).json()["story_model_missing"] is True
+
+
+def test_the_apps_own_text_factory_builds_the_local_backend_from_the_preferences(tmp_path):
+    from bookcreator.settings.prefs import new_book_spec
+    from bookcreator.testing.fake_providers import FakeLocalEngine
+    from bookcreator.text.base import TextError
+    from bookcreator.text.local import LocalTextBackend
+
+    config = tmp_path / "config"
+    ctx = AppContext(
+        config_dir=config, prefs=Preferences(cache_dir=str(tmp_path / "cache")), secrets=None,
+        library=Library(config), presets_dir=config / "presets",
+    )  # fmt: skip
+    try:
+        spec = new_book_spec(ctx.prefs, "T", "square-picture-book", "anime-film", ctx.presets_dir)
+        assert spec.generation.text_provider == "local"
+        with pytest.raises(TextError, match="Install the local AI engine"):
+            ctx.text_factory(spec, None)
+        ctx.engine = FakeLocalEngine(installed=True)
+        backend = ctx.text_factory(spec, None)
+        assert isinstance(backend, LocalTextBackend) and backend.model.id == ctx.prefs.story_model
+    finally:
+        ctx.shutdown()

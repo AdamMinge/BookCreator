@@ -17,6 +17,7 @@ import argparse
 import logging
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 import uvicorn
@@ -26,11 +27,13 @@ from bookcreator.context import AppContext, use_fake_providers
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
 from bookcreator.settings.secrets import Secrets
-from bookcreator.testing.fake_providers import CHECK_ANSWERS_FILE, fake_checker
+from bookcreator.testing.fake_providers import CHECK_ANSWERS_FILE, FakeStoryLLM, fake_checker
 from bookcreator.testing.fakes import VaryingImageProvider
+from bookcreator.text import base as text_run
 
 HOST = "127.0.0.1"
 IMAGE_DELAY_FILE = "image-delay"  # in the data folder: seconds each fake picture takes (see below)
+TEXT_DELAY_FILE = "text-delay"  # in the data folder: seconds each fake story request takes
 # CHECK_ANSWERS_FILE, in the data folder: what the fake picture checker answers, per illustration
 # (see `FakePictureChecker`); read at every check, so a test can write it while the server runs.
 # Pictures are checked once the (fake) local AI engine is installed and "Check pictures" is on.
@@ -57,12 +60,41 @@ class DelayedImageProvider(VaryingImageProvider):
         pass
 
 
+def _seconds(path: Path) -> float:
+    try:
+        return max(0.0, float(path.read_text(encoding="utf-8").strip()))
+    except (OSError, ValueError):
+        return 0.0
+
+
+class DelayedStoryLLM(FakeStoryLLM):
+    """The fake story writer, each request taking as long as the number of seconds in
+    `delay_file` says (none without the file). Meanwhile it "writes" a word every tenth of a
+    second and stops when its run is stopped, as the local story model does, so a test or a
+    screenshot can catch a story run while it goes ("Writing part 2 of 3… 40 words written.")."""
+
+    def __init__(self, delay_file: Path) -> None:
+        super().__init__()
+        self._delay_file = Path(delay_file)
+
+    def complete(self, system: str, user: str) -> str:
+        delay = _seconds(self._delay_file)
+        deadline = time.monotonic() + delay
+        words = 0
+        while time.monotonic() < deadline:
+            text_run.checkpoint()
+            words += 1
+            text_run.written(words)
+            time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+        return super().complete(system, user)
+
+
 def build_context(data_dir: Path) -> AppContext:
     """A context whose files all live in `data_dir`, running on the fake providers."""
     data_dir = Path(data_dir)
     config = data_dir / "config"
     prefs = Preferences(
-        text_provider="anthropic",  # the fake text backend ignores it; the book just needs a name
+        text_provider="local",  # the fake text backend stands in for the local story model
         books_dir=str(data_dir / "books"),
         cache_dir=str(data_dir / "cache"),
     )
@@ -75,6 +107,7 @@ def build_context(data_dir: Path) -> AppContext:
     )
     use_fake_providers(ctx)
     images = DelayedImageProvider(data_dir / IMAGE_DELAY_FILE)
+    ctx.text_factory = lambda spec, secrets: DelayedStoryLLM(data_dir / TEXT_DELAY_FILE)
     ctx.image_factory = lambda spec, secrets: images
     checker = fake_checker(answers_file=data_dir / CHECK_ANSWERS_FILE)
     ctx.checker_factory = lambda: checker

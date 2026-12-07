@@ -36,6 +36,12 @@ describe('routes', () => {
     })
   })
 
+  it('reads and builds a section of Settings', () => {
+    expect(parseRoute('#/settings?section=local-ai')).toEqual({ name: 'settings', section: 'local-ai' })
+    expect(hrefFor({ name: 'settings', section: 'local-ai' })).toBe('#/settings?section=local-ai')
+    expect(hrefFor({ name: 'settings' })).toBe('#/settings')
+  })
+
   it('builds hrefs', () => {
     expect(hrefFor({ name: 'presets' })).toBe('#/presets')
     expect(hrefFor({ name: 'book', id: 'a', step: 'story' })).toBe('#/book/a/story')

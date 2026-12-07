@@ -13,6 +13,7 @@
   import { message } from '../../lib/errors'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
+  import { navigate } from '../../lib/stores'
   import { createViewSync } from '../../lib/viewSync'
   import type { BookPayload, Character, JobRun, StoryDraft, StoryInputs, StoryView } from '../../lib/types'
 
@@ -27,8 +28,17 @@
   const readOnly = $derived(book.read_only)
   const mine = $derived(runsFor(runs, 'story'))
   const generating = $derived(isLive(mine))
-  // the part of the story the live run is writing, when it is written in parts
+  // the part of the story the live run is writing, when it is written in parts, and the words
+  // of the answer written so far (a story model on this computer reports them)
   const part = $derived(mine.findLast((r) => r.state === 'running' && r.progress)?.progress ?? null)
+  // The story waits for the pictures: behind a picture run of this book in its queue, or (the run
+  // says so) for another book's pictures. The graphics card does one at a time.
+  const picturesFirst = $derived(
+    mine.some((r) => r.state === 'pending') &&
+      !mine.some((r) => r.state === 'running') &&
+      runs.some((r) => r.kind === 'images' && (r.state === 'running' || r.state === 'pending')),
+  )
+  const waiting = $derived(picturesFirst || part?.waiting === true)
   // a book not in English has its text checked for language once it is written
   const checksLanguage = $derived(book.spec.language.toLowerCase().split(/[-_]/)[0] !== 'en')
   const failure = $derived(lastFailure(mine))
@@ -234,6 +244,14 @@
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={overallError} />{/snippet}
   </StepHeader>
 
+  {#if view?.story_model_missing && !readOnly}
+    <div class="banner warning setup">
+      <p>Install the local AI engine and a story model in Settings</p>
+      <button type="button" class="btn" onclick={() => navigate({ name: 'settings', section: 'local-ai' })}>
+        Open Local AI engine settings
+      </button>
+    </div>
+  {/if}
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if failure && !generating}
@@ -243,7 +261,8 @@
   {/if}
   {#if generating}
     <p class="banner" role="status" aria-label="Story progress">
-      {#if part?.phase === 'language'}Checking the language, part {part.part} of {part.parts}…{:else if part}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
+      {#if waiting}Waiting for the pictures to finish…{:else if part?.phase === 'language' && part.parts}Checking the language, part {part.part} of {part.parts}…{:else if part?.parts}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
+      {#if !waiting && part?.words}{part.words} words written.{/if}
       You can keep looking around; the text appears when it is ready.
     </p>
   {/if}
@@ -423,6 +442,17 @@
   }
   .note {
     margin: 0;
+  }
+  .setup {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1.25rem;
+    flex-wrap: wrap;
+  }
+  .setup p {
+    margin: 0;
+    font-weight: 600;
   }
   .card {
     padding: 1rem 1.25rem;

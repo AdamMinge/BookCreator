@@ -450,7 +450,7 @@ def test_default_context_reads_but_does_not_write(tmp_path):
     assert default_context(config).open_books is not ctx.open_books
 
 
-def test_new_book_defaults_to_first_available_text_provider(tmp_path, monkeypatch):
+def test_new_books_write_their_stories_with_the_local_story_model(tmp_path, monkeypatch):
     class Keys:
         def __init__(self, **keys):
             self.keys = keys
@@ -459,18 +459,31 @@ def test_new_book_defaults_to_first_available_text_provider(tmp_path, monkeypatc
             return self.keys.get(name)
 
     monkeypatch.setattr("shutil.which", lambda name: "/bin/codex")
-    args = (Preferences(), "T", "square-picture-book", "anime-film", tmp_path)
+    args = ("T", "square-picture-book", "anime-film", tmp_path)
 
     def provider(secrets, prefs=None):
-        a = (prefs or Preferences(), *args[1:])
-        return new_book_spec(*a, secrets=secrets).generation.text_provider
+        return new_book_spec(prefs or Preferences(), *args, secrets=secrets).generation.text_provider
 
-    assert provider(Keys(openai_api_key="k", anthropic_api_key="k")) == "anthropic"
-    assert provider(Keys(openai_api_key="k")) == "openai"
-    assert provider(Keys()) == "codex"
-    monkeypatch.setattr("shutil.which", lambda name: None)
-    assert provider(Keys()) == "anthropic"  # nothing available: the documented fallback
+    assert Preferences().text_provider == "local"
+    # keys or a Codex CLI no longer pick a paid provider for a new book
+    assert provider(Keys(openai_api_key="k", anthropic_api_key="k")) == "local"
+    assert provider(Keys()) == "local"
+    assert provider(Keys(), Preferences(text_provider=None)) == "local"  # an old prefs file's null
+    # an old preference for another provider is kept until those providers are removed
     assert provider(Keys(openai_api_key="k"), Preferences(text_provider="ollama")) == "ollama"
+
+
+def test_the_story_model_pref_defaults_to_the_recommended_model_and_old_files_load(tmp_path):
+    assert Preferences().story_model == "qwen3.5:9b"
+    assert Preferences(story_model="no-such-model").story_model == "qwen3.5:9b"
+    assert Preferences(story_model="checker").story_model == "qwen3.5:9b"  # not a story model
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "prefs.yaml").write_text("text_provider: anthropic\ntext_model: null\n", encoding="utf-8")
+    old = load_prefs(config)
+    assert (old.text_provider, old.story_model) == ("anthropic", "qwen3.5:9b")
+    save_prefs(config, old.model_copy(update={"story_model": "qwen3.5:9b"}))
+    assert load_prefs(config).story_model == "qwen3.5:9b"
 
 
 def test_check_pictures_pref_defaults_true_and_round_trips(tmp_path):

@@ -14,7 +14,7 @@ export const STEPS: { id: Step; label: string }[] = [
 
 export type Route =
   | { name: 'library' }
-  | { name: 'settings' }
+  | { name: 'settings'; section?: string }
   | { name: 'new' }
   | { name: 'presets' }
   | { name: 'book'; id: string; step: Step | null; focus?: string }
@@ -28,7 +28,11 @@ const STEP_IDS = new Set<string>(STEPS.map((s) => s.id))
 export function parseRoute(hash: string): Route {
   const [path, query = ''] = hash.replace(/^#\/?/, '').split('?', 2)
   const parts = path.split('/').filter(Boolean)
-  if (parts[0] === 'settings' && parts.length === 1) return { name: 'settings' }
+  if (parts[0] === 'settings' && parts.length === 1) {
+    // `#/settings?section=local-ai`: Settings opens at that section (the Story step leads there)
+    const section = new URLSearchParams(query).get('section')
+    return section ? { name: 'settings', section } : { name: 'settings' }
+  }
   if (parts[0] === 'new' && parts.length === 1) return { name: 'new' }
   if (parts[0] === 'presets' && parts.length === 1) return { name: 'presets' }
   if (parts[0] === 'book' && parts[1]) {
@@ -45,7 +49,7 @@ export function hrefFor(route: Route): string {
     case 'library':
       return '#/'
     case 'settings':
-      return '#/settings'
+      return route.section ? `#/settings?section=${encodeURIComponent(route.section)}` : '#/settings'
     case 'new':
       return '#/new'
     case 'presets':

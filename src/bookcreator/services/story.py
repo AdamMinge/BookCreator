@@ -12,10 +12,13 @@ approved". It never blocks viewing or editing.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from bookcreator.core.models import BookSpec, Character, PagePlan, StoryDraft, StoryInputs
 from bookcreator.core.store import BookError, RevisionKind
+from bookcreator.engine import story_model_missing
 from bookcreator.core.validate import speaker_problems, validate_plan
 from bookcreator.jobs.queue import JobError, JobRunning, TextWork
 from bookcreator.services import Conflict, OpenBook, locked
@@ -98,6 +101,8 @@ def story_view(book: OpenBook) -> dict[str, Any]:
         "suggested_characters": [c.model_dump(mode="json") for c in _shown_suggestions(book, draft)] if draft else [],
         # ids the story names that the book does not declare (e.g. after a character was deleted)
         "missing_characters": planner.suggest_missing_characters(store.spec, draft) if draft else [],
+        # the book is written locally, and the local AI engine or its story model is not installed
+        "story_model_missing": story_model_missing(book.ctx, store.spec.generation),
     }
 
 
@@ -131,8 +136,10 @@ async def _submit(
     book: OpenBook, label: str, target: Literal["story", "plan"], run, commit, reports: bool = False
 ) -> str:
     queue = book.require_queue()
+    # a story model in the local AI engine needs the graphics card for the run (the queue frees it)
+    local_gpu = book.store.spec.generation.text_provider == "local"
     try:  # the queue refuses a second run of the same target under its own lock
-        return await queue.submit_text(label, TextWork(target, run, commit, reports))
+        return await queue.submit_text(label, TextWork(target, run, commit, reports, local_gpu=local_gpu))
     except JobRunning as exc:
         raise Conflict("job_running", RUNNING_MESSAGE) from exc
     except JobError as exc:
@@ -147,8 +154,18 @@ def _asking(fn):
         raise TextError(str(exc)) from exc
 
 
-def _llm(book: OpenBook):
-    return book.ctx.text_factory(book.store.spec, book.ctx.secrets)
+@contextmanager
+def _llm(book: OpenBook) -> Iterator[Any]:
+    """The book's text backend for one run. When the run ends (done, failed or stopped) the
+    backend lets go of its model (`release`, the local story model unloads), so the next picture
+    batch has the graphics card."""
+    llm = book.ctx.text_factory(book.store.spec, book.ctx.secrets)
+    try:
+        yield llm
+    finally:
+        release = getattr(llm, "release", None)
+        if callable(release):
+            release()
 
 
 async def generate_outline(book: OpenBook) -> str:
@@ -157,7 +174,8 @@ async def generate_outline(book: OpenBook) -> str:
     spec = book.store.spec.model_copy(deep=True)
 
     def run() -> Any:
-        return _asking(lambda: planner.generate_outline(spec, _llm(book)))
+        with _llm(book) as llm:
+            return _asking(lambda: planner.generate_outline(spec, llm))
 
     def commit(outline: Any) -> None:
         with book.write_lock:  # lands like every other write of the story
@@ -178,14 +196,14 @@ async def write_story(book: OpenBook) -> str:
     spec, outline = book.store.spec.model_copy(deep=True), draft.outline.model_copy(deep=True)
 
     def run(report) -> Any:
-        llm = _llm(book)
-        result = _asking(lambda: planner.write_story_with_suggestions(spec, outline, llm, progress=report))
-        if planner.checks_language(spec):
-            checking = lambda part, parts: report(part, parts, phase="language")  # noqa: E731
-            checked = planner.check_language(spec, result.draft.beats, llm, progress=checking)
-            result.draft = result.draft.model_copy(update={"beats": checked.beats})
-            result.unchecked_language_parts = checked.unchecked  # logged by the planner; not shown yet
-        return result
+        with _llm(book) as llm:
+            result = _asking(lambda: planner.write_story_with_suggestions(spec, outline, llm, progress=report))
+            if planner.checks_language(spec):
+                checking = lambda part, parts: report(part, parts, phase="language")  # noqa: E731
+                checked = planner.check_language(spec, result.draft.beats, llm, progress=checking)
+                result.draft = result.draft.model_copy(update={"beats": checked.beats})
+                result.unchecked_language_parts = checked.unchecked  # logged by the planner; not shown yet
+            return result
 
     def commit(result: Any) -> None:
         with book.write_lock:
@@ -220,7 +238,8 @@ async def generate_plan(book: OpenBook) -> str:
     spec, story = book.store.spec.model_copy(deep=True), draft.model_copy(deep=True)
 
     def run(report) -> Any:
-        return _asking(lambda: planner.plan_pages(spec, story, _llm(book), progress=report))
+        with _llm(book) as llm:
+            return _asking(lambda: planner.plan_pages(spec, story, llm, progress=report))
 
     def commit(plan: Any) -> None:
         # The story may have been edited while this ran: the plan lands with its current text.
