@@ -217,3 +217,29 @@ def test_codex_failure_detail_is_scrubbed(tmp_path):
     with pytest.raises(TextError) as info:
         CodexCliBackend(executable=str(script)).complete("s", "u")
     assert "sk-" not in str(info.value) and "bad key" in str(info.value)
+
+
+def test_ollama_on_this_computer_is_not_asked_through_the_authors_proxy(behind_a_proxy):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            data = json.dumps({"message": {"content": "hello"}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        backend = OllamaTextBackend("llama3.1", host=f"http://localhost:{server.server_address[1]}")
+        assert backend.complete("s", "u") == "hello"
+    finally:
+        server.shutdown()
+        server.server_close()

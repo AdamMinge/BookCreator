@@ -36,6 +36,8 @@ from typing import IO, Any, Protocol
 
 import httpx
 
+from bookcreator.engine import local_http
+
 log = logging.getLogger(__name__)
 
 # The pinned release: Ollama v0.40.21 (published 2026-12-04), the latest stable release on
@@ -573,7 +575,7 @@ class LocalEngine:
         if url is None:
             return
         try:
-            with httpx.Client(base_url=url, timeout=30.0) as client:
+            with local_http.client(base_url=url, timeout=30.0) as client:
                 loaded = _loaded(client)
                 for name in loaded:
                     client.post("/api/generate", json={"model": name, "keep_alive": 0})
@@ -592,7 +594,7 @@ class LocalEngine:
             return True
         deadline = time.monotonic() + (self.unload_timeout if timeout is None else timeout)
         try:
-            with httpx.Client(base_url=url, timeout=5.0) as client:
+            with local_http.client(base_url=url, timeout=5.0) as client:
                 while True:
                     loaded = _loaded(client)
                     gone = model not in loaded if model is not None else not loaded
@@ -622,7 +624,8 @@ def _loaded(client: httpx.Client) -> list[str]:
 
 def _answers(base_url: str, timeout: float) -> bool:
     try:
-        response = httpx.get(f"{base_url}/api/version", timeout=timeout)
+        with local_http.client(timeout=timeout) as client:
+            response = client.get(f"{base_url}/api/version")
     except httpx.HTTPError:
         return False
     return response.status_code == 200

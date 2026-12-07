@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
+from bookcreator.engine import local_http
+
 if TYPE_CHECKING:
     from bookcreator.engine.runtime import LocalEngine
 
@@ -88,7 +90,8 @@ class EngineModels:
         if url is None:
             return False
         try:
-            response = httpx.get(f"{url}/api/tags", timeout=5.0)
+            with local_http.client(timeout=5.0) as client:
+                response = client.get(f"{url}/api/tags")
             response.raise_for_status()
             names = {m.get("model") or m.get("name") for m in response.json().get("models") or []}
         except (httpx.HTTPError, ValueError, AttributeError):
@@ -159,7 +162,7 @@ class EngineModels:
             layers: dict[str, tuple[int, int]] = {}
             last = 0.0
             with (
-                httpx.Client(base_url=url, timeout=httpx.Timeout(30.0, read=600.0)) as client,
+                local_http.client(base_url=url, timeout=httpx.Timeout(30.0, read=600.0)) as client,
                 client.stream("POST", "/api/pull", json={"model": model.tag, "stream": True}) as response,
             ):
                 response.raise_for_status()
@@ -218,7 +221,8 @@ class EngineModels:
             raise EngineError(f"{model.name} is downloading. Cancel the download first.")
         url = self._engine.ensure_running()
         try:
-            response = httpx.request("DELETE", f"{url}/api/delete", json={"model": model.tag}, timeout=30.0)
+            with local_http.client(timeout=30.0) as client:
+                response = client.request("DELETE", f"{url}/api/delete", json={"model": model.tag})
         except httpx.HTTPError as exc:
             raise EngineError(f"{model.name} could not be removed ({type(exc).__name__}).") from None
         if response.status_code not in (200, 404):  # 404: it was not there

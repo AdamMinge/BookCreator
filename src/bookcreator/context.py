@@ -120,18 +120,21 @@ class AppContext:
 
         return PictureChecker(self.engine)
 
-    def picture_checker(self) -> Any | None:
-        """The picture checker for a batch that starts now, or None when its pictures are not
-        checked: "Check pictures" is off in Settings, or the local AI engine or its checker model
-        is not there. Each book's job queue asks once per batch."""
+    def checks_pictures(self) -> bool:
+        """A batch that starts now has its new pictures checked: "Check pictures" is on in
+        Settings, and the local AI engine and its checker model are there."""
         if not self.prefs.check_pictures:
-            return None
+            return False
         try:
-            ready = checker_ready(self)
+            return checker_ready(self)
         except Exception:
             log.warning("Cannot tell whether the picture checker is ready", exc_info=True)
-            return None
-        return self.checker_factory() if ready else None
+            return False
+
+    def picture_checker(self) -> Any | None:
+        """The picture checker for a batch that starts now, or None when its pictures are not
+        checked (`checks_pictures`). Each book's job queue asks once per batch."""
+        return self.checker_factory() if self.checks_pictures() else None
 
     def has_active_jobs(self) -> bool:
         with self.books_lock:

@@ -4,7 +4,9 @@ GET    /engine                the engine's state, its download size and the mode
 POST   /engine/install        download and unpack the pinned engine (in the background)
 DELETE /engine/install        stop an install (nothing of it is kept)
 POST   /engine/models/{id}    download a model into the engine (in the background)
-DELETE /engine/models/{id}    stop a model's download, or remove the model
+DELETE /engine/models/{id}    remove the model (refused while it downloads)
+DELETE /engine/models/{id}/pull   stop the model's download (what is downloaded is kept;
+                                  nothing happens when no download runs: never removes it)
 
 Progress comes as `{"type": "engine", ...}` and `{"type": "engine_model", "model": id, ...}`
 events. Nothing here installs or downloads anything by itself.
@@ -70,12 +72,20 @@ def pull_model(model_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, A
     return _view(ctx)
 
 
+@router.delete("/engine/models/{model_id}/pull")
+def cancel_model_pull(model_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """Stop the download. A separate route from Remove: "Cancel download" pressed just after
+    the download finished must not delete the model."""
+    _model(model_id)
+    ctx.engine.models.cancel(model_id)
+    return _view(ctx)
+
+
 @router.delete("/engine/models/{model_id}")
 def remove_model(model_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     _model(model_id)
-    if not ctx.engine.models.cancel(model_id):
-        try:
-            ctx.engine.models.remove(model_id)
-        except EngineError as exc:
-            raise ApiError(409, "engine_not_ready", str(exc)) from None
+    try:
+        ctx.engine.models.remove(model_id)
+    except EngineError as exc:
+        raise ApiError(409, "engine_not_ready", str(exc)) from None
     return _view(ctx)

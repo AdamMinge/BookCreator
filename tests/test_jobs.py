@@ -1977,3 +1977,136 @@ def test_controls_answer_at_once_while_the_checker_is_being_asked_for(store):
     finally:
         answer.set()
         queue.close()
+
+
+class PaidPictures(FakeImageProvider):
+    paid = True  # like the OpenAI provider: every request costs money
+
+
+def test_with_a_paid_provider_pictures_are_checked_but_never_remade(store):
+    from bookcreator.images.openai import OpenAIImageProvider
+
+    assert OpenAIImageProvider.paid is True
+    assert not getattr(GpuWorkerClient, "paid", False)  # the local engine remakes
+    pictures = PaidPictures()
+    checker = RecordingChecker([], {"ill-1": failed("Ruby is missing")})
+    queue = checking_queue(store, pictures, checker)
+    run_id = submit_checked(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    assert pictures.calls == 2  # what the author confirmed, and no more
+    assert [iid for iid, _ in checker.checked] == ["ill-1", "ill-2"]  # both are checked
+    assert check_of(store, "ill-1") == [{"status": "failed", "problems": ["Ruby is missing"], "tries": 1}]
+    assert check_of(store, "ill-2") == [{"status": "passed", "problems": [], "tries": 1}]
+    run = run_of(queue, run_id)
+    assert (run["state"], run["requests"], run["phase"]) == ("complete", 2, "checking")
+
+
+# ------------------------------------------------- the loop survives a log it cannot write
+
+
+from bookcreator.jobs.records import RunLog  # noqa: E402
+
+DISK_FULL = "Cannot write to the book's jobs folder: No space left on device."
+
+
+class FlakyLog(RunLog):
+    """The run log, except that the first event `when` picks cannot be written (a full disk)."""
+
+    def __init__(self, folder, when, always=False):
+        super().__init__(folder)
+        self.when = when
+        self.always = always  # once it failed, every later write fails too
+        self.raised = 0
+
+    def append(self, run_id, event):
+        if (self.always and self.raised) or (not self.raised and self.when(event)):
+            self.raised += 1
+            raise OSError(28, "No space left on device")
+        return super().append(run_id, event)
+
+
+def starts_running(event) -> bool:
+    return event.get("event") == "run" and event.get("state") == "running"
+
+
+def test_a_run_whose_start_cannot_be_written_fails_and_the_queue_goes_on(store):
+    provider = FakeImageProvider()
+    queue = queue_for(store, provider)
+    queue._log = FlakyLog(store.root / "jobs", starts_running)
+    try:
+        run_id = submit(queue, ["ill-1"], store)
+        assert queue.wait_idle(WAIT)
+        run = run_of(queue, run_id)
+        assert (run["state"], run["error"], run["requests"]) == ("failed", DISK_FULL, 0)
+        assert items_of(queue, run_id) == ["cancelled"]
+        assert provider.calls == 0
+        again = submit(queue, ["ill-2"], store)  # the queue still serves the book
+        assert queue.wait_idle(WAIT)
+        assert run_of(queue, again)["state"] == "complete" and len(candidates(store, "ill-2")) == 1
+    finally:
+        queue.close()
+
+
+def test_a_check_whose_start_cannot_be_written_frees_the_check_gate(store):
+    order: list[str] = []
+    pictures = GpuPictures(order)
+    checker = RecordingChecker(order, gate={1}, pictures=pictures)
+    queue = checking_queue(store, pictures, checker, order)
+    try:
+        run_id = submit_checked(queue, IDS[:2], store)
+        assert checker.started.wait(WAIT)
+        queue.pause()
+        checker.proceed.set()
+        assert queue.wait_idle(WAIT)
+        assert run_of(queue, run_id)["state"] == "paused" and len(checker.checked) == 1
+        queue._log = FlakyLog(store.root / "jobs", starts_running)
+        queue.resume()  # the next check starts, and its "running" cannot be written
+        assert queue.wait_idle(WAIT)
+        run = run_of(queue, run_id)
+        assert (run["state"], run["error"]) == ("failed", DISK_FULL)
+        assert len(checker.checked) == 1
+        assert check_of(store, "ill-2") == [NOT_CHECKED]  # made, never checked
+        assert not queue._checking and not any(i.busy for i in queue._runs[run_id].items)
+        again = submit_checked(queue, IDS[2:3], store)  # nothing in the book is wedged
+        assert queue.wait_idle(WAIT)
+        assert run_of(queue, again)["state"] == "complete"
+        assert check_of(store, "ill-3") == [{"status": "passed", "problems": [], "tries": 1}]
+    finally:
+        queue.close()
+
+
+def test_a_checked_run_whose_making_phase_cannot_be_written_fails_and_the_queue_goes_on(store):
+    pictures = GpuPictures([])
+    checker = RecordingChecker([])
+    queue = checking_queue(store, pictures, checker)
+    queue._log = FlakyLog(store.root / "jobs", lambda e: e.get("event") == "phase")
+    try:
+        run_id = submit_checked(queue, ["ill-1"], store)
+        assert queue.wait_idle(WAIT)
+        run = run_of(queue, run_id)
+        assert (run["state"], run["error"], run["requests"]) == ("failed", DISK_FULL, 0)
+        again = submit_checked(queue, ["ill-2"], store)
+        assert queue.wait_idle(WAIT)
+        assert run_of(queue, again)["state"] == "complete"
+    finally:
+        queue.close()
+
+
+def test_a_run_that_cannot_even_be_failed_on_disk_ends_in_memory_and_the_queue_goes_on(store):
+    provider = FakeImageProvider()
+    queue = queue_for(store, provider)
+    working = queue._log
+    queue._log = FlakyLog(store.root / "jobs", starts_running, always=True)
+    try:
+        run_id = submit(queue, ["ill-1", "ill-2"], store)
+        assert queue.wait_idle(WAIT)
+        run = run_of(queue, run_id)
+        assert (run["state"], run["error"], run["requests"]) == ("failed", DISK_FULL, 0)
+        assert items_of(queue, run_id) == ["cancelled", "cancelled"]
+        queue._log = working  # the disk has room again
+        again = submit(queue, ["ill-3"], store)
+        assert queue.wait_idle(WAIT)
+        assert run_of(queue, again)["state"] == "complete"
+    finally:
+        queue.close()

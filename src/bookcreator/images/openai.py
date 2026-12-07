@@ -82,6 +82,7 @@ def raise_for_status(response: httpx.Response, api_key: str) -> None:
 
 class OpenAIImageProvider:
     name = "openai"
+    paid = True  # every request costs money: the queue checks its pictures but never remakes them
     capabilities = Capabilities(
         16,
         {"human", "animal", "other"},

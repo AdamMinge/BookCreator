@@ -1167,3 +1167,40 @@ def test_a_batch_is_checked_by_the_fake_checker_when_the_engine_is_ready(book, p
     wait(book)
     [made] = book.store.candidates("illustration/ill-3-1")
     assert "check" not in made.metadata
+
+
+def test_the_estimate_says_whether_the_pictures_are_checked(book, provider):
+    from bookcreator.testing.fake_providers import FakeLocalEngine
+
+    ids = ["ill-1-1", "cover"]
+    assert illustrations.batch_estimate(book, ids, 1)["checked"] is False  # no engine
+    book.ctx.engine = FakeLocalEngine(installed=True)
+    assert illustrations.batch_estimate(book, ids, 1)["checked"] is True
+    book.ctx.prefs.check_pictures = False
+    assert illustrations.batch_estimate(book, ids, 1)["checked"] is False
+
+
+def test_a_picture_that_fails_every_check_keeps_one_try_per_version(book, provider):
+    # The fail-three-times case at the service level: 2 pictures × 2 versions; every try of
+    # ill-1-1 fails its check, ill-2-1 passes at once.
+    from bookcreator.testing.fake_providers import FakeLocalEngine, fake_checker
+
+    checker = fake_checker({"ill-1-1": {"status": "failed", "problems": ["1 extra person"]}})
+    book.ctx.engine = FakeLocalEngine(installed=True)
+    book.ctx.checker_factory = lambda: checker
+    run_id = run(illustrations.generate(book, ["ill-1-1", "ill-2-1"], 2))
+    wait(book)
+    assert provider.calls == 2 * 3 + 2  # each failing version: the first try and two remakes
+    summary = book.queue.details(run_id)["run"]
+    assert (summary["state"], summary["requests"]) == ("complete", 8)
+    failing = book.store.candidates("illustration/ill-1-1")
+    assert [c.metadata["check"] for c in failing] == [
+        {"status": "failed", "problems": ["1 extra person"], "tries": 3}
+    ] * 2  # one kept try per version
+    passing = book.store.candidates("illustration/ill-2-1")
+    assert [c.metadata["check"] for c in passing] == [{"status": "passed", "problems": [], "tries": 1}] * 2
+    for iid, kept in (("ill-1-1", failing), ("ill-2-1", passing)):
+        stored = sorted(p.name for p in (book.store.root / "images" / iid).iterdir())
+        assert stored == sorted(f"{c.id}{ext}" for c in kept for ext in (".png", ".json"))  # no extra tries
+    staging = book.store.root / "jobs" / "staging"
+    assert not staging.exists() or not any(staging.iterdir())

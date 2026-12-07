@@ -53,6 +53,7 @@
   let personality = $state(character.personality)
   // svelte-ignore state_referenced_locally
   let looks = $state(character.looks)
+  const LOOKS_MAX = 400 // the API refuses more
   // svelte-ignore state_referenced_locally
   let animalBody = $state<AnimalBody>(character.animal_body)
   // svelte-ignore state_referenced_locally
@@ -251,8 +252,8 @@
       </div>
       <div class="field wide">
         <label for="{uid}-looks">Drawn as</label>
-        <textarea id="{uid}-looks" class="textarea" rows="2" bind:value={looks} disabled={readOnly} aria-describedby="{uid}-looks-hint" onchange={() => save({ looks })}></textarea>
-        <p id="{uid}-looks-hint" class="muted hint">In English. The pictures use this. Leave empty to use the description.</p>
+        <textarea id="{uid}-looks" class="textarea" rows="2" bind:value={looks} maxlength={LOOKS_MAX} disabled={readOnly} aria-describedby="{uid}-looks-hint" onchange={() => save({ looks })}></textarea>
+        <p id="{uid}-looks-hint" class="muted hint">In English. The pictures use this. Leave empty to use the description. At most {LOOKS_MAX} characters.</p>
         <div class="write">
           <button type="button" class="btn small" disabled={readOnly || writing} onclick={writeLooks}>Write from description</button>
         </div>

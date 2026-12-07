@@ -24,6 +24,8 @@ phases, one model on the graphics card at a time:
      version has at most `MAX_TRIES` tries. It keeps the try with the fewest problems (passed and
      "unsure" before failed; on a tie, the latest) and the others are deleted, except one the
      author chose meanwhile, which stays, marked with its own result.
+     Only a free provider remakes: with a `paid` one (OpenAI) a failed version is marked, not
+     made again, so a batch never costs more requests than the author confirmed.
 
 Pause stops before the next check or remake, and resume goes on from there. Cancel leaves the
 versions not checked yet "not_checked", and never keeps two tries of a version: a remake that is
@@ -90,6 +92,7 @@ IntSetting = int | Callable[[], int]
 # itself asking for a run's picture checker (outside the lock: it may ask the engine).
 Action = Literal["make", "check", "remake", "prepare"]
 _KEEP: Any = object()  # "leave the run's error as it is"
+_NEXT_RUN: Any = object()  # `_next_of_run_locked`: nothing of this run, look at the next one
 
 
 class Publisher(Protocol):
@@ -646,44 +649,70 @@ class JobQueue:
         self._thread.start()
 
     def _loop(self) -> None:
+        """Hand out the work. An error here (a run log that cannot be written: a full disk, a
+        removed drive) fails the run it came from and the loop goes on, so one bad write never
+        leaves the book's queue (or its check gate) stuck until the book is reopened."""
         while True:
-            idle_provider = idle_checker = None
-            with self._cond:
-                if self._closed:
+            try:
+                if self._loop_once():
                     return
-                task = self._next_locked()
-                if task is None:
-                    if (
-                        self._inflight
-                        or (self._provider is None and self._checker is None)
-                        or self._busy_locked()
-                    ):
-                        self._cond.wait()
-                        continue
-                    idle_provider, self._provider = self._provider, None
-                    idle_checker, self._checker = self._checker, None
-                    if idle_checker is not None:
-                        self._gpu_handed_over = False
-                    self._releasing = True
-                elif task[2] != "prepare":
-                    self._inflight += 1
-            if task is None:
-                # the batch is over (or paused): free the GPU worker or HTTP client, and the checker
-                if idle_checker is not None:
-                    _release_checker(idle_checker)
-                if idle_provider is not None:
-                    _release(idle_provider)
+            except Exception:  # not one run's: keep serving, without spinning on it
+                log.exception("The job queue hit an unexpected error")
                 with self._cond:
                     self._releasing = False
-                    self._cond.notify_all()
-                continue
-            run, item, action = task
-            if action == "prepare":
+                    if not self._closed:
+                        self._cond.wait(1.0)
+
+    def _loop_once(self) -> bool:
+        """One turn of the loop. True when the queue is closed."""
+        idle_provider = idle_checker = None
+        with self._cond:
+            if self._closed:
+                return True
+            task = self._next_locked()
+            if task is None:
+                if (
+                    self._inflight
+                    or (self._provider is None and self._checker is None)
+                    or self._busy_locked()
+                ):
+                    self._cond.wait()
+                    return False
+                idle_provider, self._provider = self._provider, None
+                idle_checker, self._checker = self._checker, None
+                if idle_checker is not None:
+                    self._gpu_handed_over = False
+                self._releasing = True
+            elif task[2] != "prepare":
+                self._inflight += 1
+        if task is None:
+            # the batch is over (or paused): free the GPU worker or HTTP client, and the checker
+            if idle_checker is not None:
+                _release_checker(idle_checker)
+            if idle_provider is not None:
+                _release(idle_provider)
+            with self._cond:
+                self._releasing = False
+                self._cond.notify_all()
+            return False
+        run, item, action = task
+        if action == "prepare":
+            try:
                 self._prepare_checks(run)
-                continue
+            except Exception as exc:
+                with self._cond:
+                    self._break_run_locked(run, exc)
+            return False
+        try:
             threading.Thread(
                 target=self._work, args=(run, item, action), name="bookcreator-job-item", daemon=True
             ).start()
+        except Exception as exc:  # no thread to be had: the work never started
+            with self._cond:
+                self._inflight -= 1
+                self._unstart_locked(item, action)
+                self._break_run_locked(run, exc)
+        return False
 
     def _next_locked(self) -> tuple[Run, Item, Action] | None:
         """The next item to start, and what to do with it, if any may start now. Runs go strictly
@@ -696,41 +725,91 @@ class JobQueue:
         never hold the card together, and the provider is never let go under a request."""
         if self._stopping or self._checking:
             return None
-        for run in self._runs.values():
+        for run in list(self._runs.values()):
             if run.state not in LIVE_STATES:
                 continue
-            running = run.count("running") + sum(i.busy for i in run.items)
-            item = next((i for i in run.items if i.state == "pending"), None)
-            action: Action = "make"
-            if run.kind == "images" and self._wants_checker_locked(run):
-                return run, item, "prepare"  # type: ignore[return-value]
-            if item is None:
-                if running or (self._inflight and any(i.stage for i in run.items)):
-                    return None  # its checks and remakes wait for what is in flight
-                found = self._next_check_locked(run)
-                if found is None:
-                    self._settle_locked(run)
-                    continue
-                item, action = found
-            if run.kind == "images":
-                if action != "check" and not self._ensure_provider_locked(run):
-                    continue
-                serial = getattr(self._provider, "serial", False)
-                if action == "make" and running >= (1 if serial else _value(self._concurrency)):
-                    return None
-            elif running:
+            try:
+                found = self._next_of_run_locked(run)
+            except Exception as exc:
+                self._break_run_locked(run, exc)
+                continue
+            if found is not _NEXT_RUN:
+                return found
+        return None
+
+    def _next_of_run_locked(self, run: Run) -> Any:
+        """`_next_locked` for one live run: its task, None (nothing may start now), or
+        `_NEXT_RUN` (nothing of this run; look at the next one)."""
+        running = run.count("running") + sum(i.busy for i in run.items)
+        item = next((i for i in run.items if i.state == "pending"), None)
+        action: Action = "make"
+        if run.kind == "images" and self._wants_checker_locked(run):
+            return run, item, "prepare"  # type: ignore[return-value]
+        if item is None:
+            if running or (self._inflight and any(i.stage for i in run.items)):
+                return None  # its checks and remakes wait for what is in flight
+            found = self._next_check_locked(run)
+            if found is None:
+                self._settle_locked(run)
+                return _NEXT_RUN
+            item, action = found
+        if run.kind == "images":
+            if action != "check" and not self._ensure_provider_locked(run):
+                return _NEXT_RUN
+            serial = getattr(self._provider, "serial", False)
+            if action == "make" and running >= (1 if serial else _value(self._concurrency)):
                 return None
-            if action == "make":
-                item.state = "running"  # written down as such with the request, right before it
-            else:
-                item.busy = True
-                self._checking = action == "check"
+        elif running:
+            return None
+        if action == "make":
+            item.state = "running"  # written down as such with the request, right before it
+        else:
+            item.busy = True
+            self._checking = action == "check"
+        try:
             if run.state != "running":
                 self._set_run_locked(run, "running", None)
             else:
                 self._changed(run)
-            return run, item, action
-        return None
+        except Exception:
+            self._unstart_locked(item, action)  # it never reaches a worker
+            raise
+        return run, item, action
+
+    def _unstart_locked(self, item: Item, action: Action) -> None:
+        """Undo the marks of a task that was handed out but never started."""
+        if action == "make":
+            if item.state == "running":
+                item.state = "pending"
+        else:
+            item.busy = False
+            if action == "check":
+                self._checking = False
+
+    def _break_run_locked(self, run: Run, exc: Exception) -> None:
+        """The queue could not go on with `run` (`exc`, most likely its log could not be
+        written): fail it in plain words. What has not started is dropped; work in flight still
+        lands. If even that cannot be written, the run ends in memory (a reopen reads its log)."""
+        log.error("The job queue could not go on with run %s", run.run_id, exc_info=exc)
+        if isinstance(exc, OSError):
+            message = f"Cannot write to the book's jobs folder: {exc.strerror or exc}."
+        else:
+            message = f"The job queue stopped this run after an unexpected error ({type(exc).__name__})."
+        self._cond.notify_all()  # whoever waits for the queue to be idle looks again
+        try:
+            self._stop_run_locked(run, message)
+            return
+        except Exception:
+            log.exception("Cannot write the job record")
+        for item in run.items:
+            if item.state == "pending":
+                item.state = "unknown" if item.retrying_unknown else "cancelled"
+        run.state, run.error = "failed", message
+        try:
+            self._end_checks_locked(run)
+        except Exception:
+            log.exception("Cannot end the checks of run %s", run.run_id)
+        self._changed(run)
 
     def _ensure_provider_locked(self, run: Run) -> bool:
         """Make the image provider if there is none. False (and the run failed) if it cannot be."""
@@ -868,7 +947,8 @@ class JobQueue:
         if loser is not None:
             self._discard_locked(item, loser[0], loser[1])
         live = run.state in LIVE_STATES or run.state == "paused"
-        item.stage = "remake" if result["status"] == "failed" and tries < MAX_TRIES and live else None
+        remake = result["status"] == "failed" and tries < MAX_TRIES and live and not run.paid
+        item.stage = "remake" if remake else None
         self._changed(run)
 
     def _set_check_locked(self, item: Item, candidate_id: str, check: dict[str, Any]) -> None:
@@ -1027,6 +1107,8 @@ class JobQueue:
                 if checker is not None:
                     self._gpu_handed_over = False
                 provider = self._provider
+                if getattr(provider, "paid", False):
+                    run.paid = True  # its failed checks are marked, never remade
                 hand_over = (
                     self._before_local_gpu is not None
                     and getattr(provider, "local_gpu", False)

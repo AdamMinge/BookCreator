@@ -508,3 +508,11 @@ def test_fake_checker_reads_the_answers_file(tmp_path):
     assert checker.check(picture, CAST) == CheckResult("failed", ["Wika is missing"])
     assert checker.check(picture, CAST) == CheckResult("passed", [])
     assert CHECK_ANSWERS_FILE == "check-answers.json"
+
+
+def test_check_and_release_do_not_go_through_the_authors_proxy(ollama, tmp_path, behind_a_proxy):
+    ollama.content = json.dumps({"figures": [{"type": "person", "species": "human"}]})
+    result = PictureChecker(StubEngine(ollama.url)).check(_png(tmp_path / "p.png"), CAST)
+    assert result == CheckResult("failed", ["Ruby is missing"])  # the engine answered, not a proxy
+    PictureChecker(StubEngine(ollama.url)).release()
+    assert [path for path, _ in ollama.requests] == ["/api/chat", "/api/generate"]

@@ -581,6 +581,8 @@ export interface BatchEstimate {
   requests: number
   provider: 'openai' | 'local'
   paid: boolean
+  /** The new pictures will be checked (a free provider then makes a failed one again). */
+  checked: boolean
   limit: number
   over_limit: boolean
   /** How many requests come after the run's limit and would not be made. */

@@ -347,3 +347,10 @@ def test_character_defaults_looks_and_body():
     assert old.looks == "" and old.animal_body == "real"
     with pytest.raises(ValidationError):
         Character(id="a", name="A", animal_body="cartoon")
+
+
+def test_a_hand_edited_long_looks_still_loads():
+    # The 400-character limit is the card's (the API refuses more); a book.yaml edited by hand
+    # with a longer line still opens.
+    c = Character.model_validate({"id": "a", "name": "A", "looks": "a" * 1000})
+    assert len(c.looks) == 1000

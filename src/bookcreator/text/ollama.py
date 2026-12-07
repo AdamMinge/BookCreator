@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import httpx
 
+from bookcreator.engine.local_http import is_loopback
 from bookcreator.text.base import TextError
 
 DEFAULT_HOST = "http://localhost:11434"
@@ -21,7 +22,10 @@ class OllamaTextBackend:
 
     def complete(self, system: str, user: str) -> str:
         try:
-            with httpx.Client(transport=self._transport, timeout=600) as client:
+            # an Ollama on this computer is never asked through the author's proxy
+            with httpx.Client(
+                transport=self._transport, timeout=600, trust_env=not is_loopback(self.host)
+            ) as client:
                 r = client.post(
                     f"{self.host}/api/chat",
                     json={

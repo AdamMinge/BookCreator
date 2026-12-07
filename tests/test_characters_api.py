@@ -408,3 +408,11 @@ def test_the_card_saves_looks_and_animal_body(client, ctx, book_id):
     saved = ctx.open_books[book_id].store.spec.characters[0]
     assert (saved.looks, saved.animal_body) == ("A golden retriever dog", "storybook")
     assert client.put(url(book_id, f"characters/{cid}"), json={"animal_body": "cartoon"}).status_code == 422
+
+
+def test_the_card_refuses_looks_over_400_characters(client, ctx, book_id):
+    cid = client.post(url(book_id, "characters"), json={"name": "Rex"}).json()["character_id"]
+    assert client.put(url(book_id, f"characters/{cid}"), json={"looks": "a" * 400}).status_code == 200
+    assert client.put(url(book_id, f"characters/{cid}"), json={"looks": "a" * 401}).status_code == 422
+    assert client.post(url(book_id, "characters"), json={"name": "Zed", "looks": "a" * 401}).status_code == 422
+    assert ctx.open_books[book_id].store.spec.characters[0].looks == "a" * 400

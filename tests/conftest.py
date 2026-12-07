@@ -11,3 +11,34 @@ def _no_system_ollama(monkeypatch):
     engine made without a `system_url` has none. (A batch asks whether the picture checker is
     ready, which would otherwise ask that Ollama, and could check pictures on the real GPU.)"""
     monkeypatch.setitem(LocalEngine.__init__.__kwdefaults__, "system_url", None)
+
+
+
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+@pytest.fixture
+def proxy_env(monkeypatch):
+    """Call it to give the environment an HTTP proxy, as an author's may have: a closed port on
+    this computer (a request sent to it fails), with no NO_PROXY. Returns the proxy's URL."""
+
+    def on() -> str:
+        import socket
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]  # closed once the socket is: nothing listens there
+        proxy = f"http://127.0.0.1:{port}"
+        for name in PROXY_VARS:
+            monkeypatch.setenv(name, proxy)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        return proxy
+
+    return on
+
+
+@pytest.fixture
+def behind_a_proxy(proxy_env):
+    """The environment names an HTTP proxy that does not work (see `proxy_env`)."""
+    return proxy_env()

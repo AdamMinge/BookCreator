@@ -142,4 +142,22 @@ describe('Local AI engine', () => {
     expect(await screen.findByText(/checksum does not match/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Install (1.7 GB)' })).toBeInTheDocument()
   })
+
+  it('Cancel download stops the download only; Remove removes the model', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce(
+      engine({ state: 'running', installed: true, models: [checker({ state: 'pulling', done: 1_000_000_000 })] }),
+    )
+    render(LocalAiSection, { checkPictures: true })
+    const pulling = (await screen.findByText('1.0 GB of 3.3 GB')).closest('li') as HTMLElement
+    vi.mocked(api.del).mockResolvedValueOnce(engine({ state: 'running', installed: true, models: [checker({ state: 'installed', installed: true })] }))
+    await userEvent.click(within(pulling).getByRole('button', { name: 'Cancel download' }))
+    expect(api.del).toHaveBeenCalledTimes(1)
+    expect(api.del).toHaveBeenLastCalledWith('/engine/models/checker/pull')
+
+    const row = screen.getByText('Picture checker').closest('li') as HTMLElement
+    vi.mocked(api.del).mockResolvedValueOnce(engine({ state: 'running', installed: true, models: [checker()] }))
+    await userEvent.click(await within(row).findByRole('button', { name: 'Remove' }))
+    expect(api.del).toHaveBeenCalledTimes(2)
+    expect(api.del).toHaveBeenLastCalledWith('/engine/models/checker')
+  })
 })

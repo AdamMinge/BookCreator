@@ -140,6 +140,9 @@ class Run:
     phase_try: int = 0
     checker: Any = None  # in memory only: the picture checker of this run in this session
     check_started: bool = False  # in memory only: the checker was asked for in this session
+    # In memory only: its pictures come from a paid provider (`paid`), so a failed check is
+    # marked but never remade (the author confirmed a number of paid requests, not more).
+    paid: bool = False
 
     def count(self, state: str) -> int:
         return sum(item.state == state for item in self.items)

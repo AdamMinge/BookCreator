@@ -11,6 +11,7 @@ function estimate(over: Partial<BatchEstimate> = {}): BatchEstimate {
     requests: 9,
     provider: 'local',
     paid: false,
+    checked: false,
     limit: 100,
     over_limit: false,
     after_limit: 0,
@@ -62,5 +63,25 @@ describe('BatchConfirm and the reference budget', () => {
     const onchoose = vi.fn()
     render(BatchConfirm, { estimate: estimate({ over_budget: ['ill-9'] }), onchoose, budgetKnown: true })
     expect(within(screen.getByRole('alert')).getByRole('listitem')).toHaveTextContent('ill-9')
+  })
+})
+
+describe('BatchConfirm and the picture check', () => {
+  const REMAKES = 'Pictures with the wrong characters are made again, up to 2 more times.'
+
+  it('says that failed pictures are made again, for a local book with the check on', () => {
+    const { dialog } = show({ provider: 'local', paid: false, checked: true })
+    expect(within(dialog).getByText(REMAKES)).toBeInTheDocument()
+  })
+
+  it('says nothing of it when the check is off', () => {
+    const { dialog } = show({ provider: 'local', paid: false, checked: false })
+    expect(dialog).not.toHaveTextContent(REMAKES)
+  })
+
+  it('says nothing of it for a paid provider', () => {
+    const { dialog } = show({ provider: 'openai', paid: true, checked: true })
+    expect(dialog).not.toHaveTextContent(REMAKES)
+    expect(dialog).toHaveTextContent('This will make 9 image requests to OpenAI (paid).')
   })
 })

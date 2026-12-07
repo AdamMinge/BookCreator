@@ -64,6 +64,10 @@
   <div class="details">
     <p class="cost">{cost}</p>
     <p>That is {plural(estimate.scenes, 'picture', 'pictures')}, {plural(estimate.versions, 'version', 'versions')} each.</p>
+    {#if estimate.checked && !estimate.paid}
+      <!-- a free provider remakes a picture whose check fails (a paid one never makes more) -->
+      <p class="muted">Pictures with the wrong characters are made again, up to 2 more times.</p>
+    {/if}
     {#if estimate.over_limit}
       <p class="over" role="alert">
         This is more than the limit of {estimate.limit} requests for one run. The run will stop after {estimate.limit} requests and the other

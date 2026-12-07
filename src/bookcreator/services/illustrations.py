@@ -264,7 +264,9 @@ def _over_budget(capabilities: Capabilities | None, pictures: list[Illustration]
 def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict[str, Any]:
     """What starting a batch of `ids` would do: the number of image requests (pictures × versions),
     whether they are paid, and how they compare with the run's request limit. `generate` submits
-    exactly `requests` of them. `over_budget` lists the pictures too big for the engine."""
+    exactly `requests` of them. `over_budget` lists the pictures too big for the engine.
+    `checked`: the new pictures will be checked (a failed one is made again, but only by a free
+    provider: a paid one never makes more than `requests`)."""
     chosen = _chosen_ids(book.require_plan(_NEEDS_PLAN), ids)
     count = _versions(book, versions)
     generation = book.store.spec.generation
@@ -276,6 +278,7 @@ def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict
         "requests": requests,
         "provider": generation.image_provider,
         "paid": generation.image_provider == "openai",
+        "checked": book.ctx.checks_pictures(),
         "limit": limit,
         "over_limit": requests > limit,
         "after_limit": max(0, requests - limit),

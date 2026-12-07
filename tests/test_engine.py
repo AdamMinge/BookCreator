@@ -785,3 +785,122 @@ def test_engine_env_turns_off_everything_that_goes_online_unasked(tmp_path, monk
     for name, value in runtime.ENGINE_SWITCHES.items():
         assert env[name] == value
     assert runtime.ENGINE_SWITCHES["OLLAMA_NO_CLOUD"] == "1"
+
+
+# ------------------------------------------------- the author's proxy is not used for the engine
+
+
+def test_engine_calls_do_not_go_through_the_authors_proxy(tmp_path, http, behind_a_proxy):
+    # The system Ollama path: the start probe (`_answers`), `/api/tags`, the unload and its wait.
+    system = http()
+    system.routes[("GET", "/api/version")] = lambda body: (200, {"version": "0.9.0"})
+    system.routes[("GET", "/api/tags")] = lambda body: (
+        200, {"models": [{"name": "qwen3-vl:4b-instruct", "model": "qwen3-vl:4b-instruct"}]}
+    )
+    loaded_models(system, ["llama3:8b"])
+    engine = LocalEngine(tmp_path / "cache", system_url=system.url)
+    assert engine.status()["state"] == "running"
+    assert engine.models.installed("checker") is True
+    engine.unload_all()
+    assert ("POST", "/api/generate", {"model": "llama3:8b", "keep_alive": 0}) in system.requests
+    assert engine.wait_unloaded(timeout=1) is True
+
+
+def test_model_pull_and_remove_do_not_go_through_the_authors_proxy(tmp_path, http, proxy_env):
+    engine, spawner = installed_engine(tmp_path, http, start_timeout=3)  # installed without a proxy
+    proxy_env()
+    engine.ensure_running()  # the start probe answers
+    ollama = spawner.started[0].server
+    ollama.routes[("POST", "/api/pull")] = lambda body: (200, [{"status": "success"}])
+    ollama.routes[("DELETE", "/api/delete")] = lambda body: (200, {})
+    engine.models.pull("checker")
+    wait_for(lambda: engine.models.status("checker")["state"] != "pulling")
+    assert ("POST", "/api/pull", {"model": MODELS["checker"].tag, "stream": True}) in ollama.requests
+    assert engine.models.status("checker")["state"] != "failed", engine.models.status("checker")["message"]
+    engine.models.remove("checker")
+    assert ("DELETE", "/api/delete", {"model": MODELS["checker"].tag}) in ollama.requests
+    engine.stop()
+
+
+def test_a_local_url_is_loopback():
+    from bookcreator.engine.local_http import is_loopback
+
+    for url in ("http://127.0.0.1:5000", "http://localhost:11434", "http://[::1]:80", "http://127.8.0.1"):
+        assert is_loopback(url), url
+    for url in ("http://192.168.1.4:11434", "https://ollama.example.com", "not a url"):
+        assert not is_loopback(url), url
+
+
+def test_the_engine_itself_keeps_the_authors_proxy_for_its_model_downloads(tmp_path, behind_a_proxy):
+    # A model pull is made by `ollama serve` (the app only asks it on 127.0.0.1), so the proxy
+    # the author set stays in the engine's environment.
+    env = runtime.engine_env(5000, tmp_path / "models", tmp_path / "home")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        assert env[name] == behind_a_proxy
+
+
+# ------------------------------------------------- cancelling a download never removes the model
+
+
+def _installed_model(engine, server):
+    tag = MODELS["checker"].tag
+
+    def pull(body):
+        manifest = engine.models_dir / "manifests" / "registry.ollama.ai" / "library" / "qwen3-vl" / "4b-instruct"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("{}")
+        return 200, [{"status": "success"}]
+
+    server.routes[("POST", "/api/pull")] = pull
+    server.routes[("DELETE", "/api/delete")] = lambda body: (200, {})
+    return tag
+
+
+def test_cancel_download_after_the_pull_finished_keeps_the_model(tmp_path, http):
+    # "Cancel download" pressed just after the download finished: nothing to stop, nothing removed.
+    engine, spawner = installed_engine(tmp_path, http)
+    engine.ensure_running()
+    ollama = spawner.started[0].server
+    _installed_model(engine, ollama)
+    ctx = make_ctx(tmp_path)
+    ctx.engine = engine
+    with api_client(ctx, 5594) as client:
+        assert client.post("/api/engine/models/checker").status_code == 202
+        wait_for(lambda: not engine.models.pulling("checker"))
+        assert engine.models.installed("checker")
+        cancelled = client.delete("/api/engine/models/checker/pull")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["models"][0]["installed"] is True
+        assert client.delete("/api/engine/models/nope/pull").status_code == 404
+    assert engine.models.installed("checker")
+    assert not any(path == "/api/delete" for _, path, _ in ollama.requests)
+    engine.stop()
+
+
+def test_cancel_route_stops_a_pull_and_remove_route_refuses_while_pulling(tmp_path, http):
+    engine, spawner = installed_engine(tmp_path, http)
+    engine.ensure_running()
+    ollama = spawner.started[0].server
+    asked, release = threading.Event(), threading.Event()
+
+    def slow_pull(body):
+        asked.set()
+        assert release.wait(WAIT)
+        return 200, [{"status": "pulling manifest"}, {"status": "success"}]
+
+    ollama.routes[("POST", "/api/pull")] = slow_pull
+    ollama.routes[("DELETE", "/api/delete")] = lambda body: (200, {})
+    ctx = make_ctx(tmp_path)
+    ctx.engine = engine
+    with api_client(ctx, 5595) as client:
+        assert client.post("/api/engine/models/checker").status_code == 202
+        assert asked.wait(WAIT)
+        refused = client.delete("/api/engine/models/checker")  # Remove is not Cancel
+        assert refused.status_code == 409 and "Cancel the download first" in refused.json()["message"]
+        assert client.delete("/api/engine/models/checker/pull").status_code == 200
+        release.set()
+        wait_for(lambda: not engine.models.pulling("checker"))
+    status = engine.models.status("checker")
+    assert status["state"] == "failed" and status["message"].startswith("Download stopped.")
+    assert not any(path == "/api/delete" for _, path, _ in ollama.requests)
+    engine.stop()

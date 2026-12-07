@@ -86,6 +86,7 @@ function estimate(over: Partial<BatchEstimate> = {}): BatchEstimate {
     requests: 9,
     provider: 'openai',
     paid: true,
+    checked: false,
     limit: 100,
     over_limit: false,
     after_limit: 0,

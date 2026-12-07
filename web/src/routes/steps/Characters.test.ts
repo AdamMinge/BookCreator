@@ -398,7 +398,13 @@ describe('Drawn as and Body', () => {
     vi.mocked(api.put).mockResolvedValue(bookWith())
     const onbook = show(bookWith())
     const box = screen.getByLabelText('Drawn as')
-    expect(screen.getByText('In English. The pictures use this. Leave empty to use the description.')).toBeInTheDocument()
+    expect(
+      screen.getByText('In English. The pictures use this. Leave empty to use the description. At most 400 characters.'),
+    ).toBeInTheDocument()
+    expect(box).toHaveAttribute('maxlength', '400') // the API refuses more
+    expect(box).toHaveAccessibleDescription(
+      'In English. The pictures use this. Leave empty to use the description. At most 400 characters.',
+    )
     await userEvent.type(box, 'a tall boy with red hair')
     await userEvent.tab()
     expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { looks: 'a tall boy with red hair' })

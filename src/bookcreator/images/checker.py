@@ -37,6 +37,7 @@ import httpx
 from PIL import Image
 
 from bookcreator.core.models import BookSpec, Character, Illustration
+from bookcreator.engine import local_http
 from bookcreator.images.base import GenerationError
 from bookcreator.images.prompts import same_species, species_of, what_it_is
 
@@ -475,9 +476,8 @@ class PictureChecker:
             "keep_alive": KEEP_ALIVE,
         }
         try:
-            response = httpx.post(
-                f"{base_url}/api/chat", json=body, timeout=httpx.Timeout(self.timeout, connect=10.0)
-            )
+            with local_http.client(timeout=httpx.Timeout(self.timeout, connect=10.0)) as client:
+                response = client.post(f"{base_url}/api/chat", json=body)
         except httpx.HTTPError as exc:
             raise GenerationError(
                 f"The picture checker could not be reached ({type(exc).__name__}).", "unknown"
@@ -506,7 +506,8 @@ class PictureChecker:
         if url is None:
             return
         try:
-            httpx.post(f"{url}/api/generate", json={"model": self.model, "keep_alive": 0}, timeout=30.0)
+            with local_http.client(timeout=30.0) as client:
+                client.post(f"{url}/api/generate", json={"model": self.model, "keep_alive": 0})
         except httpx.HTTPError:
             log.warning("Could not unload the picture checker", exc_info=True)
             return

@@ -56,6 +56,9 @@
   const cancelInstall = () => act(() => api.del<EngineStatus>('/engine/install'), 'The install could not be stopped.')
   const pull = (id: string) => act(() => api.post<EngineStatus>(`/engine/models/${id}`), 'The download could not start.')
   const remove = (id: string) => act(() => api.del<EngineStatus>(`/engine/models/${id}`), 'This could not be done.')
+  // its own route: a Cancel that comes just after the download finished must not remove the model
+  const cancelPull = (id: string) =>
+    act(() => api.del<EngineStatus>(`/engine/models/${id}/pull`), 'The download could not be stopped.')
 
   async function toggleChecks(value: boolean): Promise<void> {
     checking = value
@@ -136,7 +139,7 @@
             {#if model.state === 'pulling'}
               <progress max={Math.max(model.total, 1)} value={model.done} aria-label={`${model.name} download`}></progress>
               <span role="status">{gb(model.done)} of {gb(model.total)}</span>
-              <button type="button" class="btn" disabled={busy} onclick={() => remove(model.id)}>Cancel download</button>
+              <button type="button" class="btn" disabled={busy} onclick={() => cancelPull(model.id)}>Cancel download</button>
             {:else}
               <span class:ok={model.installed}>{modelWords(model)}</span>
               {#if model.installed}
