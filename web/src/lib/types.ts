@@ -228,7 +228,7 @@ export interface PresetUpdate {
   token: string | null
   applied: boolean
   /** What updating makes out of date. */
-  stale: { characters: { id: string; name: string }[]; places?: { id: string; name: string }[]; illustrations: { id: string; name: string }[] }
+  stale: { characters: { id: string; name: string }[]; places: { id: string; name: string }[]; illustrations: { id: string; name: string }[] }
   book?: BookPayload
 }
 

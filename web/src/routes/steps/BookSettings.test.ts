@@ -132,7 +132,7 @@ const answer = (over: Record<string, unknown> = {}) => ({
   blocked: null,
   applied: false,
   token: 'token-1',
-  stale: { characters: [{ id: 'max', name: 'Max' }], illustrations: [{ id: 'ill-1', name: 'Page 1' }, { id: 'cover', name: 'Cover' }] },
+  stale: { characters: [{ id: 'max', name: 'Max' }], places: [], illustrations: [{ id: 'ill-1', name: 'Page 1' }, { id: 'cover', name: 'Cover' }] },
   ...over,
 })
 
@@ -146,7 +146,7 @@ function presetStatus(style: unknown, format: unknown) {
 
 describe('Based on a preset', () => {
   it('says what each setting is based on, and whether the preset has moved on', async () => {
-    presetStatus(answer(), answer({ kind: 'format', preset_id: 'square-picture-book', preset_name: 'Square picture book', differs: false, changes: [], stale: { characters: [], illustrations: [] } }))
+    presetStatus(answer(), answer({ kind: 'format', preset_id: 'square-picture-book', preset_name: 'Square picture book', differs: false, changes: [], stale: { characters: [], places: [], illustrations: [] } }))
     show()
     const section = await screen.findByRole('group', { name: 'Presets' })
     expect(await within(section).findByText(/Art style: Storybook/)).toBeInTheDocument()
@@ -159,7 +159,7 @@ describe('Based on a preset', () => {
   })
 
   it('says so when the preset is gone, and offers nothing', async () => {
-    presetStatus(answer({ exists: false, differs: false, changes: [], stale: { characters: [], illustrations: [] } }), answer({ kind: 'format', differs: false, changes: [] }))
+    presetStatus(answer({ exists: false, differs: false, changes: [], stale: { characters: [], places: [], illustrations: [] } }), answer({ kind: 'format', differs: false, changes: [] }))
     show()
     const section = await screen.findByRole('group', { name: 'Presets' })
     expect(await within(section).findByText(/no longer exists.*keeps its own copy/i)).toBeInTheDocument()
@@ -188,6 +188,20 @@ describe('Based on a preset', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Update and mark 3 items out of date' }))
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/preset-update', { kind: 'style', dry_run: false, token: 'token-1' })
     await waitFor(() => expect(onsaved).toHaveBeenCalledWith(payload))
+  })
+
+  it('names the places and things that would go out of date, and counts them', async () => {
+    const stale = { characters: [], places: [{ id: 'garden', name: 'Grandma\u2019s garden' }, { id: 'bike', name: 'Red bike' }], illustrations: [] }
+    presetStatus(answer({ stale }), answer({ kind: 'format', differs: false, changes: [] }))
+    const onsaved = vi.fn()
+    render(BookSettings, { bookId: 'moon-rabbit', book: makePayload(), onsaved })
+    vi.mocked(api.post).mockResolvedValueOnce(answer({ stale }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Update art style from preset' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Update the art style from its preset?' })
+    expect(within(dialog).queryByText('Nothing will go out of date.')).not.toBeInTheDocument()
+    expect(within(dialog).getByText('Grandma\u2019s garden (look of a place or thing)')).toBeInTheDocument()
+    expect(within(dialog).getByText('Red bike (look of a place or thing)')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Update and mark 2 items out of date' })).toBeInTheDocument()
   })
 
   it('shows a fresh look when the preset changed while the dialog was open', async () => {
@@ -224,9 +238,9 @@ describe('Based on a preset', () => {
   })
 
   it('says plainly when nothing would go out of date', async () => {
-    presetStatus(answer({ changes: ['name'], stale: { characters: [], illustrations: [] } }), answer({ kind: 'format', differs: false, changes: [] }))
+    presetStatus(answer({ changes: ['name'], stale: { characters: [], places: [], illustrations: [] } }), answer({ kind: 'format', differs: false, changes: [] }))
     show()
-    vi.mocked(api.post).mockResolvedValueOnce(answer({ changes: ['name'], stale: { characters: [], illustrations: [] } }))
+    vi.mocked(api.post).mockResolvedValueOnce(answer({ changes: ['name'], stale: { characters: [], places: [], illustrations: [] } }))
     await userEvent.click(await screen.findByRole('button', { name: 'Update art style from preset' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText(/Nothing will go out of date/)).toBeInTheDocument()

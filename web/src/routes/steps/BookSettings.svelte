@@ -218,7 +218,7 @@
     }
   }
 
-  const staleCount = (a: PresetUpdate) => a.stale.characters.length + a.stale.illustrations.length
+  const staleCount = (a: PresetUpdate) => a.stale.characters.length + a.stale.places.length + a.stale.illustrations.length
 
   async function confirmPresetUpdate(choice: string): Promise<void> {
     const asked = presetAsk
@@ -541,6 +541,7 @@
           <p>These will be marked out of date, so you can make them again or keep them as they are:</p>
           <ul>
             {#each asked.stale.characters as c (c.id)}<li>{c.name} (character references)</li>{/each}
+            {#each asked.stale.places as p (p.id)}<li>{p.name} (look of a place or thing)</li>{/each}
             {#each asked.stale.illustrations as i (i.id)}<li>{i.name} (picture)</li>{/each}
           </ul>
         {/if}
