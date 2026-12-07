@@ -102,8 +102,6 @@
       jobError = message(e, 'Could not do that.')
     }
   }
-
-  const busy = $derived(runs.some((r) => ['pending', 'running', 'paused'].includes(r.state)))
 </script>
 
 <div class="workspace">
@@ -131,11 +129,6 @@
         <div class="banner warning" role="status">
           This book is open read-only because another BookCreator window has it open. Close it there to make changes here.
         </div>
-      {/if}
-      {#if book.progress.step !== current}
-        <p class="hint banner" role="note">
-          Next step: <a href="#/book/{encodeURIComponent(id)}/{book.progress.step}">{book.progress.label}</a>
-        </p>
       {/if}
       {#if current === 'settings'}
         <BookSettings
@@ -191,19 +184,9 @@
         />
       {/if}
     </main>
-    <section class="bottom" class:open={activityOpen || busy}>
-      <button
-        type="button"
-        class="toggle btn quiet small"
-        aria-expanded={activityOpen || busy}
-        onclick={() => (activityOpen = !activityOpen)}
-      >
-        Activity{#if busy}{' · '}running{/if}
-      </button>
-      <div class="panel">
-        <ActivityPanel {runs} onaction={jobAction} error={jobError} />
-      </div>
-    </section>
+    <div class="bottom">
+      <ActivityPanel {runs} onaction={jobAction} error={jobError} bind:open={activityOpen} />
+    </div>
   {/if}
 </div>
 
@@ -250,27 +233,15 @@
   }
   .main {
     overflow-y: auto;
-    padding: 1rem 2rem 1.5rem;
+    padding: 1rem 2rem 0;
     display: grid;
     gap: 1rem;
     align-content: start;
-  }
-  .hint {
-    max-width: var(--page-narrow);
   }
   .bottom {
     grid-column: 2;
     border-top: 1px solid var(--line);
     background: var(--surface);
-  }
-  .bottom .panel {
-    display: none;
-  }
-  .bottom.open .panel {
-    display: block;
-  }
-  .toggle {
-    margin: 0.25rem 0.75rem;
   }
   .center {
     grid-column: 1 / -1;
@@ -289,7 +260,7 @@
       padding: 0.6rem 1.25rem 0;
     }
     .main {
-      padding: 0.75rem 1.25rem 1.25rem;
+      padding: 0.75rem 1.25rem 0;
     }
   }
   /* Very narrow: numbers only. */

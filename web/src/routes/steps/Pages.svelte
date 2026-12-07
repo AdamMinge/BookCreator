@@ -5,12 +5,15 @@
   import PageList from '../../components/PageList.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
   import SaveState from '../../components/SaveState.svelte'
+  import StepFooter, { type FooterAction } from '../../components/StepFooter.svelte'
+  import StepHeader from '../../components/StepHeader.svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
   import { message } from '../../lib/errors'
   import { focusTarget } from '../../lib/focus'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
+  import { continueTo } from '../../lib/steps'
   import { createViewSync } from '../../lib/viewSync'
   import type { BookPayload, JobRun, PagePlan, PlanProblem, PlanView } from '../../lib/types'
 
@@ -197,16 +200,26 @@
   const hasPlan = $derived(plan !== null)
   const hasStory = $derived((view?.story_beats ?? 0) > 0)
   const templates = $derived(book.spec.format.templates ?? [])
+
+  // One primary: plan the pages, then approve them, then go on to the pictures.
+  const busy = $derived(locked || act.working)
+  const approved = $derived(view?.approval.status === 'approved')
+  const planButton = $derived<FooterAction>({ label: hasPlan ? 'Plan pages again' : 'Plan pages', onclick: generate, disabled: busy || !hasStory })
+  const approveButton = $derived<FooterAction>({ label: 'Approve pages', onclick: approve, disabled: busy || !hasPlan || allProblems.length > 0 })
+  const footer = $derived.by(() => {
+    if (approved) return { primary: continueTo(bookId, 'pages'), secondary: [planButton] }
+    if (hasPlan) return { primary: approveButton, secondary: [planButton] }
+    return { primary: planButton, secondary: [approveButton] }
+  })
 </script>
 
 <section class="pages">
-  <header>
-    <div>
-      <h1>Pages</h1>
-      <p class="muted">Choose how many pages the story has, then let the story be spread over them. Every page gets a picture, and you can change any of it.</p>
-    </div>
-    <SaveState state={readOnly ? 'saved' : overall} message={$planError ?? $countError} />
-  </header>
+  <StepHeader title="Pages">
+    {#snippet intro()}
+      Choose how many pages the story has, then let the story be spread over them. Every page gets a picture, and you can change any of it. Pictures are made from the approved plan.
+    {/snippet}
+    {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={$planError ?? $countError} />{/snippet}
+  </StepHeader>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
@@ -230,14 +243,11 @@
         {/snippet}
       </FormField>
     </form>
-    <div class="plan-button">
-      <button type="button" class="btn primary" disabled={locked || act.working || !hasStory} onclick={generate}>
-        {hasPlan ? 'Plan pages again' : 'Plan pages'}
-      </button>
+    <div class="plan-note">
       {#if view && !hasStory}
         <p class="muted">There is no written story yet. <a href="#/book/{encodeURIComponent(bookId)}/story">Write the story</a> first.</p>
       {:else if hasPlan}
-        <p class="muted">Planning again makes a new plan. The current one stays in the history.</p>
+        <p class="muted">Planning the pages again makes a new plan. The current one stays in the history.</p>
       {/if}
     </div>
   </div>
@@ -266,29 +276,17 @@
     <p class="muted empty">No pages yet. Plan them from the story above.</p>
   {/if}
 
-  <section class="card approval" aria-label="Approval">
-    <div>
-      <h2>Approval</h2>
-      <p class="muted">Approving marks this plan as the one to make pictures from. It never stops you from changing anything.</p>
-    </div>
-    {#if view}
-      <span class="badge" class:done={view.approval.status === 'approved'} class:attention={view.approval.status === 'changes_not_approved'}>
-        {view.approval.label}
-      </span>
-    {/if}
-    <button
-      type="button"
-      class="btn primary"
-      disabled={locked || act.working || !hasPlan || allProblems.length > 0 || view?.approval.status === 'approved'}
-      onclick={approve}
-    >
-      Approve pages
-    </button>
-  </section>
-
   {#if view}
     <RevisionHistory revisions={view.revisions} label="Plan history" disabled={locked || act.working} onrestore={restore} />
   {/if}
+
+  <StepFooter
+    label="Approval"
+    status={view?.approval.label ?? 'Not approved'}
+    statusKind={approved ? 'done' : view?.approval.status === 'changes_not_approved' ? 'attention' : 'neutral'}
+    primary={footer.primary}
+    secondary={footer.secondary}
+  />
 </section>
 
 <style>
@@ -296,15 +294,6 @@
     display: grid;
     gap: 1.25rem;
     max-width: var(--page-narrow);
-  }
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-  }
-  h1 {
-    margin-bottom: 0.25rem;
   }
   .card {
     padding: 1rem 1.25rem;
@@ -318,11 +307,13 @@
   .count {
     width: 16rem;
   }
-  .plan-button {
-    display: grid;
-    gap: 0.4rem;
-    align-content: start;
+  .plan-note {
+    flex: 1;
+    min-width: 14rem;
     padding-top: 1.45rem;
+  }
+  .plan-note p {
+    margin: 0;
   }
   .problems {
     margin: 0;
@@ -330,11 +321,5 @@
   }
   .empty {
     text-align: center;
-  }
-  .approval {
-    display: grid;
-    grid-template-columns: 1fr auto auto;
-    gap: 0.75rem;
-    align-items: center;
   }
 </style>

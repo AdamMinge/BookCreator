@@ -4,11 +4,14 @@
   import FormField from '../../components/FormField.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
   import SaveState from '../../components/SaveState.svelte'
+  import StepFooter, { type FooterAction } from '../../components/StepFooter.svelte'
+  import StepHeader from '../../components/StepHeader.svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
   import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
   import { message } from '../../lib/errors'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
+  import { continueTo } from '../../lib/steps'
   import { createViewSync } from '../../lib/viewSync'
   import type { BookPayload, Character, JobRun, StoryDraft, StoryInputs, StoryView } from '../../lib/types'
 
@@ -197,16 +200,28 @@
   const suggested = $derived(view?.suggested_characters ?? [])
   const missing = $derived(view?.missing_characters ?? [])
   const speakers = $derived(book.spec.characters)
+
+  // One primary: the next thing to do. The others stay at hand as secondary buttons.
+  const busy = $derived(locked || act.working)
+  const approved = $derived(view?.approval.status === 'approved')
+  const outlineButton = $derived<FooterAction>({ label: 'Generate outline', onclick: makeOutline, disabled: busy })
+  const writeButton = $derived<FooterAction>({ label: 'Write story', onclick: writeStory, disabled: busy || !hasOutline })
+  const approveButton = $derived<FooterAction>({ label: 'Approve story', onclick: approve, disabled: busy || !hasStory })
+  const footer = $derived.by(() => {
+    if (approved) return { primary: continueTo(bookId, 'story'), secondary: [outlineButton, writeButton] }
+    if (hasStory) return { primary: approveButton, secondary: [outlineButton, writeButton] }
+    if (hasOutline) return { primary: writeButton, secondary: [outlineButton, approveButton] }
+    return { primary: outlineButton, secondary: [writeButton, approveButton] }
+  })
 </script>
 
 <section class="story">
-  <header>
-    <div>
-      <h1>Story</h1>
-      <p class="muted">Describe the idea, make an outline, then write the story. You can change anything, and every version is kept.</p>
-    </div>
-    <SaveState state={readOnly ? 'saved' : overall} message={overallError} />
-  </header>
+  <StepHeader title="Story">
+    {#snippet intro()}
+      Describe the idea, make an outline, then write the story and approve it: pages are planned from the approved story. You can change anything, and every version is kept.
+    {/snippet}
+    {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={overallError} />{/snippet}
+  </StepHeader>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
@@ -252,13 +267,9 @@
     </fieldset>
   </form>
 
-  <div class="actions">
-    <button type="button" class="btn primary" disabled={locked || act.working} onclick={makeOutline}>Generate outline</button>
-    <button type="button" class="btn primary" disabled={locked || act.working || !hasOutline} onclick={writeStory}>Write story</button>
-    {#if hasOutline}
-      <span class="muted">Making a new outline or story starts a new draft; the current one stays in the history.</span>
-    {/if}
-  </div>
+  {#if hasOutline}
+    <p class="muted note">Making a new outline or story starts a new draft; the current one stays in the history.</p>
+  {/if}
 
   {#if draft}
     <div class="card outline">
@@ -376,24 +387,17 @@
     </section>
   {/if}
 
-  <section class="card approval" aria-label="Approval">
-    <div>
-      <h2>Approval</h2>
-      <p class="muted">Approving marks this version as the one to plan pages from. It never stops you from changing anything.</p>
-    </div>
-    {#if view}
-      <span class="badge" class:done={view.approval.status === 'approved'} class:attention={view.approval.status === 'changes_not_approved'}>
-        {view.approval.label}
-      </span>
-    {/if}
-    <button type="button" class="btn primary" disabled={locked || act.working || !hasStory || view?.approval.status === 'approved'} onclick={approve}>
-      Approve story
-    </button>
-  </section>
-
   {#if view}
     <RevisionHistory revisions={view.revisions} label="Draft history" disabled={locked || act.working} onrestore={restore} />
   {/if}
+
+  <StepFooter
+    label="Approval"
+    status={view?.approval.label ?? 'Not approved'}
+    statusKind={approved ? 'done' : view?.approval.status === 'changes_not_approved' ? 'attention' : 'neutral'}
+    primary={footer.primary}
+    secondary={footer.secondary}
+  />
 </section>
 
 <style>
@@ -402,14 +406,8 @@
     gap: 1.25rem;
     max-width: var(--page-narrow);
   }
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-  }
-  h1 {
-    margin-bottom: 0.25rem;
+  .note {
+    margin: 0;
   }
   .card {
     padding: 1rem 1.25rem;
@@ -426,12 +424,6 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
     gap: 1rem 1.25rem;
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.75rem;
-    align-items: center;
   }
   .beats {
     display: grid;
@@ -466,10 +458,6 @@
     display: flex;
     justify-content: space-between;
     gap: 1rem;
-    align-items: center;
-  }
-  .approval {
-    grid-template-columns: 1fr auto auto;
     align-items: center;
   }
 </style>

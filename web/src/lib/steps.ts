@@ -1,4 +1,5 @@
 import type { BookPayload, ItemStatus, Step, StepStatus as ServerStepStatus } from './types'
+import { STEPS, navigate } from './stores'
 
 /**
  * `done` means finished and checked (approved, for Story and Pages), `draft` means there is
@@ -61,4 +62,14 @@ export const STATUS_WORDS: Record<StepStatus, string> = {
   attention: 'needs attention',
   todo: 'not started',
   optional: 'optional',
+}
+
+/** The footer's primary once a step is done: "Continue to Pages →", which goes there. */
+export function continueTo(bookId: string, from: Step): { label: string; onclick: () => void } {
+  const at = STEPS.findIndex((s) => s.id === from)
+  const next = STEPS[Math.min(at + 1, STEPS.length - 1)]
+  return {
+    label: `Continue to ${next.label} →`,
+    onclick: () => navigate({ name: 'book', id: bookId, step: next.id }),
+  }
 }

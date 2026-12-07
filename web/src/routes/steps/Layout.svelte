@@ -6,6 +6,8 @@
   import CropHandles from '../../components/CropHandles.svelte'
   import PagePreview from '../../components/PagePreview.svelte'
   import SaveState from '../../components/SaveState.svelte'
+  import StepFooter from '../../components/StepFooter.svelte'
+  import StepHeader from '../../components/StepHeader.svelte'
   import TextEditor from '../../components/TextEditor.svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api, ApiError } from '../../lib/api'
@@ -14,6 +16,7 @@
   import { fileUrl } from '../../lib/files'
   import { focusTarget } from '../../lib/focus'
   import { isLive, runKey, runsFor } from '../../lib/stepRuns'
+  import { continueTo } from '../../lib/steps'
   import { TEMPLATE_NAMES } from '../../lib/templates'
   import { UndoStack } from '../../lib/undo'
   import { createViewSync, type SaveToken } from '../../lib/viewSync'
@@ -510,6 +513,19 @@
   const templates = $derived(book.spec.format.templates ?? Object.keys(TEMPLATE_NAMES))
   const illustrationOf = (panel: PlanPanel) => plan?.illustrations.find((i) => i.id === panel.illustration_id)
   const pictureOf = (panel: PlanPanel) => view?.pictures[panel.illustration_id] ?? null
+
+  // Where the pages stand, for the footer: the pictures that are still missing or out of date.
+  const footerStatus = $derived.by(() => {
+    if (!view || !plan) return 'No pages to lay out yet.'
+    const pictures = Object.values(view.pictures)
+    const missing = pictures.filter((p) => p === null).length
+    const stale = pictures.filter((p) => p?.status === 'stale').length
+    const parts = [
+      ...(missing > 0 ? [`${missing} ${missing === 1 ? 'picture is' : 'pictures are'} not chosen yet`] : []),
+      ...(stale > 0 ? [`${stale} ${stale === 1 ? 'picture is' : 'pictures are'} out of date`] : []),
+    ]
+    return parts.length > 0 ? `${parts.join(', ')}.` : 'Every page has its picture. Export checks that all the text fits.'
+  })
 </script>
 
 <svelte:window onkeydown={keydown} />
@@ -529,19 +545,16 @@
 {/snippet}
 
 <section class="layout">
-  <header>
-    <div>
-      <h1>Layout</h1>
-      <p class="muted">
-        Look at every page as it will be printed, move the focus of a picture, and fix the text. Pictures made for the shape of a page only change when you change that shape.
-      </p>
-    </div>
-    <div class="head-tools">
+  <StepHeader title="Layout">
+    {#snippet intro()}
+      Look at every page as it will be printed, move the focus of a picture, and fix the text. Pictures made for the shape of a page only change when you change that shape.
+    {/snippet}
+    {#snippet tools()}
       <button type="button" class="btn small" disabled={locked || act.working || !canUndo} onclick={() => step('undo')}>Undo</button>
       <button type="button" class="btn small" disabled={locked || act.working || !canRedo} onclick={() => step('redo')}>Redo</button>
       <SaveState state={readOnly ? 'saved' : overall} message={$cropError ?? $textError} />
-    </div>
-  </header>
+    {/snippet}
+  </StepHeader>
 
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
@@ -657,6 +670,8 @@
   {:else if !loadError}
     <p class="muted" aria-live="polite">Loading the layout…</p>
   {/if}
+
+  <StepFooter status={footerStatus} primary={continueTo(bookId, 'layout')} />
 </section>
 
 {#if asking}
@@ -679,20 +694,6 @@
     display: grid;
     gap: 1rem;
     max-width: var(--page-wide);
-  }
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
-  }
-  h1 {
-    margin: 0 0 0.25rem;
-  }
-  .head-tools {
-    display: flex;
-    gap: 0.5rem;
-    align-items: center;
   }
   .grid {
     display: grid;

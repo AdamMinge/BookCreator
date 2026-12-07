@@ -4,10 +4,13 @@
   import FormField from '../../components/FormField.svelte'
   import LanguageSelect from '../../components/LanguageSelect.svelte'
   import SaveState from '../../components/SaveState.svelte'
+  import StepFooter from '../../components/StepFooter.svelte'
+  import StepHeader from '../../components/StepHeader.svelte'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
   import { DRAFT_ERROR_KEY, buildSpec, settingsPatch, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
   import { focusTarget } from '../../lib/focus'
+  import { continueTo } from '../../lib/steps'
   import { FONTS, IMAGE_PROVIDERS, LOCAL_QUALITIES, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
   import type { BookPayload, BookSpec, CleanupAnswer, PresetKind, PresetUpdate } from '../../lib/types'
   import { errorFor, type Errors } from '../../lib/validate'
@@ -257,15 +260,12 @@
 </script>
 
 <form class="settings" oninput={edited} onchange={edited} onsubmit={(e) => e.preventDefault()} novalidate>
-  <header>
-    <div>
-      <h1>Book settings</h1>
-      <p class="muted">
-        Based on the {saved.format.name} format and the {saved.style.name} style. Changes here only affect this book.
-      </p>
-    </div>
-    <SaveState state={readOnly ? 'saved' : $saveState} message={$saveError} />
-  </header>
+  <StepHeader title="Book settings">
+    {#snippet intro()}
+      Based on the {saved.format.name} format and the {saved.style.name} style. Changes here only affect this book.
+    {/snippet}
+    {#snippet tools()}<SaveState state={readOnly ? 'saved' : $saveState} message={$saveError} />{/snippet}
+  </StepHeader>
 
   {#if conflict}
     <div class="banner warning" role="alert">
@@ -505,6 +505,7 @@
     {/each}
     {#if presetError}<p class="reload-error" role="alert">{presetError}</p>{/if}
   </fieldset>
+  <StepFooter status="Changes are saved as you make them." primary={continueTo(bookId, 'settings')} />
 </form>
 
 {#if presetAsk}
@@ -565,12 +566,6 @@
     display: grid;
     gap: 1.5rem;
     max-width: var(--page-narrow);
-  }
-  header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 1rem;
   }
   .advanced {
     border: 1px solid var(--line);
