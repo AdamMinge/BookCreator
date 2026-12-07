@@ -1,0 +1,320 @@
+# Story model spike (local stories, Task 4), 2026-12-07
+
+**Result: no candidate passes all three criteria.** The pick is **Qwen3.5 9B** (`qwen3.5:9b`) as
+the default. It passes two criteria on the 12-page Polish picture book: 15 of 15 first answers
+valid over three runs, and the whole book in 2.6 to 3.5 minutes. It fails the third: its Polish
+has obvious grammar errors in every run. The alternative is **Bielik 11B v3.1**, labelled
+"better Polish, slower". It writes the only clean Polish, but it ran at 14 tokens/s, cannot use
+the engine's JSON mode, and did not finish the book because it kept a character the book does
+not declare. Qwen3 8B and Gemma 3 12B are not recommended (reasons below).
+
+No model completed the 16-page English comic end to end. The cause is mostly the planner, not the
+models: the comic outline's beat count is not enforced, and the page plan for a 64-beat comic is a
+single request of about 21K tokens. See "Planner findings".
+
+The script is `scripts/spike_story_models.py`. Run it by hand; the app and the tests do not import
+it. The generated stories, every request and reply, and the per-run numbers are in the scratch
+area `/tmp/claude-1000/s/169074202270/scratchpad/story-spike/<model>/<book>/` and are not
+committed:
+
+- `result.json`
+- `calls.jsonl`
+- `outline.json`
+- `story.json`
+- `plan.json`
+- `story.txt`
+
+## Set-up
+
+- **Engine.** The app's own `LocalEngine` (Ollama 0.40.21), with `system_url=None` and its cache
+  in `~/.cache/bookcreator-t6/`. Models are in `engine-models/` there (`OLLAMA_MODELS`). `HOME`
+  is `engine/home`, so nothing was written to `~/.ollama`. The system Ollama and Docker were never
+  used. Every call goes through `engine.local_http.client()`, so no proxy is used. The engine sets
+  `OLLAMA_NO_CLOUD=1`. The only requests that left the computer were the four model pulls.
+- **Backend.** `SpikeBackend` implements the planner's `TextBackend`
+  (`complete(system, user) -> str`). It posts to `/api/chat` with `stream: false`,
+  `format: "json"` (unless `--format none`), `think: false` and `options`:
+  `{num_ctx, temperature, top_p[, top_k]}`. It records `prompt_eval_count`, `eval_count`,
+  `eval_duration` and `done_reason` for every call. An engine answer of 500 counts as an unusable
+  reply, so `ask_json` asks again as it would after bad JSON. A 400 stops the run.
+- **Counting.** `planner.ask_json` is wrapped, so each JSON request is counted with its number of
+  tries. A "valid first answer" is a request whose first reply parsed and passed the planner's
+  checks. The length re-asks (`_length_feedback`) are counted separately.
+- **Flow.** The real `generate_outline`, then `write_story_with_suggestions` (with a progress
+  callback), then `plan_pages`, with no changes to planner.py.
+- **GPU.** `nvidia-smi` was sampled every 0.5 s for the card's peak memory, and its compute
+  processes every 5 s. Before each run the script waits if the card holds more than 1 GiB; it
+  never had to wait. A Docker Ollama from another project (`loreforge-ollama-eval`) started at
+  about 19:47. It held 344 MiB for the first qwen3:8b and qwen3.5:9b runs and was gone by 20:24.
+  That is under the 1 GB limit, so nobody waited, and it was not touched. Token speeds with and
+  without it were the same (38–43 tokens/s).
+- **The books** (`polish_picture_book`, `english_comic` in the script, built with `new_book_spec`):
+  - "Ola i Pestka": `square-picture-book`, 12 pages, `pl`, ages 5–7, genre `adventure`.
+    - Characters: Ola, a woman ("ciekawa świata, uparta, czasem zbyt pewna siebie; żartuje, gdy się
+      boi"), and Pestka, a real-animal dog ("ostrożna, węszy niebezpieczeństwo, szczeka krótko i
+      rzeczowo").
+    - Premise: grandpa's map to a mountain lake, and the weather turns.
+  - "The Lighthouse Signal": `a4-comic`, 16 pages, 1–4 panels a page, `en`, ages 13–16, genre
+    `mystery`.
+    - Characters: Maya ("sharp, impatient, sarcastic"), Leo ("calm, cautious, dry humour; speaks
+      little") and Mr Harlow ("gruff, guarded, old-fashioned turns of phrase").
+    - Premise: a decommissioned lighthouse flashing at night.
+
+## Candidates (tags checked on ollama.com on 2026-12-07)
+
+| Model | Tag | Quant | Download (bytes) | Loaded at num_ctx 8192 | Note |
+|---|---|---|---|---|---|
+| Qwen3 8B | `qwen3:8b` (= `8b-q4_K_M`) | Q4_K_M | 5,225,388,164 | 6.19 GB, all on GPU | thinking model; `think: false` |
+| Qwen3.5 9B | `qwen3.5:9b` (= `9b-q4_K_M`, the `latest` 9B) | Q4_K_M | 6,550,825,550 | 5.74 GB, all on GPU (6.02 GB at 16K, 6.97 GB at 24K with 0.8 GB on CPU) | published; hybrid attention, small KV cache; `think: false` |
+| Bielik 11B v3.1 | `SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M` | Q4_K_M | 6,724,115,425 | 8.59 GB, 6.95 GB on GPU (1.6 GB on CPU) | Apache-2.0; newest SpeakLeash build (v3.0 also on the hub); default temperature 0.1 in its Modelfile |
+| Gemma 3 12B | `gemma3:12b` (= `12b-it-q4_K_M`) | Q4_K_M | 8,164,039,732 | 8.14 GB, 5.74 GB on GPU (2.4 GB on CPU) | not a thinking model; Modelfile: temperature 1, top_k 64, top_p 0.95 |
+
+All four models are left in `~/.cache/bookcreator-t6/engine-models/`. With the checker
+(`qwen3-vl:4b-instruct`, 3,337,225,651 bytes), the folder holds 28 GB.
+
+The card is an RTX 4060 Laptop GPU with 8 GB (8188 MiB).
+
+## Results
+
+Options in all runs: `num_ctx` 8192 unless stated, and `think: false`.
+
+- Qwen runs: temperature 0.7, top_p 0.9.
+- Bielik: the same, with `--format none`.
+- Gemma: temperature 1.0, top_p 0.95, top_k 64 (its own defaults), with `format: "json"`.
+
+A first Gemma try at 0.7/0.9 looped in JSON mode on the first request (it is under `failed-starts/`).
+
+### The 12-page Polish picture book
+
+| Model, run | Finished | Valid first answers | Retries | Length re-asks | Beats in target (low–high: 44–67 words) | Total time | Tokens/s | Story words/s | Peak card memory | Largest prompt (prompt + output) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| qwen3:8b run 1 | no: plan failed 3 times (2 panels on a `spread`, then 13 pages) | 4/5 | 3 | 2 | – (the run crashed before counting) | 332 s | 38.0 | – | – (not recorded) | 3255 (5.2K) |
+| qwen3:8b run 2 | yes | 5/5 | 0 | 2 | 0/12 (all under, ~32 words) | 193 s | 39.5 | 2.0 | 6418 MiB | 3231 (5.1K) |
+| **qwen3.5:9b run 1** | yes | 5/5 | 0 | 0 | 5/12 | 209 s | 38.2 | 2.5 | 6856 MiB | 3453 (5.7K) |
+| **qwen3.5:9b run 2** | yes | 5/5 | 0 | 0 | 3/12 | 158 s | 41.6 | 2.6 | 6535 MiB | 3283 (5.1K) |
+| **qwen3.5:9b run 3** | yes | 5/5 | 0 | 0 | 1/12 | 164 s | 41.6 | 2.4 | 6536 MiB | 3217 (5.3K) |
+| Bielik 11B v3.1 (no JSON mode) | no: story part 3 rejected 3 times (an undeclared speaker, `dziadek`) | 2/4 | 3 | 2 | – | 599 s (stopped at story 3/3) | 13.7 | – | 6780 MiB | 4541 (5.5K) |
+| gemma3:12b | no: plan failed 3 times (13 pages, then 2 panels on a `spread`) | 3/5 | 4 (2 were engine 500s: "token repeat limit reached") | 0 | 0/12 (all under, ~33 words) | 1020 s | 12.4 | 0.4 | 6838 MiB | 3211 (5.6K) |
+
+### The 16-page English comic
+
+| Model, run | Beats in the outline (asked: 16–64) | Story | Page plan | Valid first answers (story) | Beats in target | Time | Tokens/s | Peak card | Largest prompt |
+|---|---|---|---|---|---|---|---|---|---|
+| qwen3:8b run 1 | 14 | written (5 parts) | failed 3 times: 7 pages, not 16 | 5/6 (+ plan 0/1) | 3/14 (54–81) | 295 s | 38.9 | 6418 MiB | 3511 (5.6K) |
+| qwen3:8b run 2 | 14 | written (5 parts) | failed 3 times: 7 pages | 5/6 (+ plan 0/1) | 3/14 | 264 s | 42.8 | 6098 MiB | 3559 (5.4K) |
+| qwen3.5:9b, num_ctx 8192 | 64 | written (22 parts, 64 beats, 201 lines) | engine 400: the plan prompt (11.9K tokens) is longer than num_ctx | 22/23 (outline + story) | 8/64 (40–59) | 849 s for outline + story | 40.3 | 6856 MiB | story 5312 (6.2K); plan 11.9K |
+| same story, plan at num_ctx 16384 | – | – | failed 3 times: the answer was cut at 16384 (`done_reason: length`: 11.9K prompt + 4.5K output) | – | – | 357 s | 39.0 | 6797 MiB | 11925 (16.4K) |
+| same story, plan at num_ctx 24576 | – | – | failed 3 times: 39, then 59 pages, then beats b51–b62 left out (8.2–8.8K tokens of output, about 4 min per try) | – | – | 690 s | 34.6 | 6939 MiB | 11961 (20.8K) |
+
+Bielik's English comic was not run. It is a Polish model, it runs at 14 tokens/s, and its English
+comic would have run past 30 minutes. The run was stopped about 12 s after it started, before its
+first answer. Gemma's comic was not run, for the time budget: at 12 tokens/s it would take 25
+minutes or more.
+
+### Against the Evaluation criteria (12-page Polish book)
+
+| Model | ≥ 90% valid first answers | Whole book ≤ 15 min | Polish without obvious grammar errors | Verdict |
+|---|---|---|---|---|
+| qwen3.5:9b | **pass** (15/15 = 100% over 3 runs; 22/23 = 96% for the comic's outline and story) | **pass** (2.6–3.5 min) | **fail** | default, with the gap stated |
+| qwen3:8b | fail (9/10 Polish; 10/14 comic; 19/24 = 79% overall) | pass (3.2–5.5 min) | **fail** (worst) | not recommended |
+| Bielik 11B v3.1 | fail (2/4) | at risk: 10 min for ¾ of the story, no plan yet; about 14–17 min projected | **pass** (one small agreement slip) | alternative for Polish |
+| gemma3:12b | fail (3/5) | **fail** (17 min) | fail (fewer errors than Qwen) | not recommended on an 8 GB card |
+
+## Read-through
+
+**Qwen3 8B, Polish: fails.** The story is naive. The narration often copies the outline
+summary word for word. Morals are spelled out ("Wiedzą, że przyjaźń i zaufanie są najważniejsze").
+Many forms are not Polish words, or are wrong:
+
+- "Wiatr dmuchi w ich włosy, a słońce świeci z tylu, jakby chciło ich dotknąć"
+- "Wiatr dalej szumia, jakby szepczał"
+- "bo wiedzi, że są blisko"
+- "Sąśmy blisko"
+- "schować się w kłącze"
+- "nowy wspólne wspomnienie"
+
+The dog talks in sentences: "pestka: Nie ma powodu się obawiać. Sąśmy blisko."
+
+**Qwen3 8B, English comic: competent but generic.** The lines are a real back-and-forth (2–4
+lines a beat). The narration repeats the outline ("Leo finds a strange note in the lighthouse that
+mentions a 'last message.'"). Maya pushes ("No, it's the light—something's going on.") and Leo
+holds back ("It's late. We should go back."). By the end both speak in the same reflective voice:
+"And maybe… that's the real message. Not to forget. But to hold on." Its outline had 14 beats for
+16 pages in both runs, so the page plan could not succeed.
+
+**Qwen3.5 9B, Polish: fails, but with a better story.** The structure is better than Qwen3's:
+a real low point, a setup that pays off, Ola's overconfidence against Pestka's caution, and
+concrete scenes. In run 1 the wind blows Ola's backpack down the slope and Pestka grabs the
+straps. The Polish has obvious errors in every run:
+
+- Calques from English: "Smelluje... nie tak łatwo", "szarpiąc Ola's zieloną kurtkę"
+- Agreement errors: "Moje plecak!", "nasze cel", "Żółte słońce znikają"
+- Non-words: "marszy", "jak ciężka woł", "założać"
+- Wrong case: "Oly" for "Oli"
+- Nonsense: "Ola zajrzę do swojego plecak", "wydmuchuje Oli plecak z plecaka", "ślady kopyt Pestki"
+
+The real-animal dog speaks words, sometimes as a cat: "pestka: Miau? Nie, nie miauw. Smród
+wilgoci jest silny."
+
+**Qwen3.5 9B, English comic: the best comic writing in the spike.** The lines are short, overlap
+and push back, and the scenes are real interrogations:
+
+> mr-harlow: Step back! I've not been near this tower since ninety-eight.
+> maya: But someone used the keys recently, Mr. Harlow.
+> mr-harlow: This is trespassing! Do not even think about climbing those stairs!
+
+> maya: Your hands are shaking too hard to lie.
+
+The three voices stay apart:
+
+- Maya: clipped and accusatory ("Haunted? No. Sabotaged.").
+- Leo: factual and dry ("The wood is warm. Even in this storm.").
+- Harlow: old-fashioned ("I've not been…").
+
+It has faults:
+
+- A stage direction is spoken as a line ("mr-harlow: My face goes pale. You know more?").
+- The discovery of the transmitter is told twice (b17 and b20).
+- Harlow briefly drops his voice ("Follow me to the safe haven.").
+- Beats run about 28 words against a target of 40–59.
+
+The story is not naive: a smuggler, a keeper who stayed silent, and a second distress signal.
+
+**Bielik 11B v3.1, Polish: the only clean Polish, but a flat story.** The Polish is natural and
+grammatical:
+
+- "Ola i Pestka wyruszają w drogę, pełne entuzjazmu i ciekawości świata."
+- "Stałyśmy się jeszcze bliższe."
+- "Jestem z was bardzo dumny, dziewczyny! Spełniłyście moje marzenie."
+
+There is one agreement slip: "zmęczeni" for two females. The story is the most naive in the
+spike. It is preachy and repetitive: Pestka says "Bezpieczeństwo przede wszystkim" three times and
+"Przyjaźń to najlepsza nagroda za każdą wędrówkę". The dog speaks full sentences. Its own outline
+put grandpa ("dziadek", not a declared character) into the last beat. The story step then gave him
+a line three times, despite the rejection message, and failed.
+
+**Gemma 3 12B, Polish: the most literary, with errors and slow.** The narration is good:
+"Rozpędziła się burza. Wiatr hulał, targając gałęziami drzew, a deszcz biczował twarze." It was
+the only model that kept the real-animal dog silent. It has grammar and agreement errors:
+
+- "Pestka zatrzymał się" next to "Pestka ruszyła": the dog's gender switches.
+- "wcisnęli się" (should be "wcisnęły"), "merdziała", "drapa się", "z dziadka mapy".
+
+Its tense switches between beats. It translated the arc labels ("Chce:", "Zatrzyma (b4):"). It
+puts the dialogue in the narration and again in `lines`. In JSON mode it looped twice ("token
+repeat limit reached").
+
+## Voices (Task 2 review: the `voice` line is boilerplate)
+
+- **English comic.** Qwen3.5 kept three distinct voices through 64 beats, helped by the concrete
+  personalities in the cast. It still drifted in places (Harlow "Follow me to the safe haven").
+  Qwen3 8B merged Maya and Leo by the end.
+- **Polish book.** The voices are weak in every model. Ola sounds the same in every model. The
+  dog's voice is not defined: it barks, meows, growls or speaks full sentences, sometimes all in
+  one story.
+- **Conclusion.** The generic line "voice: their own way of talking, from who they are
+  (personality…): word choice, sentence length and rhythm" is not enough over many chunks. Two
+  changes look needed (planner.py was not changed here):
+  - A concrete voice note per character, written once by the outline step and repeated in every
+    chunk. For example: "Maya: short, sarcastic, asks questions; Leo: few words, dry, facts;
+    Harlow: old-fashioned idioms, deflects".
+  - A rule for real animals: no spoken words, only sounds, or no `lines` at all.
+
+## Context size (`num_ctx`)
+
+| | Largest prompt | With its answer | 8192 enough? |
+|---|---|---|---|
+| Polish picture book, Qwen tokenizer (outline / story chunk / plan) | 1.3K / 2.9K / 3.5K | 5.7K | yes |
+| Polish picture book, Bielik tokenizer (about 1.9× Qwen's tokens on these prompts) | 2.5K / 4.5K / – | 5.5K | yes |
+| Comic with 14 beats (plan) | 3.6K | 5.6K | yes |
+| Comic with 64 beats, story chunk 22 of 22 (grows ~45 tokens a part) | 5.3K | 6.2K | yes |
+| Comic with 64 beats, page plan | 11.9K | 20.8K | **no**: 400 at 8192, cut off at 16384; 24576 holds it |
+
+Recommendation for Task 5:
+
+- Keep `num_ctx` 8192 for the outline and the story chunks.
+- For `plan_pages`, size `num_ctx` from the request: about 190 prompt tokens and up to 140 output
+  tokens per beat, plus about 1.5K, rounded up to 8K, 16K or 24K. A 64-beat comic needs 24K.
+- With Qwen3.5 at 24K, 0.8 GB of the model goes to the CPU (34.6 instead of 40 tokens/s).
+- The engine **refuses** a prompt longer than `num_ctx` with a 400; it does not truncate. A
+  too-small `num_ctx` for the answer ends it with `done_reason: "length"`. The client should treat
+  both as errors with a clear message.
+
+## Planner findings (for Task 5 or a follow-up; planner.py was not changed)
+
+1. **The comic outline's beat count is not checked.** The prompt asks for "between 16 and 64
+   beats". Qwen3 8B gave 14 in both runs, and Qwen3.5 gave 64 (the maximum). With 14, no model
+   managed to spread the beats over 16 pages. With 64, every page must be `comic_4` with one beat
+   per panel; Qwen3.5 made 39 or 59 pages instead. Suggestions:
+   - ask for a target, e.g. about 2.5 beats a page (40 for 16 pages);
+   - reject an outline outside the range, as other rule breaks are rejected.
+2. **The comic page plan is one big request.** A 64-beat comic takes 12K tokens in and 8–9K out:
+   about 4 minutes a try at 35–40 tokens/s, so three tries take 12 minutes. Planning the pages in
+   chunks, or grouping beats into pages in code and asking the model only for picture
+   descriptions, would make it fit an 8K context and a 15-minute book.
+3. **Every model misses the word targets on the short side.** In-target rates:
+   - Polish book: 0–42% of beats in target.
+   - Comic: 12–21%.
+   - Over the target: none in any run.
+
+   The re-ask fires only below half the low target, so most beats sit between low/2 and low. The
+   comic target (40–59 or 54–81 words a beat) looks high for comic dialogue: the models write
+   about 28 words a beat, and those lines read well.
+4. **Real-animal characters talk.** In the Qwen and Bielik stories the real-animal dog speaks
+   full sentences. Add the rule from "Voices".
+5. **Gemma translated the arc labels**, so `Turn (bN)` became `Zatrzyma (b4)`. The prompt could
+   say that the labels stay in English, or the parser could accept translated labels.
+6. **JSON mode depends on the model.**
+   - Bielik with `format: "json"` gets a 400 from the engine ("Failed to initialize samplers:
+     std::exception"), even for a tiny prompt.
+   - Gemma 3 in JSON mode sometimes loops until the engine stops it (500 "prediction aborted,
+     token repeat limit reached").
+   - For Task 5: a per-model `json_mode` flag (off for Bielik, where `_extract_json` copes; its
+     replies were bare JSON), and treat a 500 as a retryable bad answer, not a failure.
+
+## The pick
+
+| Role | Label | Tag | Download | Options |
+|---|---|---|---|---|
+| **Default** | "Qwen3.5 9B — recommended" | `qwen3.5:9b` | 6,550,825,550 B (6.6 GB) | `think: false`, `format: "json"`, temperature 0.7, top_p 0.9, `num_ctx` 8192 (more for a long comic plan, see above). Qwen's published non-thinking settings (0.7 / 0.8 / top_k 20) were not tried. |
+| **Alternative** | "Bielik 11B — better Polish, slower" | `SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M` | 6,724,115,425 B (6.7 GB) | `think: false`, **no `format`**, temperature 0.7, top_p 0.9, `num_ctx` 8192. It runs partly on the CPU on an 8 GB card (14 tokens/s, about 3× slower). |
+
+Not recommended:
+
+- **Qwen3 8B.** It is a little smaller than Qwen3.5 9B (5.2 GB download, 6.1–6.4 GB on the card)
+  at the same speed. It has worse Polish, lower validity (79%), and its comic outlines are too
+  short. It could stay listed as "smaller", but it is not worth it.
+- **Gemma 3 12B.** It runs partly on the CPU (12 tokens/s), took 17 minutes for the Polish book,
+  and its JSON mode is unreliable.
+
+Why Qwen3.5 is the default despite its Polish: it is the only candidate that produced every
+picture book end to end, every time (3 of 3), with 100% valid first answers, in under 4 minutes,
+fully on the GPU. Its English comic dialogue is the best in the spike. Bielik is the Polish
+fallback; it passes the grammar criterion but fails validity and is close to the time limit.
+
+**The gap, plainly:** no candidate writes clean Polish fast enough to be the default. A Polish book
+from the default will need a human read-through.
+
+## Not tried (time budget)
+
+- Thinking on (`think: true`) for Qwen3/Qwen3.5. It would add many tokens per request; the
+  JSON-only answers were already valid without it.
+- Bielik v3.0, Qwen's own sampling defaults, a Polish book with a declared grandpa, and Bielik at
+  a lower temperature (its Modelfile says 0.1). A lower temperature might fix the invented speaker
+  and the repetition.
+- A second Polish book read by a native speaker. The grammar notes above are one read-through.
+
+## Running it again
+
+```sh
+uv run python scripts/spike_story_models.py pull qwen3.5:9b     # once; the engine's /api/pull
+uv run python scripts/spike_story_models.py run --model qwen3.5:9b --book pl
+uv run python scripts/spike_story_models.py run --model qwen3.5:9b --book en
+uv run python scripts/spike_story_models.py run --model SpeakLeash/bielik-11b-v3.1-instruct:Q4_K_M --book pl --format none
+uv run python scripts/spike_story_models.py run --model gemma3:12b --book pl --temperature 1.0 --top-p 0.95 --top-k 64
+uv run python scripts/spike_story_models.py run --model qwen3.5:9b --book en --num-ctx 24576 \
+    --from-story <dir>/story.json --suffix=-plan24k        # the page plan only
+```
+
+`--suffix` needs `=` when its value starts with `-`. The script starts the engine itself (from
+`--cache`, default `~/.cache/bookcreator-t6`) and stops it at the end of each run.
