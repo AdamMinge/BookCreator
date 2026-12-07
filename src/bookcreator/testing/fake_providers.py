@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+from pathlib import Path
 from typing import Any
 
 from bookcreator.core.models import BookSpec
+from bookcreator.images.checker import CastEntry, CheckResult
 from bookcreator.settings.secrets import Secrets
 from bookcreator.testing.fakes import VaryingImageProvider
 
@@ -138,6 +141,59 @@ def fake_image_provider(spec: BookSpec, secrets: Secrets) -> Any:
     return _images
 
 
+CHECK_ANSWERS_FILE = "check-answers.json"  # in the e2e data folder: what the fake checker answers
+
+
+class FakePictureChecker:
+    """The picture checker in test mode: never loads a model. It answers from `answers`, then from
+    the JSON file `answers_file` (read at every check, so a test can write it while the app
+    runs), else "passed". Both map an illustration id to one answer `{"status", "problems"}`
+    (a `CheckResult` in code) or a list of them, one per try of that illustration (the last one
+    repeats). The illustration is `illustration_id`, else the folder of the picture
+    (`images/<illustration id>/<version>.png`). `calls` records ("check", illustration id, path)
+    and ("release",)."""
+
+    def __init__(self, answers: dict[str, Any] | None = None, answers_file: Path | None = None) -> None:
+        self._answers = dict(answers or {})
+        self._file = Path(answers_file) if answers_file is not None else None
+        self._tries: dict[str, int] = {}
+        self._lock = threading.Lock()
+        self.calls: list[tuple[str, ...]] = []
+
+    def _answer_for(self, illustration_id: str) -> Any:
+        if illustration_id in self._answers:
+            return self._answers[illustration_id]
+        if self._file is None:
+            return None
+        try:
+            data = json.loads(self._file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data.get(illustration_id) if isinstance(data, dict) else None
+
+    def check(self, png_path: Path, cast: list[CastEntry], *, illustration_id: str | None = None) -> CheckResult:
+        illustration_id = illustration_id or Path(png_path).parent.name
+        with self._lock:
+            tried = self._tries.get(illustration_id, 0)
+            self._tries[illustration_id] = tried + 1
+            self.calls.append(("check", illustration_id, str(png_path)))
+        answer = self._answer_for(illustration_id)
+        if isinstance(answer, list):
+            answer = answer[min(tried, len(answer) - 1)] if answer else None
+        if isinstance(answer, CheckResult):
+            return answer
+        return CheckResult.from_dict(answer) or CheckResult("passed", [])
+
+    def release(self) -> None:
+        with self._lock:
+            self.calls.append(("release",))
+
+
+def fake_checker(answers: dict[str, Any] | None = None, answers_file: Path | None = None) -> FakePictureChecker:
+    """A fake picture checker (see `FakePictureChecker`)."""
+    return FakePictureChecker(answers, answers_file)
+
+
 class FakeEngineModels:
     """The fake engine's models: every model reads installed (until removed); a pull is instant."""
 
@@ -252,4 +308,12 @@ class FakeLocalEngine:
         pass
 
 
-__all__ = ["FakeLocalEngine", "FakeStoryLLM", "fake_image_provider", "fake_text_backend"]
+__all__ = [
+    "CHECK_ANSWERS_FILE",
+    "FakeLocalEngine",
+    "FakePictureChecker",
+    "FakeStoryLLM",
+    "fake_checker",
+    "fake_image_provider",
+    "fake_text_backend",
+]

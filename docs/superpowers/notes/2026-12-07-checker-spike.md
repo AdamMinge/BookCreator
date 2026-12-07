@@ -381,3 +381,54 @@ Notes:
   (`<cache>/engine/home/`) and sets `OLLAMA_NO_CLOUD=1`, both checked in the engine's log.
 - The first load (48 s) was a cold start (files not in the page cache); Task 7 should expect
   the first check of a batch to take that long at worst.
+
+## Task 7: the app's checker through Ollama (real engine, 2026-12-07)
+
+A by-hand run, not part of the suite: the spike's 93 labelled pictures went through the app's
+`PictureChecker` (prompt v2 word for word, the answer's JSON schema as Ollama's `format`,
+`temperature: 0`, `num_predict: 600`, pictures above 1024x1024 pixels made smaller first) and the
+app's `judge`. The cast was Wika (human, "girl") and Ruby (real animal, "golden retriever dog",
+four-legged). The engine was the Task 6 install in `~/.cache/bookcreator-t6/`, with
+`qwen3-vl:4b-instruct` (Q4_K_M). The run was done twice; the verdicts were the same both times.
+The engine was stopped afterwards and the card went back to 13 MiB. Nothing under `output/`
+was read or written.
+
+| Run | Pictures (scene+cover / controls) | Misses | Must-catch missed | False alarms | Unsure | s/picture mean (scene) | p90 / max | Peak, whole card (nvidia-smi) |
+|---|---|---|---|---|---|---|---|---|
+| Spike: transformers NF4, v2 | 69 / 18 | 0 of 62 / 0 of 9 | 0 of 45 | 0 of 7 / 0 of 9 | 0 | 7.2 (8.1) | 11.8 / 18.5 s | 3,418 MiB |
+| **Task 7: Ollama Q4_K_M, v2, rules of the brief** | 69 / 18 | **1 of 62** / 0 of 9 | **1 of 45** | **2 of 7** / 0 of 9 | 1 | **3.5 (3.9)** | 4.9 / 8.8 s | **4,472 MiB** |
+| Same answers, `on_four_legs` not judged (for comparison) | 69 / 18 | 1 of 62 / 0 of 9 | 1 of 45 | 0 of 7 / 0 of 9 | 1 | | | |
+
+- **Speed and memory.** Ollama answers in about half the time: 3.5 s a picture after the first
+  (3.9 s on the scenes, 2.3 s on the one-figure controls). The first check took 6.7 s,
+  including the model load, with the files in the page cache; the engine start took 2.7 s.
+  Ollama reports the loaded model as 3.57 GB, all of it on the card. The whole card peaked at
+  4,472 MiB, about 1 GB more than the transformers run, which still leaves about 3.6 GB of the
+  8 GB card free.
+- **Same verdict as the spike on 90 of 93 pictures.** The three that differ:
+  - **False alarms, `ill-6-1 c268956c33d06` and `ill-9-1 ca842da736f56`.** These are good
+    pictures: a real dog lying down, and a real dog sitting with a harness. The model's own
+    description says "golden retriever sitting on snow with a harness", but it answered
+    `on_four_legs: false`. The quantized Ollama model reads "on four legs" literally: a dog
+    that sits or lies is not on four legs, although the prompt says sitting and lying count.
+    The rule "a four-legged real animal not on four legs looks like a person" then fails the
+    picture.
+  - **Miss, `ill-11-2 cf3e45886a86b`** (a dog-headed person in Wika's clothes). The model
+    listed the figures, including "dog with a human body wearing a floral hoodie and pants",
+    then looped, listing "pine tree covered in snow" over and over. The answer was cut off
+    (at 1500 tokens in a test; in the app at 600 tokens, taking 8.8 s instead of 36.8 s), so
+    it could not be read, and the check is "unsure". That counts as passed.
+- **The `on_four_legs` flag.** Across the whole set, 14 dog figures were flagged only by
+  `on_four_legs: false`, with no clothes and no human face. Two of them are the false alarms.
+  The other 12 are in pictures that fail anyway for another reason. With the flag not judged,
+  the same answers give 0 false alarms and still catch 44 of the 45 must-catch pictures. The
+  rule stays as the brief has it. Whether to drop the flag, or to judge it only together with
+  clothes or a human face, is a decision for the author or the plan.
+- **Against the pass criteria (Task 1, Step 4):**
+  - every human-looking Ruby and extra person caught: 44 of 45 (the "unsure" one)
+  - at most 1 false alarm in 10: 2 of 7 on the scenes, 0 of 9 on the controls, so 2 of 16 in
+    all
+  - about 15 s a picture at most: yes, 3.9 s
+  - fits the card alone: yes, 4.4 GB
+  - **Result: worse than the spike on accuracy**, because of the `on_four_legs` reading. The
+    small good set (7 pictures) makes the false-alarm rate a rough figure.

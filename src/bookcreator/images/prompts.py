@@ -152,6 +152,12 @@ def _known(word: str) -> bool:
     return _last_part(word) in _BODIES or _last_part(word) in _PERSONS
 
 
+def known_species(word: str) -> bool:
+    """Whether `word` names a kind of animal this module knows ("dog", "retriever", "robin"),
+    for the picture checker; "animal", "glorp" and person words are not."""
+    return _last_part(word.lower()) in _BODIES
+
+
 def _phrase(text: str) -> tuple[str, list[str], bool] | None:
     """(article, words, changed) of the "what it is" phrase at the start of `text`, or None when
     `text` does not start with "a", "an" or "the"."""

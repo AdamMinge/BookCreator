@@ -3,6 +3,11 @@
 Needs the `local` extra (`uv sync --extra local`) and the model downloaded into the app's model
 folder (Settings > Download, or `BOOKCREATOR_MODELS_DIR`). Pictures are kept in
 `spikes/local_engine/out/task17/gpu-test/` (git-ignored) to look at.
+
+The picture checker test (`test_checker_*`) needs instead the local AI engine and the checker
+model installed in a cache folder (`BOOKCREATOR_ENGINE_CACHE`, else the app's default cache
+folder) and the Task 1 spike's labelled pictures (`BOOKCREATOR_CHECKER_PICTURES`); it is skipped
+without them.
 """
 
 import os
@@ -29,6 +34,9 @@ from bookcreator.core.models import (
 )
 from bookcreator.core.staleness import reference_input_parts, reference_inputs_fingerprint
 from bookcreator.core.store import BookStore, sha256_file
+from bookcreator.engine.models import MODELS, manifest_path
+from bookcreator.engine.runtime import LocalEngine
+from bookcreator.images.checker import CastEntry, PictureChecker
 from bookcreator.images.local import (
     MODELS_DIR_ENV,
     LocalImageProvider,
@@ -39,6 +47,7 @@ from bookcreator.images.local import (
 from bookcreator.images.local_setup import readiness
 from bookcreator.images.prompts import design_request, scene_request, view_request
 from bookcreator.presets.loader import list_formats, list_styles
+from bookcreator.settings.prefs import Preferences
 
 pytestmark = pytest.mark.gpu
 
@@ -65,8 +74,10 @@ def gpu_pids() -> set[int]:
     return {int(line) for line in out.split() if line.strip().isdigit()}
 
 
-@pytest.fixture(scope="module", autouse=True)
-def ready():
+@pytest.fixture(autouse=True)
+def ready(request):
+    if request.node.name.startswith("test_checker_"):
+        return  # the picture checker needs the local AI engine, not the picture model
     if model_status(models_dir()) != "ready":
         pytest.skip(f"the local model is not downloaded into {models_dir()}")
     OUT.mkdir(parents=True, exist_ok=True)
@@ -161,3 +172,36 @@ def test_real_engine_generates_two_character_scene(tmp_path):
     time.sleep(1)
     assert worker not in gpu_pids()
     assert gpu_memory_used_mib() <= baseline + 64
+
+
+CHECKER_PICTURES = Path(
+    os.environ.get("BOOKCREATOR_CHECKER_PICTURES")
+    or "/tmp/claude-1000/s/169074202270/scratchpad/checker-spike/pictures"
+)
+
+
+def test_checker_judges_two_spike_pictures():
+    """A good picture of Wika and Ruby passes; one where Ruby is a dog-headed person fails."""
+    engine = LocalEngine(os.environ.get("BOOKCREATOR_ENGINE_CACHE") or Preferences().cache_dir, system_url=None)
+    if not engine.installed():
+        pytest.skip(f"the local AI engine is not installed in {engine.cache_dir}")
+    if not manifest_path(engine.models_dir, MODELS["checker"].tag).is_file():
+        pytest.skip(f"the picture checker is not installed in {engine.models_dir}")
+    good, bad = CHECKER_PICTURES / "ill-1-2__cadde63dcd485.png", CHECKER_PICTURES / "ill-5-1__c401003df024c.png"
+    if not (good.is_file() and bad.is_file()):
+        pytest.skip(f"the spike's pictures are not in {CHECKER_PICTURES}")
+    cast = [
+        CastEntry(name="Wika", kind="human", animal_body="real", species="girl", four_legged=False),
+        CastEntry(name="Ruby", kind="animal", animal_body="real", species="golden retriever dog", four_legged=True),
+    ]
+    checker = PictureChecker(engine)
+    try:
+        started = time.monotonic()
+        passed = checker.check(good, cast)
+        bad_result = checker.check(bad, cast)
+        print(f"\nchecker: 2 pictures in {time.monotonic() - started:.1f} s (first load included)")
+        assert passed.status == "passed", passed
+        assert bad_result.status == "failed" and "Ruby looks like a person" in bad_result.problems, bad_result
+    finally:
+        checker.release()
+        engine.stop()
