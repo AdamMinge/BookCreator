@@ -41,9 +41,15 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 /**
  * Why a subject cannot be removed, in plain words, and what to do about it. `usages` are what the
- * server lists ("picture ill-2", "panel pn1", "beat b3"); a story beat can only be changed by writing
- * the story again, a picture by taking the subject out of it.
+ * server lists ("picture ill-2", "panel pn1", "beat b3"); a picture is changed by taking the subject
+ * out of it. A character in a story beat can only be taken out by writing the story again; a place or
+ * thing the story names can be taken out of the beats by the removal itself (`canRemoveFromStory`).
  */
+/** True when the only thing that holds a place or thing in the book is the story's beats: the server then
+ *  takes it out of them too when asked (`?from_story=true`), and no word of the story changes. */
+export const canRemoveFromStory = (type: SubjectType, usages: string[]): boolean =>
+  type === 'place' && usages.length > 0 && usages.every((u) => u.startsWith('beat '))
+
 export function inUseNote(name: string, type: SubjectType, usages: string[]): string | null {
   const kind = (word: string) => usages.filter((u) => u.startsWith(`${word} `)).length
   const pictures = kind('picture')
@@ -58,12 +64,22 @@ export function inUseNote(name: string, type: SubjectType, usages: string[]): st
   const list = where.length === 1 ? where[0] : `${where.slice(0, -1).join(', ')} and ${where[where.length - 1]}`
   const fixes = [
     ...(pictures > 0
-      ? [type === 'place' ? 'Untick it under Use in scenes below.' : 'Take it out of those pictures in Illustrations.']
+      ? [type === 'place' ? 'Untick it under Use in scenes above.' : 'Take it out of those pictures in Illustrations.']
       : []),
     ...(panels > 0 ? ['Change who speaks in Pages.'] : []),
-    ...(beats > 0
+    ...(beats > 0 && type === 'character'
       ? [`A story beat names it, and only the story can change that. Write the story again in Story, without ${name}.`]
       : []),
   ]
-  return `${name} is in ${list}, so it cannot be removed yet. ${fixes.join(' ')} Then remove it.`
+  if (canRemoveFromStory(type, usages)) {
+    return (
+      `${name} is in ${list}, so it cannot be removed yet. The story names it, and the Story step has no way to take it out. ` +
+      `You can do that here. No words of the story change: only the mention of ${name} goes.`
+    )
+  }
+  const story =
+    beats > 0 && type === 'place'
+      ? ` The story names it too. Once nothing else uses it, you can take it out of the story here.`
+      : ''
+  return `${name} is in ${list}, so it cannot be removed yet. ${fixes.join(' ')}${story} Then remove it.`
 }

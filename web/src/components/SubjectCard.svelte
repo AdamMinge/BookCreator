@@ -35,6 +35,7 @@
     onremove,
     note = null,
     problem = null,
+    problemAction = null,
     fields,
     extra,
   }: {
@@ -68,6 +69,8 @@
     note?: string | null
     /** Why something the author asked for here could not be done, and what to do (it cannot be removed yet). */
     problem?: string | null
+    /** A button that goes with the problem ("Remove it from the story too"). */
+    problemAction?: { label: string; onclick: () => void } | null
     fields: Snippet
     extra: Snippet
   } = $props()
@@ -142,7 +145,14 @@
 
     {@render extra()}
 
-    {#if problem}<p class="banner warning problem" role="alert">{problem}</p>{/if}
+    {#if problem}
+      <div class="banner warning problem" role="alert">
+        <p>{problem}</p>
+        {#if problemAction}
+          <button type="button" class="btn small" disabled={readOnly} onclick={problemAction.onclick}>{problemAction.label}</button>
+        {/if}
+      </div>
+    {/if}
 
     <footer>
       {#if onexport}<button type="button" class="btn small" disabled={!canExport} onclick={onexport}>Export…</button>{/if}
@@ -210,6 +220,14 @@
   }
   .reason,
   .problem {
+    margin: 0;
+  }
+  .problem {
+    display: grid;
+    gap: 0.5rem;
+    justify-items: start;
+  }
+  .problem p {
     margin: 0;
   }
   .photos {

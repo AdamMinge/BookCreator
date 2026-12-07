@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, ApiError } from '../lib/api'
   import { CardSaves } from '../lib/cardSaves.svelte'
-  import { inUseNote } from '../lib/subjects'
+  import { canRemoveFromStory, inUseNote } from '../lib/subjects'
   import type { BookPayload, ItemStatus, JobRun, Place, PlaceKind } from '../lib/types'
   import DesignPanel from './DesignPanel.svelte'
   import ScenePicker from './ScenePicker.svelte'
@@ -81,12 +81,23 @@
   const removePhoto = (path: string) =>
     send(() => api.del<BookPayload>(`${mine}/photos/${encodeURIComponent(path.split('/').pop() ?? path)}`))
 
-  async function remove(): Promise<void> {
+  // When only the story's beats name it, the author may take it out of the story too.
+  let offerStory = $state(false)
+
+  async function remove(fromStory = false): Promise<void> {
     problem = null
-    if (await send(() => api.del<BookPayload>(mine))) return
+    offerStory = false
+    if (await send(() => api.del<BookPayload>(fromStory ? `${mine}?from_story=true` : mine))) return
     const why = saves.lastFailure
     // A place a picture or a story beat uses is not removed: say where it is used and what to do.
-    if (why instanceof ApiError && why.code === 'in_use') problem = inUseNote(place.name, 'place', why.usages ?? []) ?? why.message
+    if (why instanceof ApiError && why.code === 'in_use') {
+      const where = why.usages ?? []
+      problem = inUseNote(place.name, 'place', where) ?? why.message
+      offerStory = canRemoveFromStory('place', where)
+    } else if (fromStory && why instanceof ApiError) {
+      problem = why.message
+      offerStory = true // nothing was changed: the author may try again
+    }
   }
 
   const uid = $derived(`place-${place.id}`)
@@ -111,8 +122,9 @@
   onaddphotos={addPhotos}
   onremovephoto={removePhoto}
   ontogglephotos={(value) => save({ use_photos_with_openai: value })}
-  onremove={remove}
+  onremove={() => remove()}
   {problem}
+  problemAction={offerStory ? { label: 'Remove it from the story too', onclick: () => remove(true) } : null}
 >
   {#snippet fields()}
     <div class="fields">

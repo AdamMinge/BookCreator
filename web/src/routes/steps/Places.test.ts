@@ -321,17 +321,70 @@ describe('Removing a place that is in use', () => {
     expect(alert).toHaveTextContent('Untick it under Use in scenes')
   })
 
-  it('explains a story beat that names it, which only the story can change', async () => {
+  it('points up to Use in scenes, which is above the note', async () => {
     vi.mocked(api.del).mockRejectedValue(
-      new ApiError(409, 'Garden is used in beat b3.', { code: 'in_use', usages: ['beat b3'] }),
+      new ApiError(409, 'Garden is used in picture ill-2.', { code: 'in_use', usages: ['picture ill-2'] }),
     )
     show(bookWith([garden]))
     await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
     await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Garden is in 1 story beat, so it cannot be removed yet.')
-    expect(alert).toHaveTextContent('Write the story again')
+    expect(alert).toHaveTextContent('Untick it under Use in scenes above.')
+    expect(alert).not.toHaveTextContent('below')
+    expect(within(alert).queryByRole('button', { name: 'Remove it from the story too' })).not.toBeInTheDocument()
+  })
+
+  it('says the story names it and offers to take it out of the story, without suggesting a rewrite', async () => {
+    vi.mocked(api.del).mockRejectedValueOnce(
+      new ApiError(409, 'Garden is used in beat b3.', { code: 'in_use', usages: ['beat b1', 'beat b3'] }),
+    )
+    show(bookWith([garden]))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Garden is in 2 story beats, so it cannot be removed yet.')
+    expect(alert).toHaveTextContent('The story names it')
+    expect(alert).toHaveTextContent('No words of the story change')
+    expect(alert).not.toHaveTextContent('Write the story again')
     expect(alert).not.toHaveTextContent('Use in scenes')
+    expect(api.del).toHaveBeenCalledTimes(1)
+    expect(within(alert).getByRole('button', { name: 'Remove it from the story too' })).toBeInTheDocument()
+  })
+
+  it('removes it from the story too only when the author presses the button', async () => {
+    vi.mocked(api.del)
+      .mockRejectedValueOnce(new ApiError(409, 'in use', { code: 'in_use', usages: ['beat b3'] }))
+      .mockResolvedValueOnce(bookWith([]))
+    const onbook = show(bookWith([garden]))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove it from the story too' }))
+    expect(api.del).toHaveBeenLastCalledWith('/books/moon-rabbit/places/garden?from_story=true')
+    await waitFor(() => expect(onbook).toHaveBeenCalledWith(bookWith([])))
+  })
+
+  it('shows why, and offers it again, when the story step is busy', async () => {
+    vi.mocked(api.del)
+      .mockRejectedValueOnce(new ApiError(409, 'in use', { code: 'in_use', usages: ['beat b3'] }))
+      .mockRejectedValueOnce(new ApiError(409, 'The text for this step is being generated right now.', { code: 'job_running' }))
+    show(bookWith([garden]))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove it from the story too' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('being generated right now')
+  })
+
+  it('with a picture and a beat, asks to untick the picture first and mentions the story', async () => {
+    vi.mocked(api.del).mockRejectedValue(
+      new ApiError(409, 'in use', { code: 'in_use', usages: ['picture ill-2', 'beat b3'] }),
+    )
+    show(bookWith([garden]))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('1 picture and 1 story beat')
+    expect(alert).toHaveTextContent('Untick it under Use in scenes above.')
+    expect(within(alert).queryByRole('button', { name: 'Remove it from the story too' })).not.toBeInTheDocument()
   })
 
   it('removes an unused place only after confirming', async () => {
