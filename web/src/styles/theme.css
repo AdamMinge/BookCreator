@@ -49,7 +49,7 @@
 
   /* Page widths: forms and reading steps are narrow; boards of cards and editors are wide. */
   --page-narrow: 56rem;
-  --page-wide: 80rem;
+  --page-wide: 110rem;
   color-scheme: light;
 }
 
@@ -273,4 +273,16 @@ a {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* The one column every screen sits in: centred in the space it has, narrow for forms and reading,
+   wide for boards of cards and editors. Steps do not set their own width. */
+.step-column {
+  width: 100%;
+  min-width: 0;
+  max-width: var(--page-narrow);
+  margin-inline: auto;
+}
+.step-column.wide {
+  max-width: var(--page-wide);
 }

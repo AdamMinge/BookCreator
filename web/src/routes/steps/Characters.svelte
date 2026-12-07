@@ -116,7 +116,6 @@
   .characters {
     display: grid;
     gap: 1.25rem;
-    max-width: var(--page-narrow);
   }
   .add {
     display: flex;

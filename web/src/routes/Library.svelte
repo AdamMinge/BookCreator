@@ -87,7 +87,7 @@
   const initials = (title: string) => title.trim().slice(0, 1).toUpperCase() || '?'
 </script>
 
-<section class="library">
+<section class="library step-column wide">
   <header>
     <div>
       <h1>Your books</h1>
@@ -211,8 +211,7 @@
 
 <style>
   .library {
-    max-width: var(--page-wide);
-    margin: 0 auto;
+    margin-inline: auto;
     padding: 2rem 2rem 3rem;
     display: grid;
     gap: 1.5rem;

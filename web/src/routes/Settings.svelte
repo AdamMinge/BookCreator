@@ -118,7 +118,7 @@
   }
 </script>
 
-<section class="settings">
+<section class="settings step-column">
   <header>
     <div>
       <h1>Settings</h1>
@@ -347,8 +347,7 @@
 
 <style>
   .settings {
-    max-width: var(--page-narrow);
-    margin: 0 auto;
+    margin-inline: auto;
     padding: 2rem 2rem 3rem;
     display: grid;
     gap: 1.25rem;

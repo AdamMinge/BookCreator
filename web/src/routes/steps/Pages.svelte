@@ -293,7 +293,6 @@
   .pages {
     display: grid;
     gap: 1.25rem;
-    max-width: var(--page-narrow);
   }
   .card {
     padding: 1rem 1.25rem;

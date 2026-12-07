@@ -99,7 +99,7 @@
   }
 </script>
 
-<section class="new">
+<section class="new step-column">
   <header>
     <h1>New book</h1>
     <p class="muted">Choose how it looks. You can change any of this later.</p>
@@ -159,8 +159,7 @@
 
 <style>
   .new {
-    max-width: var(--page-narrow);
-    margin: 0 auto;
+    margin-inline: auto;
     padding: 2rem 2rem 3rem;
     display: grid;
     gap: 1.5rem;

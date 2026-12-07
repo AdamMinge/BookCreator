@@ -26,6 +26,9 @@
   let activityOpen = $state(false)
 
   const current = $derived<Step>(step ?? book?.progress.step ?? 'settings')
+  // Steps that are boards of cards use the wide column; forms and reading steps the narrow one.
+  const WIDE_STEPS: Step[] = ['characters', 'places', 'illustrations', 'layout']
+  const wide = $derived(WIDE_STEPS.includes(current))
 
   // Layout and Export need the checks and the exports, which cost more than the book itself, so
   // the sidebar gets them in a second request, a moment after the book last changed.
@@ -127,85 +130,91 @@
     <aside class="side">
       <Sidebar bookId={id} step={current} {book} {stepStatus} />
     </aside>
-    <nav class="crumbs" aria-label="Breadcrumb">
-      <a href="#/">Library</a>
-      <span aria-hidden="true">›</span>
-      <span class="book-title"><strong title={book.spec.title}>{book.spec.title}</strong></span>
-      {#if book.state.test_mode}
-        <span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span>
-      {/if}
-    </nav>
+    <div class="crumbs-row">
+      <nav class="crumbs step-column" class:wide aria-label="Breadcrumb">
+        <a href="#/">Library</a>
+        <span aria-hidden="true">›</span>
+        <span class="book-title"><strong title={book.spec.title}>{book.spec.title}</strong></span>
+        {#if book.state.test_mode}
+          <span class="badge test" title="Made with the fake providers (development only). Nothing in it is real.">Made in test mode</span>
+        {/if}
+      </nav>
+    </div>
     <main class="main">
-      {#if book.read_only}
-        <div class="banner warning" role="status">
-          This book is open read-only because another BookCreator window has it open. Close it there to make changes here.
-        </div>
-      {/if}
-      {#if current === 'settings'}
-        <BookSettings
-          bookId={id}
-          {book}
-          {focus}
-          onsaved={adoptBook}
-        />
-      {:else if current === 'characters'}
-        <Characters
-          bookId={id}
-          {book}
-          {runs}
-          {focus}
-          onbook={adoptBook}
-        />
-      {:else if current === 'places'}
-        <Places
-          bookId={id}
-          {book}
-          {runs}
-          {focus}
-          onbook={adoptBook}
-        />
-      {:else if current === 'story'}
-        <Story
-          bookId={id}
-          {book}
-          {runs}
-          onbook={adoptBook}
-        />
-      {:else if current === 'pages'}
-        <Pages
-          bookId={id}
-          {book}
-          {runs}
-          {focus}
-          onbook={adoptBook}
-        />
-      {:else if current === 'illustrations'}
-        <Illustrations
-          bookId={id}
-          {book}
-          {runs}
-          {focus}
-          onbook={adoptBook}
-        />
-      {:else if current === 'layout'}
-        <Layout
-          bookId={id}
-          {book}
-          {runs}
-          {focus}
-          onbook={adoptBook}
-        />
-      {:else}
-        <Export
-          bookId={id}
-          {book}
-          {runs}
-          onbook={adoptBook}
-        />
-      {/if}
+      <div class="step-column" class:wide>
+        {#if book.read_only}
+          <div class="banner warning" role="status">
+            This book is open read-only because another BookCreator window has it open. Close it there to make changes here.
+          </div>
+        {/if}
+        {#if current === 'settings'}
+          <BookSettings
+            bookId={id}
+            {book}
+            {focus}
+            onsaved={adoptBook}
+          />
+        {:else if current === 'characters'}
+          <Characters
+            bookId={id}
+            {book}
+            {runs}
+            {focus}
+            onbook={adoptBook}
+          />
+        {:else if current === 'places'}
+          <Places
+            bookId={id}
+            {book}
+            {runs}
+            {focus}
+            onbook={adoptBook}
+          />
+        {:else if current === 'story'}
+          <Story
+            bookId={id}
+            {book}
+            {runs}
+            onbook={adoptBook}
+          />
+        {:else if current === 'pages'}
+          <Pages
+            bookId={id}
+            {book}
+            {runs}
+            {focus}
+            onbook={adoptBook}
+          />
+        {:else if current === 'illustrations'}
+          <Illustrations
+            bookId={id}
+            {book}
+            {runs}
+            {focus}
+            onbook={adoptBook}
+          />
+        {:else if current === 'layout'}
+          <Layout
+            bookId={id}
+            {book}
+            {runs}
+            {focus}
+            onbook={adoptBook}
+          />
+        {:else}
+          <Export
+            bookId={id}
+            {book}
+            {runs}
+            onbook={adoptBook}
+          />
+        {/if}
+      </div>
     </main>
     <div class="bottom">
-      <ActivityPanel {runs} onaction={jobAction} error={jobError} bind:open={activityOpen} />
+      <div class="step-column" class:wide>
+        <ActivityPanel {runs} onaction={jobAction} error={jobError} bind:open={activityOpen} />
+      </div>
     </div>
   {/if}
 </div>
@@ -213,6 +222,7 @@
 <style>
   .workspace {
     display: grid;
+    --gutter: 2rem;
     grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;
     height: 100%;
@@ -224,13 +234,16 @@
     background: var(--surface);
     overflow-y: auto;
   }
-  .crumbs {
+  /* The breadcrumb, the step and the activity bar share one gutter and one centred column. */
+  .crumbs-row {
     grid-column: 2;
+    padding: 0.7rem var(--gutter) 0;
+    min-width: 0;
+  }
+  .crumbs {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    padding: 0.7rem 2rem 0;
-    min-width: 0;
     color: var(--ink-2);
   }
   .crumbs a {
@@ -256,7 +269,7 @@
     /* The step's footer is sticky at the bottom: a control that takes the focus is scrolled clear
        of it, not left under it (WCAG 2.4.11). A little more than the footer's height. */
     scroll-padding-bottom: 7rem;
-    padding: 1rem 2rem 0;
+    padding: 1rem var(--gutter) 0;
     display: grid;
     gap: 1rem;
     align-content: start;
@@ -265,6 +278,12 @@
     grid-column: 2;
     border-top: 1px solid var(--line);
     background: var(--surface);
+    padding-inline: var(--gutter);
+  }
+  /* the bar's own side padding is the gutter above, so its text starts where the column does */
+  .bottom :global(.bar),
+  .bottom :global(.runs-wrap) {
+    padding-inline: 0;
   }
   .center {
     grid-column: 1 / -1;
@@ -278,12 +297,13 @@
   @media (max-width: 1100px) {
     .workspace {
       --sidebar-w: 190px;
+      --gutter: 1.25rem;
     }
-    .crumbs {
-      padding: 0.6rem 1.25rem 0;
+    .crumbs-row {
+      padding-top: 0.6rem;
     }
     .main {
-      padding: 0.75rem 1.25rem 0;
+      padding-top: 0.75rem;
     }
   }
   /* Very narrow: numbers only. */

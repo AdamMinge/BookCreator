@@ -207,6 +207,30 @@ describe('Book, answers that steps hand up', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Places & things' })).toBeInTheDocument()
   })
 
+  describe('the column', () => {
+    const column = () => document.querySelector('main .step-column')
+    it.each(['characters', 'places', 'illustrations', 'layout'] as const)('is wide for %s', async (step) => {
+      serve()
+      render(Book, { id: 'moon-rabbit', step })
+      await screen.findByRole('link', { name: /Layout/ })
+      expect(column()).toHaveClass('wide')
+    })
+    it.each(['story', 'pages', 'settings', 'export'] as const)('is narrow for %s', async (step) => {
+      serve()
+      render(Book, { id: 'moon-rabbit', step })
+      await screen.findByRole('link', { name: /Layout/ })
+      expect(column()).not.toBeNull()
+      expect(column()).not.toHaveClass('wide')
+    })
+    it('holds the step, the breadcrumb and the activity bar to the same column', async () => {
+      serve()
+      render(Book, { id: 'moon-rabbit', step: 'places' })
+      await screen.findByRole('link', { name: /Layout/ })
+      expect(document.querySelector('nav.crumbs')).toHaveClass('step-column', 'wide')
+      expect(document.querySelector('.bottom .step-column')).toHaveClass('wide')
+    })
+  })
+
   it('scrolls a focused control clear of the sticky footer', () => {
     // jsdom does not lay anything out: the stylesheet says it. The footer is about 4.5rem tall (more
     // with a result under its buttons); the scroll container leaves at least that much room.

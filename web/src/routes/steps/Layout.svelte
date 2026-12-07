@@ -692,7 +692,6 @@
   .layout {
     display: grid;
     gap: 1rem;
-    max-width: var(--page-wide);
   }
   .grid {
     display: grid;

@@ -296,7 +296,6 @@
   .illustrations {
     display: grid;
     gap: 1.1rem;
-    max-width: var(--page-wide);
   }
   .hint {
     margin: 0;

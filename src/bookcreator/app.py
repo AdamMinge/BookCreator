@@ -26,7 +26,7 @@ log = logging.getLogger(__name__)
 
 HOST = "127.0.0.1"
 WINDOW_TITLE = "BookCreator"
-MIN_WINDOW_SIZE = (1280, 800)
+MIN_WINDOW_SIZE = (960, 640)
 _START_TIMEOUT = 15.0
 _STOP_TIMEOUT = 10.0
 # The page answers "finish", "cancel" or "stay". It always returns a promise, so that a page

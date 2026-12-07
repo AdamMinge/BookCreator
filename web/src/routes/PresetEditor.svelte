@@ -210,7 +210,7 @@
   const unplaced = $derived(Object.entries(errors).filter(([key]) => !known.has(key)))
 </script>
 
-<section class="presets">
+<section class="presets step-column">
   <header>
     <div>
       <h1>Presets</h1>
@@ -535,8 +535,7 @@
 
 <style>
   .presets {
-    max-width: var(--page-wide);
-    margin: 0 auto;
+    margin-inline: auto;
     padding: 1.5rem 2rem 3rem;
     display: grid;
     gap: 1.25rem;

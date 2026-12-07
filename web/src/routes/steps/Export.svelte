@@ -195,7 +195,6 @@
   .export {
     display: grid;
     gap: 1.1rem;
-    max-width: var(--page-narrow);
   }
   h2 {
     margin: 0 0 0.6rem;

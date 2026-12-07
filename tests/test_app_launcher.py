@@ -300,7 +300,7 @@ def test_main_opens_a_window_and_cleans_up(tmp_path, monkeypatch):
     title, url, kwargs = calls["window"]
     api = kwargs.pop("js_api")
     assert isinstance(api, launcher.DesktopApi)
-    assert title == "BookCreator" and kwargs == {"min_size": (1280, 800)}
+    assert title == "BookCreator" and kwargs == {"min_size": (960, 640)}
     assert url.startswith("http://127.0.0.1:") and "/?token=" in url
     assert calls["start"] == {"gui": "qt"}
     assert (calls["status"], calls["status_with_token"]) == (403, 200)
@@ -457,3 +457,8 @@ def test_without_debug_the_loggers_are_left_alone(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "webview", fake)
     launcher.main([])
     assert list(app_logger.handlers) == handlers
+
+
+def test_the_window_may_shrink_to_the_compact_layouts():
+    # below 1100 px and 880 px wide the page has compact layouts; the window has to be able to show them
+    assert launcher.MIN_WINDOW_SIZE == (960, 640)

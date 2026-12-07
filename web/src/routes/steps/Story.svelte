@@ -404,7 +404,6 @@
   .story {
     display: grid;
     gap: 1.25rem;
-    max-width: var(--page-narrow);
   }
   .note {
     margin: 0;
