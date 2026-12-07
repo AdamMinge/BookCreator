@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte'
-  import type { SelectGroup, SelectOption } from '../lib/types'
+  import type { SelectOption } from '../lib/types'
 
   // A dropdown drawn by the page itself. A native select list opens as a separate popup window in Qt
   // WebEngine; on Wayland that window ignores the display scale (tiny items) and closes on mouse
@@ -10,7 +10,6 @@
     id,
     value = $bindable(),
     options = [],
-    groups = undefined,
     invalid = false,
     describedby = undefined,
     disabled = false,
@@ -24,8 +23,6 @@
     id: string
     value: string
     options?: SelectOption[]
-    /** Titled runs of options, listed after `options` (what `<optgroup>` was). */
-    groups?: SelectGroup[]
     invalid?: boolean
     describedby?: string
     disabled?: boolean
@@ -42,7 +39,6 @@
   } = $props()
 
   type Row = { option: SelectOption; index: number }
-  type Section = { label: string | undefined; rows: Row[] }
 
   let open = $state(false)
   let active = $state(-1)
@@ -59,20 +55,14 @@
   const listId = $derived(`${id}-list`)
   const optionId = (index: number) => `${id}-opt-${index}`
 
-  const everything = $derived([...options, ...(groups ?? []).flatMap((g) => g.options)])
-  const selected = $derived(everything.find((o) => o.value === value))
+  const selected = $derived(options.find((o) => o.value === value))
 
-  // What the list shows: the options that match the search, in sections, numbered as one run.
-  const sections = $derived.by((): Section[] => {
+  // What the list shows: the options that match the search, numbered as one run.
+  const flat = $derived.by((): Row[] => {
     const needle = searchable ? query.trim().toLowerCase() : ''
     const keep = (o: SelectOption) => needle === '' || o.label.toLowerCase().includes(needle)
-    let n = 0
-    const rows = (list: SelectOption[]): Row[] => list.filter(keep).map((option) => ({ option, index: n++ }))
-    const all: Section[] = [{ label: undefined, rows: rows(options) }]
-    for (const g of groups ?? []) all.push({ label: g.label, rows: rows(g.options) })
-    return all.filter((s) => s.rows.length > 0)
+    return options.filter(keep).map((option, index) => ({ option, index }))
   })
-  const flat = $derived(sections.flatMap((s) => s.rows))
 
   const enabledFrom = (start: number, step: 1 | -1): number => {
     for (let i = start; i >= 0 && i < flat.length; i += step) if (!flat[i].option.disabled) return i
@@ -101,6 +91,36 @@
     ].join(';')
   }
 
+  /** The popup can be wider than the trigger: keep its right edge inside the window. */
+  function fit(): void {
+    if (!popup) return
+    const over = popup.getBoundingClientRect().right - (window.innerWidth - 8)
+    if (over > 0) popup.style.left = `${Math.max(8, parseFloat(popup.style.left) - over)}px`
+  }
+
+  /** The trigger is out of sight: scrolled off the window, or out of a parent that clips it. */
+  function scrolledOut(): boolean {
+    const rect = trigger.getBoundingClientRect()
+    const outside = (box: { top: number; bottom: number; left: number; right: number }) =>
+      rect.bottom < box.top || rect.top > box.bottom || rect.right < box.left || rect.left > box.right
+    if (outside({ top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth })) return true
+    for (let el = root.parentElement; el && el !== document.documentElement; el = el.parentElement) {
+      const style = getComputedStyle(el)
+      const clips = [style.overflow, style.overflowX, style.overflowY].some((v) => v !== '' && v !== 'visible')
+      if (!clips) continue
+      if (outside(el.getBoundingClientRect())) return true
+    }
+    return false
+  }
+
+  /** The page or a parent moved, or the window changed size: the list goes where the button went. */
+  async function follow(): Promise<void> {
+    if (scrolledOut()) return hide(false)
+    place()
+    await tick()
+    if (open) fit()
+  }
+
   async function show(highlight?: 'first' | 'last'): Promise<void> {
     if (disabled || open) return
     query = ''
@@ -110,11 +130,7 @@
     active = highlight === 'last' ? enabledFrom(flat.length - 1, -1) : highlight === 'first' || current < 0 ? enabledFrom(0, 1) : current
     await tick()
     if (!open) return
-    // The popup can be wider than the trigger: keep its right edge inside the window.
-    if (popup) {
-      const over = popup.getBoundingClientRect().right - (window.innerWidth - 8)
-      if (over > 0) popup.style.left = `${Math.max(8, parseFloat(popup.style.left) - over)}px`
-    }
+    fit()
     if (searchable) search?.focus()
     reveal()
   }
@@ -228,18 +244,19 @@
     if (listbox) listbox.scrollTop = 0
   }
 
-  // Outside the control: a press anywhere else closes the list; a resize or a scroll of the page or
-  // of any parent closes it too, because the list is placed from where the button was.
+  // Outside the control: a press anywhere else closes the list. A scroll of the page or of any
+  // parent, or a resize, does not: the list follows the button (a touchpad that is still gliding
+  // after the click sends scrolls at once), and goes only when the button has left the view.
   $effect(() => {
     if (!open) return
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !root.contains(event.target)) hide(false)
     }
     const scrolled = (event: Event) => {
-      if (event.target instanceof Node && popup?.contains(event.target)) return
-      hide(false)
+      if (event.target instanceof Node && popup?.contains(event.target)) return // the list's own
+      void follow()
     }
-    const resized = () => hide(false)
+    const resized = () => void follow()
     document.addEventListener('pointerdown', outside, true)
     window.addEventListener('scroll', scrolled, true)
     window.addEventListener('resize', resized)
@@ -289,7 +306,11 @@
       onmousedown={(e) => {
         if (e.target !== search) e.preventDefault() // the button keeps the focus
       }}
-      onclick={(e) => e.preventDefault() /* a label around the control must not click the button again */}
+      onclick={(e) => {
+        // a label around the control must not click the button again; but the search box's own
+        // "x" acts in the default handler of its click
+        if (e.target !== search) e.preventDefault()
+      }}
     >
       {#if searchable}
         <input
@@ -310,16 +331,7 @@
         />
       {/if}
       <div bind:this={listbox} class="list" id={listId} role="listbox" aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : id}>
-        {#each sections as section (section.label ?? '')}
-          {#if section.label !== undefined}
-            <div role="group" aria-label={section.label}>
-              <div class="heading" aria-hidden="true">{section.label}</div>
-              {@render rows(section.rows)}
-            </div>
-          {:else}
-            {@render rows(section.rows)}
-          {/if}
-        {/each}
+        {@render rows(flat)}
       </div>
       {#if searchable && flat.length === 0}<p class="empty" role="status">No match</p>{/if}
     </div>
@@ -420,12 +432,6 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     position: relative;
-  }
-  .heading {
-    padding: var(--space-2) var(--space-3) var(--space-1);
-    color: var(--ink-2);
-    font-size: 0.85rem;
-    font-weight: 600;
   }
   .option {
     display: flex;

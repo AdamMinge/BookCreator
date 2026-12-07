@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import type { SelectGroup, SelectOption } from '../lib/types'
+import type { SelectOption } from '../lib/types'
 import LanguageSelect from './LanguageSelect.svelte'
 import Select from './Select.svelte'
 
@@ -14,7 +14,7 @@ const FRUIT: SelectOption[] = [
   { value: 'blueberry', label: 'Blueberry' },
 ]
 
-function show(props: Partial<{ value: string; options: SelectOption[]; groups: SelectGroup[]; onchange: (v: string) => void; searchable: boolean; disabled: boolean; placeholder: string }> = {}) {
+function show(props: Partial<{ value: string; options: SelectOption[]; onchange: (v: string) => void; searchable: boolean; disabled: boolean; placeholder: string }> = {}) {
   render(
     // a label outside the control, the way every field names it
     Select,
@@ -146,16 +146,84 @@ describe('Select', () => {
     expect(onchange).not.toHaveBeenCalled()
   })
 
-  it('closes when the window is resized or something scrolls', async () => {
+  const rectAt = (top: number, height = 40, left = 20, width = 200) => ({
+    x: left, y: top, left, top, right: left + width, bottom: top + height, width, height, toJSON: () => ({}),
+  })
+
+  it('does not close on a scroll that comes right after the click (a kinetic touchpad is still scrolling)', async () => {
     const trigger = show()
     await userEvent.click(trigger)
-    await fireEvent.scroll(screen.getByRole('listbox')) // its own scrolling keeps it open
+    await fireEvent.scroll(document.body)
+    await fireEvent.scroll(document.documentElement)
+    await fireEvent.scroll(window)
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('listbox')).toBeVisible()
+    await fireEvent.scroll(screen.getByRole('listbox')) // its own scrolling too
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('follows its button when something scrolls or the window is resized', async () => {
+    const trigger = show()
+    const spy = vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(rectAt(100))
+    await userEvent.click(trigger)
+    const popup = screen.getByRole('listbox').closest('.popup') as HTMLElement
+    expect(popup.style.top).toBe('144px')
+    spy.mockReturnValue(rectAt(60))
+    await fireEvent.scroll(document.body)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(popup.style.top).toBe('104px')
+    spy.mockReturnValue(rectAt(60, 40, 50))
+    await fireEvent.resize(window)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    expect(popup.style.left).toBe('50px')
+  })
+
+  it('closes only when its button has scrolled fully out of the window', async () => {
+    const trigger = show()
+    const spy = vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(rectAt(100))
+    await userEvent.click(trigger)
+    spy.mockReturnValue(rectAt(-30)) // its bottom edge is still in view (10 px)
+    await fireEvent.scroll(document.body)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    spy.mockReturnValue(rectAt(-100)) // gone above the window
     await fireEvent.scroll(document.body)
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
+    spy.mockReturnValue(rectAt(100))
     await userEvent.click(trigger)
-    await fireEvent.resize(window)
+    spy.mockReturnValue(rectAt(window.innerHeight + 10)) // gone below it
+    await fireEvent.scroll(document.body)
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('closes when its button has scrolled out of a scrolling parent that clips it', async () => {
+    const { container } = render(Select, { id: 'fruit', value: 'apple', options: FRUIT })
+    const scroller = document.createElement('div')
+    scroller.style.overflow = 'auto'
+    container.append(scroller)
+    scroller.append(...Array.from(container.children).filter((c) => c !== scroller))
+    const trigger = screen.getByRole('combobox')
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(rectAt(200, 300))
+    const spy = vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(rectAt(250))
+    await userEvent.click(trigger)
+    spy.mockReturnValue(rectAt(100)) // above the parent's top edge: clipped, though inside the window
+    await fireEvent.scroll(scroller)
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('the clear button of the search box clears it, and a click in the list does not reach a label around the control', async () => {
+    const trigger = show({ searchable: true })
+    await userEvent.click(trigger)
+    const search = screen.getByRole('searchbox')
+    await userEvent.type(search, 'ban')
+    // the box's own "x" acts in the default handler of its click, so the click must not be prevented
+    expect(await fireEvent.click(search)).toBe(true)
+    // anywhere else in the list it is (a wrapping <label> would click the button again)
+    expect(await fireEvent.click(screen.getByRole('listbox'))).toBe(false)
+  })
+
+  it('has no groups API: no caller needs one', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/components/Select.svelte'), 'utf8')
+    expect(source).not.toMatch(/groups|SelectGroup/)
   })
 
   it('has role combobox, aria-controls to a listbox, aria-activedescendant on the highlighted option, aria-selected on the chosen one', async () => {
@@ -207,17 +275,16 @@ describe('Select', () => {
     expect(onchange).toHaveBeenCalledWith('cherry')
   })
 
-  it('lists groups under their titles, and skips disabled options', async () => {
-    const groups: SelectGroup[] = [
-      { label: 'Fresh', options: [{ value: 'apple', label: 'Apple' }, { value: 'pear', label: 'Pear', disabled: true }] },
-      { label: 'Dried', options: [{ value: 'fig', label: 'Fig' }] },
+  it('skips disabled options with the keys, and cannot choose one', async () => {
+    const options: SelectOption[] = [
+      { value: 'apple', label: 'Apple' },
+      { value: 'pear', label: 'Pear', disabled: true },
+      { value: 'fig', label: 'Fig' },
     ]
     const onchange = vi.fn()
-    const trigger = show({ options: [], groups, onchange })
+    const trigger = show({ options, onchange })
     trigger.focus()
     await userEvent.keyboard('{Enter}')
-    expect(screen.getByRole('group', { name: 'Fresh' })).toBeInTheDocument()
-    expect(screen.getByRole('group', { name: 'Dried' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Pear' })).toHaveAttribute('aria-disabled', 'true')
     await userEvent.keyboard('{ArrowDown}{Enter}') // Apple -> past the disabled Pear -> Fig
     expect(onchange).toHaveBeenCalledWith('fig')

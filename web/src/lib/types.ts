@@ -630,8 +630,3 @@ export interface SelectOption {
   disabled?: boolean
 }
 
-/** A titled run of choices in a `Select` (what `<optgroup>` was). */
-export interface SelectGroup {
-  label: string
-  options: SelectOption[]
-}
