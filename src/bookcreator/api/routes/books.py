@@ -28,6 +28,7 @@ from bookcreator.settings.prefs import new_book_spec, slugify
 router = APIRouter()
 
 _MAX_ID = 64
+GENRE_MAX = 60  # characters of a genre the author types; the book itself does not limit it
 
 
 class NewBookBody(BaseModel):
@@ -40,7 +41,8 @@ class NewBookBody(BaseModel):
     language: str | None = Field(default=None, min_length=1)
     audience: str | None = None
     content_pages: PositiveInt | None = None
-    genre: str | None = None  # a genre id of `story.genres.GENRES`, or the author's own words
+    # a genre id of `story.genres.GENRES`, or the author's own words
+    genre: str | None = Field(default=None, max_length=GENRE_MAX)
 
 
 def book_payload(book: OpenBook) -> dict[str, Any]:
@@ -153,7 +155,7 @@ class SettingsBody(BaseModel):
     page_size: str | None = None
     dedication: str | None = None
     end_text: str | None = None
-    genre: str | None = None  # the story's genre (`spec.story.genre`)
+    genre: str | None = Field(default=None, max_length=GENRE_MAX)  # the story's genre (`spec.story.genre`)
     typography: dict[str, Any] | None = None  # merged into the book's text settings
     generation: dict[str, Any] | None = None  # merged into the book's generation settings
 

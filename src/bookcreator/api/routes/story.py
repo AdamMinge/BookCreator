@@ -5,15 +5,21 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from bookcreator.api.deps import get_book, get_ctx, service_errors, writable_book
-from bookcreator.api.routes.books import book_payload
+from bookcreator.api.routes.books import GENRE_MAX, book_payload
 from bookcreator.context import AppContext
 from bookcreator.core.models import StoryDraft, StoryInputs
 from bookcreator.services import OpenBook, story
 
 router = APIRouter()
+
+
+class StoryInputsBody(StoryInputs):
+    """The story inputs as sent: a genre the author typed is at most `GENRE_MAX` characters."""
+
+    genre: str = Field(default="", max_length=GENRE_MAX)
 
 
 class RevisionBody(BaseModel):
@@ -38,10 +44,11 @@ def story_revisions(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[st
 
 @router.put("/books/{book_id}/story-inputs")
 def save_story_inputs(
-    book_id: str, body: StoryInputs, ctx: AppContext = Depends(get_ctx)
+    book_id: str, body: StoryInputsBody, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
     book = writable_book(ctx, book_id)
-    story.update_story_inputs(book, body)
+    # as the book's own model; only what was sent is "set", so a missing genre is kept
+    story.update_story_inputs(book, StoryInputs(**body.model_dump(exclude_unset=True)))
     return book_payload(book)
 
 

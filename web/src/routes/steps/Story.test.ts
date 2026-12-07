@@ -233,6 +233,16 @@ describe('Story', () => {
     expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent(/Working on the story/)
   })
 
+  it('says which part of the story is being written', async () => {
+    vi.mocked(api.get).mockResolvedValue(view())
+    const { rerender } = render(Story, { bookId: 'moon-rabbit', book: book(), runs: [run('running')], onbook: vi.fn() })
+    const status = await screen.findByRole('status', { name: 'Story progress' })
+    expect(status).toHaveTextContent(/Working on the story/)
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { progress: { part: 2, parts: 4 } })], onbook: vi.fn() })
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Writing part 2 of 4…')
+    expect(screen.getByRole('status', { name: 'Story progress' })).not.toHaveTextContent(/Working on the story/)
+  })
+
   it('matches runs by target, not by label', async () => {
     show({ runs: [run('running', { label: 'Pages', target: 'plan' })] })
     expect(await screen.findByRole('textbox', { name: 'Narration, beat 1' })).toBeEnabled()

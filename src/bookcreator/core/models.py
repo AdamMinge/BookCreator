@@ -233,10 +233,22 @@ class OutlineBeat(_Model):
     summary: str
 
 
+class Setup(_Model):
+    """Something planted early in the story (`setup_beat`) that pays off later (`payoff_beat`)."""
+
+    setup_beat: str
+    payoff_beat: str
+    what: str
+
+
 class Outline(_Model):
     title_suggestion: str
     beats: list[OutlineBeat]
     continuity: list[str]
+    # The story's shape, for the writer; empty in outlines made before they were asked for.
+    premise_line: str = ""  # one sentence: who wants what, what stands in the way, what is at stake
+    arc: list[str] = Field(default_factory=list)  # want, obstacle, stakes, turning points, change, subplot
+    setups: list[Setup] = Field(default_factory=list)
 
 
 class Beat(_Model):

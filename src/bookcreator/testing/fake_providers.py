@@ -27,6 +27,14 @@ def _json_after(marker: str, text: str) -> Any:
     return value
 
 
+# Sentences that make a fake picture-book page as long as the writer was asked for.
+_FILLER = [
+    "The sun is warm and the grass is soft.",
+    "A small breeze carries the smell of flowers.",
+    "Everyone laughs, and the day goes on.",
+]
+
+
 class FakeStoryLLM:
     """A text backend that writes a small, valid story from what the prompts say."""
 
@@ -37,7 +45,7 @@ class FakeStoryLLM:
         self.calls.append((system, user))
         if "Plan the outline of this book" in user:
             return self._outline(user)
-        if "Write the story script" in user:
+        if "of the story script for this book" in user:
             return self._story(user)
         if "Plan the pages of this book" in user:
             return self._pages(user)
@@ -66,22 +74,40 @@ class FakeStoryLLM:
         return json.dumps(
             {
                 "title_suggestion": "A Test Story",
+                "premise_line": "Two friends want a perfect day out, but the weather has other plans.",
+                "arc": ["Want: a perfect day out", "Obstacle: the weather", "Stakes: their friendship",
+                        "Change: they learn to laugh at the rain"],
                 "beats": [{"id": f"b{n}", "summary": f"Part {n} of the test story"} for n in range(1, count + 1)],
                 "continuity": ["It is a sunny day"],
             }
         )
 
     def _story(self, user: str) -> str:
-        outline = _json_after("Outline:", user)
+        """The beats a part of the story asks for (`- b5 (45–65 words): ...`). A picture book's
+        narration is padded to the beat's lowest length, so it is not sent back; a comic's is not
+        (a caption is short), and its second answer is taken."""
+        wanted = re.findall(r"^- ([a-z0-9-]+) \((?:(\d+)–\d+ words|no text)\): ", user, re.M)
+        comic = "(kind: comic)" in user
         cast = self._characters(user)
         beats = []
-        for n, beat in enumerate(outline["beats"], start=1):
+        for index, (beat_id, low) in enumerate(wanted, start=1):
+            number = re.search(r"\d+", beat_id)
+            n = int(number.group()) if number else index
             who = [{"character_id": cid, "outfit": outfit} for cid, outfit in cast[:2]]
+            lines = [{"speaker": cast[0][0], "text": f"Hello from page {n}!"}] if cast else []
+            narration = f"This is page {n} of the test story."
+            words = len(narration.split()) + sum(len(line["text"].split()) for line in lines)
+            filler = 0
+            while not comic and low and words < int(low):
+                sentence = _FILLER[filler % len(_FILLER)]
+                narration += " " + sentence
+                words += len(sentence.split())
+                filler += 1
             beats.append(
                 {
-                    "id": beat["id"],
-                    "narration": f"This is page {n} of the test story.",
-                    "lines": [{"speaker": cast[0][0], "text": f"Hello from page {n}!"}] if cast else [],
+                    "id": beat_id,
+                    "narration": narration,
+                    "lines": lines,
                     "action": f"the characters do something fun, part {n}",
                     "location": "a sunny meadow",
                     "time": "day",

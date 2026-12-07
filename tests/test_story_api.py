@@ -184,11 +184,15 @@ OUTLINE_REPLY = json.dumps(
 )
 
 
+# Enough words that a beat is not sent back for being short (a page of the test book asks for 44-67).
+PAD = " " + " ".join(["word"] * 44)
+
+
 def story_reply(narration="N", extra=None):
     beats = [
         {
             "id": f"b{i}",
-            "narration": f"{narration}{i}",
+            "narration": f"{narration}{i}{PAD}",
             "lines": [{"speaker": "max", "text": "hello"}],
             "action": "a boy walks",
             "location": "moon",
@@ -249,7 +253,7 @@ def test_outline_and_story_are_jobs_that_land_as_new_revisions(client, ctx, llm,
     client.post(url(book_id, "story/write"))
     wait(ctx, book_id)
     written = client.get(url(book_id, "story")).json()
-    assert [b["narration"] for b in written["draft"]["beats"]] == ["N1", "N2", "N3"]
+    assert [b["narration"] for b in written["draft"]["beats"]] == [f"N{i}{PAD}" for i in (1, 2, 3)]
     assert [c["id"] for c in written["suggested_characters"]] == ["pip"]
     assert len(written["revisions"]) == 2  # the outline-only draft is kept
     assert written["book"]["state"]["current"]["story"] == written["revision"]
@@ -342,7 +346,7 @@ def test_regenerate_keeps_old_revision_restorable(client, ctx, llm, book_id):
     client.post(url(book_id, "story/write"))
     wait(ctx, book_id)
     view = client.get(url(book_id, "story")).json()
-    assert view["draft"]["beats"][0]["narration"] == "Second draft 1"
+    assert view["draft"]["beats"][0]["narration"] == f"Second draft 1{PAD}"
     assert [r["rev"] for r in view["revisions"]][-1] == first  # newest first; the old one is still listed
     assert [r["current"] for r in view["revisions"]] == [True, False]
     assert client.get(url(book_id, "story/revisions")).json()["revisions"] == view["revisions"]
@@ -756,7 +760,7 @@ def test_a_written_story_reaches_the_page_text(client, ctx, llm, book_id):
     llm.replies.append(story_reply(narration="Fresh "))
     client.post(url(book_id, "story/write"))
     wait(ctx, book_id)
-    assert [text[0] for text in panel_texts(client, book_id)] == ["Fresh 1", "Fresh 2", "Fresh 3"]
+    assert [text[0] for text in panel_texts(client, book_id)] == [f"Fresh {i}{PAD}" for i in (1, 2, 3)]
     assert [text[1] for text in panel_texts(client, book_id)] == [["hello"]] * 3
     assert len(store.list_revisions("plan")) == 2
 
@@ -831,3 +835,43 @@ def test_an_old_plan_with_a_speaker_outside_the_picture_is_flagged_but_not_block
     assert client.post(url(book_id, "plan/approve")).status_code == 200
     assert store.state.current["plan"] == client.get(url(book_id, "plan")).json()["revision"]
     assert client.get(url(book_id, "plan")).json()["approval"]["status"] == "approved"
+
+
+class PartsLLM(ScriptedLLM):
+    """Writes whatever part of the story it is asked for, and notes the story run's progress as
+    the job list shows it at each request."""
+
+    def __init__(self, ctx, book_id):
+        super().__init__([])
+        self.ctx, self.book_id, self.progress = ctx, book_id, []
+
+    def complete(self, system, user):
+        self.calls.append((system, user))
+        runs = self.ctx.open_books[self.book_id].queue.snapshot()["runs"]
+        self.progress.append(next(r["progress"] for r in runs if r["target"] == "story" and r["state"] == "running"))
+        wanted = json.loads(user.split("with exactly the beats ")[1].split(" in this order")[0])
+        beats = [
+            {"id": i, "narration": " ".join(["word"] * 20), "lines": [], "action": "a boy walks",
+             "cast": [{"character_id": "max"}]}
+            for i in wanted
+        ]
+        return json.dumps({"beats": beats})
+
+
+def test_the_story_run_reports_the_part_it_is_writing(client, ctx, book_id):
+    seed(ctx, book_id, story=draft(6), plan=False)  # six beats: a part of four, then a part of two
+    parts = PartsLLM(ctx, book_id)
+    ctx.text_factory = lambda spec, secrets: parts
+    started = client.post(url(book_id, "story/write")).json()
+    wait(ctx, book_id)
+    assert parts.progress == [{"part": 1, "parts": 2}, {"part": 2, "parts": 2}]
+    assert len(parts.calls) == 2
+    run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
+    assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2}
+    assert len(client.get(url(book_id, "story")).json()["draft"]["beats"]) == 6
+    # an outline run does not report parts
+    ctx.text_factory = lambda spec, secrets: ScriptedLLM([OUTLINE_REPLY])
+    outlined = client.post(url(book_id, "story/outline")).json()
+    wait(ctx, book_id)
+    run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == outlined["run_id"])
+    assert run["progress"] is None

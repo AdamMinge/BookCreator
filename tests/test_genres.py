@@ -114,11 +114,19 @@ def test_no_genre_gets_the_childrens_guide_for_children_and_a_general_one_for_ad
 
 
 def test_horror_for_young_readers_is_spooky_and_never_gory():
-    for band in ("2-4", "5-7"):
+    for band in ("2-4", "5-7", "8-10"):
         guide = story_guide("horror", band).lower()
         assert "spooky" in guide
         assert "gore" not in guide
     assert story_guide("horror", "adult") != story_guide("horror", "5-7")
+    assert genre_guide("horror", "11-13") == genre_guide("horror")  # older readers get the real genre
+
+
+def test_the_whole_guide_ends_by_letting_the_audience_win():
+    for band in ("2-4", "adult"):
+        assert story_guide("fairy-tale", band).splitlines()[-1] == (
+            "If the genre and the audience conflict, the audience wins."
+        )
 
 
 def test_the_whole_guide_carries_the_genre_and_the_audience():
@@ -196,3 +204,15 @@ def test_the_settings_save_the_genre_and_the_story_step_keeps_it(client, ctx):
     client.put(f"/api/books/{book_id}/story-inputs", json={"premise": "A cow on Mars"})
     story = ctx.open_books[book_id].store.spec.story
     assert (story.premise, story.genre) == ("A cow on Mars", "Space western")
+
+
+def test_a_genre_is_at_most_sixty_characters_wherever_it_is_sent(client, ctx):
+    long = "x" * 61
+    assert client.post("/api/books", json={**NEW_BOOK, "genre": long}).status_code == 422
+    book_id = client.post("/api/books", json={**NEW_BOOK, "genre": "y" * 60}).json()["book_id"]
+    assert client.put(f"/api/books/{book_id}/settings", json={"genre": long}).status_code == 422
+    assert client.put(f"/api/books/{book_id}/story-inputs", json={"premise": "p", "genre": long}).status_code == 422
+    assert ctx.open_books[book_id].store.spec.story.genre == "y" * 60
+    sent = client.put(f"/api/books/{book_id}/story-inputs", json={"premise": "p", "genre": "drama"})
+    assert sent.status_code == 200, sent.text
+    assert ctx.open_books[book_id].store.spec.story.genre == "drama"

@@ -14,12 +14,18 @@ from bookcreator.core.models import (
 )
 from bookcreator.core.validate import speaker_problems, validate_plan
 from bookcreator.settings.prefs import Preferences, new_book_spec
+from bookcreator.story.capacity import page_word_capacity, panel_bubble_budget
 from bookcreator.story.planner import (
+    CHUNK_BEATS,
+    DIALOGUE_LINES,
+    LINE_BREAK_WORDS,
     PlanningError,
     ask_json,
+    chunk_beats,
     generate_outline,
     plan_pages,
     suggest_missing_characters,
+    word_targets,
     write_story,
     write_story_with_suggestions,
 )
@@ -86,11 +92,15 @@ def pages_reply(panels_per_page, extra_cast=("max",), cover=True, back=False):
     return reply
 
 
+# Enough words that a beat is not sent back for being short (a page of the test books asks for 44-67).
+PAD = " " + " ".join(["word"] * 44)
+
+
 def story_reply(n, speaker="max", extra=None):
     beats = [
         {
             "id": f"b{i + 1}",
-            "narration": f"N{i + 1}",
+            "narration": f"N{i + 1}{PAD}",
             "lines": [{"speaker": speaker, "text": "hello"}],
             "action": "a boy walks",
             "location": "moon",
@@ -361,7 +371,7 @@ def spec_with_places(tmp_path, pages=3):
 def tagged_story(*per_beat, speaker="max"):
     beats = [
         {
-            "id": f"b{i + 1}", "narration": f"N{i + 1}", "lines": [], "action": "a boy walks",
+            "id": f"b{i + 1}", "narration": f"N{i + 1}{PAD}", "lines": [], "action": "a boy walks",
             "location": "somewhere", "cast": [{"character_id": speaker}], "places": list(tags),
         }
         for i, tags in enumerate(per_beat)
@@ -590,3 +600,238 @@ def test_old_plan_with_invisible_speaker_still_validates(tmp_path):
     plan.illustrations[0].cast = []
     assert len(speaker_problems(plan)) == 2
     assert validate_plan(spec, draft, plan) == []
+
+
+# ------------------------------------------------- structured outlines (story writing design §2)
+
+
+def test_outline_prompt_asks_for_a_real_shape(tmp_path):
+    llm = ScriptedLLM([OUTLINE])
+    generate_outline(make_spec(tmp_path), llm)
+    user = llm.calls[0][1]
+    for needle in ("`premise_line`", '"Want: ..."', '"Obstacle: ..."', '"Stakes: ..."', "turning points",
+                   "`setups`", "pay off later", '"setup_beat"', '"payoff_beat"', '"Change: ..."', "never naive"):
+        assert needle in user, needle
+    assert '"Subplot: ..."' not in user  # 12 pages: no room for a subplot
+
+
+def test_a_longer_book_gets_a_subplot(tmp_path):
+    for spec, wanted in (
+        (make_spec(tmp_path, pages=15), False),
+        (make_spec(tmp_path, pages=16), True),
+        (make_spec(tmp_path, format_id="a4-comic", pages=11), False),  # 11 to 44 beats: about 27
+        (make_spec(tmp_path, format_id="a4-comic", pages=12), True),  # 12 to 48 beats: about 30
+    ):
+        llm = ScriptedLLM([OUTLINE])
+        generate_outline(spec, llm)
+        assert ('"Subplot: ..."' in llm.calls[0][1]) is wanted, (spec.format.kind, spec.content_pages)
+
+
+def test_the_outline_keeps_its_shape_and_drops_setups_that_do_not_fit(tmp_path):
+    reply = json.dumps({
+        "title_suggestion": "T", "premise_line": "Max wants the moon.", "arc": ["Want: the moon", "Change: patience"],
+        "setups": [
+            {"setup_beat": "b1", "payoff_beat": "b3", "what": "a red balloon"},
+            {"setup_beat": "b3", "payoff_beat": "b1", "what": "backwards"},
+            {"setup_beat": "b1", "payoff_beat": "b9", "what": "no such beat"},
+            "not a setup",
+        ],
+        "beats": [{"id": f"b{i}", "summary": "s"} for i in (1, 2, 3)], "continuity": [],
+        "subplot": "a key a smaller model added",
+    })
+    outline = generate_outline(make_spec(tmp_path), ScriptedLLM([reply]))
+    assert outline.premise_line == "Max wants the moon."
+    assert outline.arc == ["Want: the moon", "Change: patience"]
+    assert [(s.setup_beat, s.payoff_beat, s.what) for s in outline.setups] == [("b1", "b3", "a red balloon")]
+
+
+def test_an_outline_saved_before_its_shape_was_asked_for_loads():
+    old = {"title_suggestion": "T", "beats": [{"id": "b1", "summary": "s"}], "continuity": []}
+    outline = Outline.model_validate(old)
+    assert (outline.premise_line, outline.arc, outline.setups) == ("", [], [])
+    StoryDraft.model_validate({"outline": old, "beats": []})
+
+
+# --------------------------------------------------------------- genre and audience
+
+
+def test_the_writer_is_an_author_of_the_books_genre_for_its_readers(tmp_path):
+    spec = make_spec(tmp_path, age_range=(30, 60))
+    spec.story.genre = "horror"
+    llm = ScriptedLLM([OUTLINE, story_reply(1)])
+    generate_outline(spec, llm)
+    write_story(spec, make_draft(1).outline, llm)
+    for system, user in llm.calls:
+        assert "an author of horror for adults" in system
+        assert "children" not in system.lower() and "editor" not in system
+        assert "Genre: Horror / spooky" in user
+        assert "If the genre and the audience conflict, the audience wins." in user
+
+    young = make_spec(tmp_path, age_range=(4, 6))
+    young.story.genre = "horror"
+    llm = ScriptedLLM([OUTLINE])
+    generate_outline(young, llm)
+    system, user = llm.calls[0]
+    assert "an author of spooky stories for children aged 5 to 7" in system
+    assert "spooky" in user and "dread" not in user  # the audience wins over the genre
+
+
+# ------------------------------------------------------- chunked writing with word targets
+
+
+def beats_reply(ids, words=45, speaker="max", lines=1):
+    """A valid answer for these beat ids, each `words` words long (narration and lines together)."""
+    beats = []
+    for beat_id in ids:
+        said = [{"speaker": speaker, "text": "hello"}] * lines
+        narration = " ".join([f"{beat_id}-text"] + ["word"] * (words - 1 - lines))
+        beats.append({"id": beat_id, "narration": narration, "lines": said, "action": "a boy walks",
+                      "location": "moon", "cast": [{"character_id": "max"}]})
+    return json.dumps({"beats": beats})
+
+
+def ids(a, b):
+    return [f"b{i}" for i in range(a, b + 1)]
+
+
+def test_a_twelve_beat_picture_book_is_written_in_three_parts_of_four(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(12).outline
+    llm = ScriptedLLM([beats_reply(ids(1, 4)), beats_reply(ids(5, 8)), beats_reply(ids(9, 12))])
+    seen = []
+    draft = write_story_with_suggestions(spec, outline, llm, progress=lambda n, m: seen.append((n, m))).draft
+    assert [b.id for b in draft.beats] == ids(1, 12)
+    assert len(llm.calls) == 3 and seen == [(1, 3), (2, 3), (3, 3)]
+    assert CHUNK_BEATS == 4 and chunk_beats(spec) == 4
+    for part, (first, last) in enumerate(((1, 4), (5, 8), (9, 12)), start=1):
+        user = llm.calls[part - 1][1]
+        assert f"Write part {part} of 3 of the story script" in user
+        assert f'exactly the beats {json.dumps(ids(first, last))}' in user
+    second = llm.calls[1][1]
+    so_far = second.split("The story so far, in short:")[1].split("The last beat written")[0]
+    assert [line.split(":")[0] for line in so_far.strip().splitlines()] == ["- b1", "- b2", "- b3", "- b4"]
+    assert "The last beat written (b4), in full:\nNarration: b4-text word" in second
+    assert "max: hello" in second.split("The last beat written")[1]
+    assert "The story so far" not in llm.calls[0][1]
+
+
+def test_a_rule_error_in_one_part_resends_only_that_part(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(12).outline
+    llm = ScriptedLLM([
+        beats_reply(ids(1, 4)), beats_reply(ids(5, 8)),
+        beats_reply(ids(9, 12), speaker="ghost"), beats_reply(ids(9, 12)),
+    ])
+    draft = write_story(spec, outline, llm)
+    assert [b.id for b in draft.beats] == ids(1, 12)
+    assert len(llm.calls) == 4
+    resent = llm.calls[3][1]
+    assert "Write part 3 of 3" in resent and "rejected" in resent and "ghost" in resent
+
+
+def test_a_part_with_wrong_ids_is_refused(tmp_path):
+    spec = make_spec(tmp_path)
+    llm = ScriptedLLM([beats_reply(["b1", "b3"]), beats_reply(ids(1, 2))])
+    draft = write_story(spec, make_draft(2).outline, llm)
+    assert [b.id for b in draft.beats] == ["b1", "b2"]
+    assert "exactly the ids ['b1', 'b2']" in llm.calls[1][1]
+
+
+def test_every_beat_is_asked_for_its_word_range(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(12).outline
+    targets = word_targets(spec, outline)
+    low, high = targets["b1"]
+    assert set(targets) == set(ids(1, 12)) and all(t == (low, high) for t in targets.values())
+    llm = ScriptedLLM([beats_reply(ids(1, 4)), beats_reply(ids(5, 8)), beats_reply(ids(9, 12))])
+    write_story(spec, outline, llm)
+    for beat_id in ids(1, 4):
+        assert f"- {beat_id} ({low}–{high} words): s" in llm.calls[0][1]
+
+
+def test_a_picture_book_page_aims_for_most_of_its_text_box_less_room_for_dialogue(tmp_path):
+    spec = make_spec(tmp_path)
+    capacity = page_word_capacity(spec, spec.format.templates[0])
+    room = capacity - DIALOGUE_LINES * LINE_BREAK_WORDS
+    assert word_targets(spec, make_draft(12).outline)["b1"] == (round(room * 0.6), round(room * 0.9))
+    # twice the beats: each has half a page
+    half = capacity / 2 - DIALOGUE_LINES * LINE_BREAK_WORDS
+    assert word_targets(spec, make_draft(24).outline)["b1"] == (round(half * 0.6), round(half * 0.9))
+    # a tiny text box still asks for 15 words
+    spec.format.typography.body_pt = 40
+    assert word_targets(spec, make_draft(12).outline)["b1"] == (15, 15)
+
+
+def test_a_comic_beat_aims_for_its_panels_bubbles_not_the_panels_whole_capacity(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=4)
+    assert chunk_beats(spec) == 3
+    one_panel = word_targets(spec, make_draft(4).outline)["b1"]  # one beat per page: comic_1
+    bubbles, _words = panel_bubble_budget(spec, "comic_1", 0)
+    ceiling = min(bubbles * 25, page_word_capacity(spec, "comic_1", 0))
+    assert one_panel == (round(ceiling * 0.6), round(ceiling * 0.9))
+    assert ceiling < page_word_capacity(spec, "comic_1", 0)  # the bubbles, not the whole panel
+    four = word_targets(spec, make_draft(16).outline)["b1"]  # four beats per page: comic_4
+    smallest = min(min(panel_bubble_budget(spec, "comic_4", i)[0] * 25, page_word_capacity(spec, "comic_4", i))
+                   for i in range(4))
+    assert four == (round(smallest * 0.6), round(smallest * 0.9)) and four[1] < one_panel[1]
+
+
+def test_a_short_beat_is_sent_back_once_and_a_second_short_answer_is_kept(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(4).outline
+    low, high = word_targets(spec, outline)["b4"]
+    short = json.loads(beats_reply(ids(1, 4)))
+    short["beats"][3]["narration"] = "Only a few words here, eleven in all, far too short."
+    short = json.dumps(short)
+    llm = ScriptedLLM([short, short])
+    draft = write_story(spec, outline, llm)
+    assert len(llm.calls) == 2
+    assert f"beat b4 is 12 words; aim for {low}–{high}" in llm.calls[1][1]
+    assert "beat b1" not in llm.calls[1][1].split("wrong length:")[1].split("\n")[0]
+    assert "Only a few words here" in llm.calls[1][1]  # the answer to lengthen is shown
+    assert draft.beats[3].narration.startswith("Only a few words")
+
+
+def test_a_beat_too_long_for_its_page_is_sent_back_and_the_better_answer_kept(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(1).outline
+    capacity = page_word_capacity(spec, spec.format.templates[0])
+    llm = ScriptedLLM([beats_reply(["b1"], words=capacity), beats_reply(["b1"], words=50)])
+    draft = write_story(spec, outline, llm)
+    assert len(llm.calls) == 2 and f"beat b1 is {capacity} words" in llm.calls[1][1]
+    assert len(draft.beats[0].narration.split()) == 49
+
+
+def test_a_failed_length_retry_keeps_the_first_answer(tmp_path):
+    spec = make_spec(tmp_path)
+    first = beats_reply(["b1"], words=5)
+    llm = ScriptedLLM([first, "not json", "still not json"])
+    draft = write_story(spec, make_draft(1).outline, llm)
+    assert len(llm.calls) == 3 and draft.beats[0].narration == json.loads(first)["beats"][0]["narration"]
+
+
+def test_picture_book_prompt_welcomes_dialogue_and_natural_language(tmp_path):
+    spec = make_spec(tmp_path, language="pl")
+    llm = ScriptedLLM([beats_reply(["b1"])])
+    write_story(spec, make_draft(1).outline, llm)
+    user = llm.calls[0][1]
+    assert "sparingly" not in user
+    assert "Where the moment is a conversation, let the characters talk in `lines`" in user
+    assert "Write natural, idiomatic Polish (pl)" in user and "sounds translated" in user
+    assert "own voice" in user
+
+
+def test_comic_prompt_asks_for_conversations_within_the_bubble_budget(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    spec.characters[0].personality = "grumpy but kind"
+    outline = make_draft(4).outline  # four beats on one page: comic_4
+    bubbles, words = min((panel_bubble_budget(spec, "comic_4", i) for i in range(4)))
+    llm = ScriptedLLM([beats_reply(ids(1, 3), words=30), beats_reply(["b4"], words=30)])
+    write_story(spec, outline, llm)
+    assert len(llm.calls) == 2  # parts of three beats
+    user = llm.calls[0][1]
+    assert "a conversation of several `lines`" in user
+    assert f"a panel holds at most {bubbles} speech bubbles" in user
+    assert f"A speech bubble holds at most {words} words" in user
+    assert "interruptions" in user and "own voice" in user
+    assert "voice: their own way of talking, from who they are (personality: grumpy but kind)" in user

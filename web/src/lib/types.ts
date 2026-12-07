@@ -309,6 +309,8 @@ export interface JobRun {
   ended_at?: string | null
   /** Bumped on every change; a higher one is newer news. */
   seq?: number
+  /** A text run written in parts (the story): the part it is on, and how many there are. */
+  progress?: { part: number; parts: number } | null
 }
 
 export type ItemState = 'pending' | 'running' | 'complete' | 'failed' | 'unknown' | 'cancelled'
@@ -420,7 +422,15 @@ export interface StoryBeat {
 }
 
 export interface StoryDraft {
-  outline: { title_suggestion: string; beats: { id: string; summary: string }[]; continuity: string[] }
+  outline: {
+    title_suggestion: string
+    beats: { id: string; summary: string }[]
+    continuity: string[]
+    // the story's shape; missing in outlines made before it was asked for
+    premise_line?: string
+    arc?: string[]
+    setups?: { setup_beat: string; payoff_beat: string; what: string }[]
+  }
   beats: StoryBeat[]
   suggested_characters: Character[]
 }

@@ -6,6 +6,11 @@ Every step asks for JSON and checks the answer. A rejected answer is sent back w
 Rules the prompts state: story text is in the book's language; `action`, `location` and
 illustration descriptions are always English; only declared character ids are used; artwork has
 no text; covers, title page and dedication are not content pages.
+
+The writer is told the book's genre and readers (`story.genres`). The outline has a shape (a want,
+an obstacle, stakes, turning points, setups that pay off, a character who changes). The story is
+written a few beats at a time (`CHUNK_BEATS`), so each request stays small enough for a local
+model; each beat has a length in words that its page or panel can hold (`word_targets`).
 """
 
 from __future__ import annotations
@@ -31,11 +36,14 @@ from bookcreator.core.models import (
     Page,
     PagePlan,
     Panel,
+    Setup,
     StoryDraft,
 )
 from bookcreator.core.validate import story_problems, validate_plan
 from bookcreator.images.prompts import what_it_is
-from bookcreator.text.base import TextBackend
+from bookcreator.story.capacity import MAX_BUBBLE_WORDS, page_word_capacity, panel_bubble_budget
+from bookcreator.story.genres import audience_band, author_role, genre_label, readers, story_guide
+from bookcreator.text.base import TextBackend, TextError
 
 T = TypeVar("T")
 
@@ -135,7 +143,17 @@ def _language_name(spec: BookSpec) -> str:
     return f"{name} ({code})" if name else code
 
 
-def _characters_block(spec: BookSpec) -> str:
+def _voice(c: Character) -> str:
+    """How a character talks, for the writer: their own way, from their personality and role."""
+    sources = [f"personality: {c.personality}" if c.personality else "", f"role: {c.role}" if c.role else ""]
+    known = "; ".join(x for x in sources if x)
+    if not known:
+        return "voice: their own way of talking, different from the others"
+    return f"voice: their own way of talking, from who they are ({known}): word choice, sentence length and rhythm"
+
+
+def _characters_block(spec: BookSpec, voices: bool = False) -> str:
+    """The declared characters, one per line; with `voices`, each also says how they talk."""
     if not spec.characters:
         return "Declared characters: none."
     lines = ["Declared characters (use these ids only):"]
@@ -157,6 +175,8 @@ def _characters_block(spec: BookSpec) -> str:
         if c.personality:
             parts.append(f"personality: {c.personality}")
         parts.append(f"outfits (id: description): {outfits}; default outfit `{c.default_outfit}`")
+        if voices:
+            parts.append(_voice(c))
         lines.append("; ".join(parts))
     return "\n".join(lines)
 
@@ -193,10 +213,11 @@ def _book_block(spec: BookSpec) -> str:
     rows = [
         f"Working title: {spec.title}",
         f"Book language: {_language_name(spec)}",
-        f"Audience: {spec.audience or 'not given'}; age range: {age}",
+        f"Audience: {spec.audience or 'not given'}; age range: {age}; written for {readers(audience_band(spec))}",
         f"Format: {spec.format.name} (kind: {spec.format.kind})",
         f"Content pages: exactly {spec.content_pages} (a `spread` template counts as 2 pages)",
         f"Premise: {story.premise or 'not given; invent something fitting the audience'}",
+        f"Genre: {genre_label(story.genre) or 'not given'}",
         f"Tone: {story.tone or 'not given'}",
         f"Themes: {', '.join(story.themes) or 'none given'}",
         f"Must include: {'; '.join(story.must_include) or 'nothing in particular'}",
@@ -209,7 +230,26 @@ def _book_block(spec: BookSpec) -> str:
 
 
 def _system(role: str) -> str:
-    return f"You are {role} for a book-making app that produces illustrated books.\n\n{_RULES}"
+    return f"You are {role}, working in a book-making app that produces illustrated books.\n\n{_RULES}"
+
+
+def _author(spec: BookSpec, doing: str) -> str:
+    """The writer's role by genre and readers, and what they are doing: "an author of horror for
+    adults, planning a comic"."""
+    kind = "comic" if spec.format.kind == "comic" else "picture book"
+    return f"{author_role(spec.story.genre, audience_band(spec))}, {doing} a {kind}"
+
+
+def _guide(spec: BookSpec) -> str:
+    """The genre and audience guide, with its heading."""
+    return "How this book should read:\n" + story_guide(spec.story.genre, audience_band(spec))
+
+
+def _natural_language(spec: BookSpec) -> str:
+    return (
+        f"Write natural, idiomatic {_language_name(spec)}, as a good native author would: "
+        "never text that sounds translated."
+    )
 
 
 def _dump(value: Any) -> str:
@@ -284,42 +324,104 @@ def suggest_missing_characters(spec: BookSpec, draft: StoryDraft) -> list[str]:
 # ---------------------------------------------------------------------------- outline
 
 
+SUBPLOT_PAGES = 16  # a picture book of this many content pages or more gets a subplot
+SUBPLOT_COMIC_BEATS = 30  # and so does a comic of about this many beats or more
+
+
+def _comic_beat_range(spec: BookSpec) -> tuple[int, int]:
+    c = _comic(spec)
+    return spec.content_pages * c.panels_min, spec.content_pages * c.panels_max
+
+
 def _outline_size(spec: BookSpec) -> str:
     if spec.format.kind == "comic":
-        c = _comic(spec)
-        low, high = spec.content_pages * c.panels_min, spec.content_pages * c.panels_max
+        low, high = _comic_beat_range(spec)
         return f"between {low} and {high} beats (about one beat per panel)"
     return f"about {spec.content_pages} beats (about one beat per page)"
 
 
+def _wants_subplot(spec: BookSpec) -> bool:
+    """A longer book has room for a subplot: 16 content pages or more, or a comic of about 30
+    beats or more (the middle of the beats it may have)."""
+    if spec.format.kind == "comic":
+        return sum(_comic_beat_range(spec)) // 2 >= SUBPLOT_COMIC_BEATS
+    return spec.content_pages >= SUBPLOT_PAGES
+
+
+def _outline_body(raw: object) -> dict:
+    """The outline answer with only the fields an outline has; `premise_line` and `arc` as text,
+    whatever shape a model gave them (a smaller model adds keys or gives a list as one string)."""
+    body = {k: v for k, v in _obj(raw, "the answer").items() if k in Outline.model_fields}
+    premise = body.get("premise_line")
+    body["premise_line"] = premise.strip() if isinstance(premise, str) else ""
+    arc = body.get("arc")
+    arc = [arc] if isinstance(arc, str) else arc if isinstance(arc, list) else []
+    body["arc"] = [x.strip() for x in arc if isinstance(x, str) and x.strip()]
+    body["setups"] = body.get("setups") if isinstance(body.get("setups"), list) else []
+    return body
+
+
+def _usable_setups(raw: list, beat_ids: list[str]) -> list[Setup]:
+    """The setups that plant something at a beat of the outline and pay it off at a later one;
+    the others are dropped quietly (they only guide the writer)."""
+    order = {beat_id: i for i, beat_id in enumerate(beat_ids)}
+    out = []
+    for entry in raw:
+        try:
+            setup = Setup.model_validate(entry)
+        except ValidationError:
+            continue
+        where, when = order.get(setup.setup_beat), order.get(setup.payoff_beat)
+        if where is not None and when is not None and where < when and setup.what.strip():
+            out.append(setup)
+    return out
+
+
 def generate_outline(spec: BookSpec, llm: TextBackend) -> Outline:
-    """The story's shape: a title suggestion, ordered beats and continuity notes.
+    """The story's shape and its beats: a title suggestion, a premise line, the arc, setups that
+    pay off, ordered beats and continuity notes.
 
     The title is only a suggestion; the book's own title is never changed here.
     """
-    system = _system("a children's and comics story editor")
+    system = _system(_author(spec, "planning"))
+    subplot = (
+        ', then "Subplot: ..." (a second thread with its own small want, woven through the middle '
+        "and tied up before the end)"
+        if _wants_subplot(spec)
+        else ""
+    )
     prompt = f"""\
 Plan the outline of this book.
 
 {_book_block(spec)}
 
+{_guide(spec)}
+
 {_characters_block(spec)}
 
-Write {_outline_size(spec)}. Each beat is one moment of the story, in order: a beginning, a
-middle with a problem or surprise, and a satisfying end. Honour "must include" and "avoid".
+Give the story a real shape, written with respect for its readers and never naive:
+- `premise_line`: one sentence: who wants what, what stands in their way, and what is at stake.
+- `arc`: short entries in this order: "Want: ..." (what the main character wants), "Obstacle: ..." (what stands in the way), "Stakes: ..." (what is lost if they fail), 3 to 5 turning points as "Turn (b4): ..." (each at the beat where it happens; one of them is a low point), "Change: ..." (how a character has changed by the end){subplot}.
+- `setups`: 1 to 3 things planted early that pay off later, each {{"setup_beat": "b2", "payoff_beat": "b9", "what": "..."}}.
+- `beats`: write {_outline_size(spec)}. Each beat is one moment of the story, in order; together they carry the arc: the want and the stakes early, each turn at its beat, the setups planted and paid off, the change at the end.
+Honour "must include" and "avoid". Write the premise line, the arc, the setups and the beat summaries in the book's language.
 `continuity` lists facts that must stay the same across the book (places, objects, who owns what,
 time of day, weather), in English.
 
 Answer with this JSON shape:
-{{"title_suggestion": "...", "beats": [{{"id": "b1", "summary": "..."}}], "continuity": ["..."]}}
+{{"title_suggestion": "...", "premise_line": "...", "arc": ["Want: ...", "Obstacle: ...", "Stakes: ...", "Turn (b4): ...", "Change: ..."],
+ "setups": [{{"setup_beat": "b2", "payoff_beat": "b9", "what": "..."}}],
+ "beats": [{{"id": "b1", "summary": "..."}}], "continuity": ["..."]}}
 Beat ids are lowercase letters, digits and hyphens (b1, b2, ...) and unique."""
 
     def parse(data: object) -> Outline:
-        outline = Outline.model_validate(_obj(data, "the answer"))
+        body = _outline_body(data)
+        setups = body.pop("setups")
+        outline = Outline.model_validate(body)
         if not outline.beats:
             raise ValueError("the outline needs at least one beat")
         _reject(_id_errors("outline beat", [b.id for b in outline.beats]))
-        return outline
+        return outline.model_copy(update={"setups": _usable_setups(setups, [b.id for b in outline.beats])})
 
     return ask_json(llm, system, prompt, parse)
 
@@ -353,14 +455,189 @@ def _suggested(spec: BookSpec, raw: object) -> list[Character]:
     return out
 
 
-def write_story_with_suggestions(spec: BookSpec, outline: Outline, llm: TextBackend) -> StoryResult:
-    system = _system("a picture-book and comic author")
-    outline_json = _dump(outline.model_dump())
-    format_note = (
-        "This is a comic: keep narration to short caption lines and let the characters talk in `lines`."
-        if spec.format.kind == "comic"
-        else "This is a picture book: `narration` is the text read aloud; use `lines` sparingly."
+# ---------------------------------------------------------------- length targets
+
+CHUNK_BEATS = 4  # beats written in one request of a picture book
+COMIC_CHUNK_BEATS = 3  # and of a comic, whose beats carry more dialogue
+TARGET_LOW, TARGET_HIGH = 0.6, 0.9  # a beat's range, as shares of the words its text box holds
+MIN_PAGE_WORDS = 15  # the least a picture-book page with a text box is asked for
+# A line of dialogue on a picture-book page starts a new paragraph with the speaker's name: it
+# costs about this many words of room. The range assumes a page may carry this many lines
+# (a flat allowance: before the story is written nobody knows which pages are conversations);
+# the check after writing counts the lines the beat really has.
+LINE_BREAK_WORDS = 3
+DIALOGUE_LINES = 4
+
+
+def chunk_beats(spec: BookSpec) -> int:
+    """How many beats one request writes."""
+    return COMIC_CHUNK_BEATS if spec.format.kind == "comic" else CHUNK_BEATS
+
+
+def _text_template(spec: BookSpec) -> str | None:
+    """The picture-book template the targets are for: the format's first one (the one the page
+    planner is shown first, so the most used), else None."""
+    templates = [t for t in spec.format.templates if not t.startswith("comic_")]
+    return templates[0] if templates else None
+
+
+@dataclass(frozen=True)
+class ComicBudget:
+    """What one comic beat may hold: its panel's bubbles, the words a bubble holds, and the most
+    words in all (bubbles of at most `MAX_BUBBLE_WORDS`, capped by what the panel holds)."""
+
+    template: str
+    bubbles: int
+    bubble_words: int
+    ceiling: int
+
+
+def comic_budget(spec: BookSpec, beats: int) -> ComicBudget | None:
+    """The budget of a comic beat, for a story of `beats` beats: one beat per panel, on pages of as
+    many panels as the beats per page (within the format's panel range and templates). The
+    smallest panel of that page decides, so no beat is asked for more than its panel holds.
+    None for a book that has no comic templates."""
+    counts = sorted(int(t.split("_")[1]) for t in spec.format.templates if t.startswith("comic_"))
+    if not counts:
+        return None
+    c = _comic(spec)
+    per_page = min(max(round(beats / spec.content_pages), c.panels_min), c.panels_max)
+    n = min(counts, key=lambda k: (abs(k - per_page), k))
+    template = f"comic_{n}"
+    panels = []
+    for index in range(n):
+        bubbles, words = panel_bubble_budget(spec, template, index)
+        ceiling = min(bubbles * MAX_BUBBLE_WORDS, page_word_capacity(spec, template, index))
+        panels.append(ComicBudget(template, bubbles, words, ceiling))
+    return min(panels, key=lambda p: (p.ceiling, p.bubbles))
+
+
+def _limits(spec: BookSpec, outline: Outline) -> dict[str, tuple[int, int, int]]:
+    """beat id -> (low, high, capacity): the range a beat is asked for and the most it may hold.
+
+    A picture-book beat has its page's text box (shared when the outline has more beats than
+    pages): the range is 60-90% of it less the dialogue allowance, never under `MIN_PAGE_WORDS`
+    on a page with a text box, and 0 on a page without one. A comic beat has its panel's ceiling
+    (`comic_budget`) and 60-90% of it."""
+    ids = [b.id for b in outline.beats]
+    if spec.format.kind == "comic":
+        budget = comic_budget(spec, len(ids))
+        ceiling = budget.ceiling if budget else 0
+        low, high = round(ceiling * TARGET_LOW), round(ceiling * TARGET_HIGH)
+        return {i: (low, high, ceiling) for i in ids}
+    template = _text_template(spec)
+    page = page_word_capacity(spec, template) if template else 0
+    if page == 0:
+        return {i: (0, 0, 0) for i in ids}
+    capacity = page * min(1.0, spec.content_pages / max(len(ids), 1))
+    room = max(0.0, capacity - DIALOGUE_LINES * LINE_BREAK_WORDS)
+    low = max(MIN_PAGE_WORDS, round(room * TARGET_LOW))
+    high = max(MIN_PAGE_WORDS, round(room * TARGET_HIGH))
+    return {i: (low, high, round(capacity)) for i in ids}
+
+
+def word_targets(spec: BookSpec, outline: Outline) -> dict[str, tuple[int, int]]:
+    """beat id -> (low, high): the words, narration and dialogue together, each beat is asked for."""
+    return {beat_id: (low, high) for beat_id, (low, high, _cap) in _limits(spec, outline).items()}
+
+
+def _words(beat: Beat) -> int:
+    return len(beat.narration.split()) + sum(len(line.text.split()) for line in beat.lines)
+
+
+def _length_misses(spec: BookSpec, beats: list[Beat], limits: dict[str, tuple[int, int, int]]) -> list[str]:
+    """The beats to send back: under half their low target, or over what their page or panel
+    holds (on a picture-book page, less the room each of its lines takes)."""
+    misses = []
+    for beat in beats:
+        low, high, capacity = limits[beat.id]
+        words = _words(beat)
+        room = capacity
+        if spec.format.kind != "comic":
+            room -= LINE_BREAK_WORDS * len(beat.lines)
+        if (low and words < low / 2) or (capacity and words > room):
+            misses.append(f"beat {beat.id} is {words} words; aim for {low}–{high}")
+    return misses
+
+
+# ------------------------------------------------------------------- story writing
+
+
+def _format_note(spec: BookSpec, outline: Outline) -> str:
+    if spec.format.kind != "comic":
+        return (
+            "This is a picture book. `narration` is the text read aloud: it carries the description, "
+            "the action and the characters' inner life. Where the moment is a conversation, let the "
+            "characters talk in `lines`: a real exchange with questions, answers and reactions, not one "
+            "line each."
+        )
+    budget = comic_budget(spec, len(outline.beats))
+    bubbles, words = (budget.bubbles, budget.bubble_words) if budget else (4, MAX_BUBBLE_WORDS)
+    many = f"usually 2 to {bubbles}; " if bubbles > 2 else ""
+    return (
+        "This is a comic: the story is told mostly through what the characters say. `narration` is "
+        "only a short caption, for a jump in time or place or a character's inner voice ('' when "
+        "none is needed). When the moment is a conversation, write a conversation of several "
+        f"`lines` ({many}a panel holds at most {bubbles} speech bubbles): "
+        "turn-taking, questions and answers, short and long lines mixed, interruptions with \"—\", "
+        f"reactions. A speech bubble holds at most {words} words: split a longer speech into "
+        "several lines."
     )
+
+
+def _shape_block(outline: Outline) -> str:
+    """The outline's premise line, arc, setups and continuity; empty parts are left out."""
+    rows = []
+    if outline.premise_line:
+        rows.append(f"Premise line: {outline.premise_line}")
+    if outline.arc:
+        rows.append("Arc:\n" + "\n".join(f"- {entry}" for entry in outline.arc))
+    if outline.setups:
+        rows.append(
+            "Setups and payoffs:\n"
+            + "\n".join(f"- planted at {s.setup_beat}, paid off at {s.payoff_beat}: {s.what}" for s in outline.setups)
+        )
+    if outline.continuity:
+        rows.append("Continuity (keep these the same):\n" + "\n".join(f"- {fact}" for fact in outline.continuity))
+    if not rows:
+        return ""
+    return "The story's shape:\n" + "\n".join(rows)
+
+
+def _beat_text(beat: Beat) -> str:
+    """A written beat in full, as the next request sees it."""
+    rows = [f"Narration: {beat.narration}" if beat.narration else "Narration: (none)"]
+    rows += [f"{line.speaker}: {line.text}" for line in beat.lines]
+    return "\n".join(rows)
+
+
+def _range(limits: dict[str, tuple[int, int, int]], beat_id: str) -> str:
+    low, high, capacity = limits[beat_id]
+    return f"{low}–{high} words" if capacity else "no text"
+
+
+def _chunk_prompt(
+    spec: BookSpec,
+    outline: Outline,
+    chunk: list[str],
+    part: int,
+    parts: int,
+    written: list[Beat],
+    limits: dict[str, tuple[int, int, int]],
+) -> str:
+    summaries = {b.id: b.summary for b in outline.beats}
+    later = outline.beats[len(written) + len(chunk) :]
+    so_far = ""
+    if written:
+        so_far = (
+            "The story so far, in short:\n"
+            + "\n".join(f"- {b.id}: {summaries.get(b.id, '')}" for b in written)
+            + f"\n\nThe last beat written ({written[-1].id}), in full:\n{_beat_text(written[-1])}"
+        )
+    to_come = ""
+    if later:
+        to_come = "Still to come after this part:\n" + "\n".join(f"- {b.id}: {b.summary}" for b in later)
+    now = "\n".join(f"- {beat_id} ({_range(limits, beat_id)}): {summaries[beat_id]}" for beat_id in chunk)
     declared = bool(spec.places)
     places_line = (
         "\n- `places`: the declared places and things visible in the picture, by id (`[]` if none); "
@@ -369,15 +646,23 @@ def write_story_with_suggestions(spec: BookSpec, outline: Outline, llm: TextBack
         else ""
     )
     places_shape = ', "places": ["..."]' if declared else ""
-    prompt = f"""\
-Write the story script for this book from its outline.
+    if part == 1:
+        start = "This part opens the story."
+    else:
+        start = f"Pick up exactly where {written[-1].id} left off."
+    return f"""\
+Write part {part} of {parts} of the story script for this book: the beats under "Write these beats now".
 
-{_with(_book_block(spec), _characters_block(spec), _places_block(spec))}
+{_with(_book_block(spec), _guide(spec), _characters_block(spec, voices=True), _places_block(spec))}
 
-Outline:
-{outline_json}
+{_with(_shape_block(outline), so_far, to_come)}
 
-Write exactly one story beat for each outline beat: the same ids, in the same order. {format_note}
+Write these beats now, each with its length in words (narration and dialogue together):
+{now}
+
+{start} {_format_note(spec, outline)}
+{_natural_language(spec)}
+Each character speaks in their own voice (see `voice` above), the way real people talk. Show feelings through what the characters do and say.
 For each beat give:
 - `narration`: the narrator's text in the book's language ('' if none)
 - `lines`: spoken dialogue, each {{"speaker": <declared character id>, "text": <in the book's language>}}
@@ -387,26 +672,79 @@ For each beat give:
 - `cast`: the characters visible in the picture, each {{"character_id": <declared id>, "outfit": <that character's outfit id>}}{places_line}
 A line's speaker must be in the beat's cast. A voice from outside the scene (a phone, a shout from another room) is narration, not a line.
 
-Answer with this JSON shape:
-{{"beats": [{{"id": "b1", "narration": "...", "lines": [{{"speaker": "...", "text": "..."}}],
+Answer with this JSON shape, with exactly the beats {json.dumps(chunk)} in this order:
+{{"beats": [{{"id": "{chunk[0]}", "narration": "...", "lines": [{{"speaker": "...", "text": "..."}}],
  "action": "...", "location": "...", "time": "day", "cast": [{{"character_id": "...", "outfit": "..."}}]{places_shape}}}],
  "new_characters": [{{"id": "...", "name": "...", "kind": "human|animal|other", "description": "in English"}}]}}
 `new_characters` is optional and only for characters you wish the author would add; never use them in `beats`."""
-    wanted = [b.id for b in outline.beats]
 
-    def parse(data: object) -> StoryResult:
-        body = _obj(data, "the answer")
-        beats = [_story_beat(spec, b) for b in _list(body.get("beats"), "beats")]
-        ids = [b.id for b in beats]
-        if ids != wanted:
-            raise ValueError(f"the beats must have exactly the outline's ids in order {wanted}, got {ids}")
-        _reject(story_problems(spec, beats) + _speakers_outside_the_cast(spec, beats))
-        return StoryResult(
-            draft=StoryDraft(outline=outline, beats=beats),
-            suggested_characters=_suggested(spec, body.get("new_characters")),
-        )
 
-    return ask_json(llm, system, prompt, parse)
+def _length_feedback(prompt: str, misses: list[str], beats: list[Beat]) -> str:
+    """The chunk's prompt again, with what was too short or too long and the answer it was in."""
+    answer = json.dumps(
+        {"beats": [b.model_dump(mode="json", include={"id", "narration", "lines"}) for b in beats]},
+        ensure_ascii=False,
+    )
+    return (
+        f"{prompt}\n\nYour previous answer had beats of the wrong length: {'; '.join(misses)}.\n"
+        f"Its text was: {answer}\n"
+        "Write these beats again at the length asked, keeping what happens (a short beat gets more "
+        "detail, dialogue and feeling; a long one is tightened). Answer with the complete JSON, and nothing else."
+    )
+
+
+def write_story_with_suggestions(
+    spec: BookSpec,
+    outline: Outline,
+    llm: TextBackend,
+    progress: Callable[[int, int], None] | None = None,
+) -> StoryResult:
+    """The story script, written `chunk_beats` beats at a time, in order.
+
+    Each request carries the book, its genre and audience guide, the characters and how they
+    talk, the outline's shape, the story so far in short and the last written beat in full. A
+    chunk that breaks a rule (ids, cast, speakers in the picture, places) is re-asked by
+    `ask_json`, alone. A chunk whose beats miss their length (`_length_misses`) is sent back once
+    with what was wrong; its second answer is kept whatever its length, and if that request fails
+    the first answer is kept: the length never blocks the story. `progress(part, parts)` is
+    called before each chunk."""
+    system = _system(_author(spec, "writing"))
+    ids = [b.id for b in outline.beats]
+    size = chunk_beats(spec)
+    chunks = [ids[i : i + size] for i in range(0, len(ids), size)]
+    limits = _limits(spec, outline)
+    written: list[Beat] = []
+    suggested: list[Character] = []
+
+    def parse_for(wanted: list[str]) -> Callable[[object], tuple[list[Beat], list[Character]]]:
+        def parse(data: object) -> tuple[list[Beat], list[Character]]:
+            body = _obj(data, "the answer")
+            beats = [_story_beat(spec, b) for b in _list(body.get("beats"), "beats")]
+            got = [b.id for b in beats]
+            if got != wanted:
+                raise ValueError(f"the beats must have exactly the ids {wanted} in this order, got {got}")
+            _reject(story_problems(spec, beats) + _speakers_outside_the_cast(spec, beats))
+            return beats, _suggested(spec, body.get("new_characters"))
+
+        return parse
+
+    for part, chunk in enumerate(chunks, start=1):
+        if progress is not None:
+            progress(part, len(chunks))
+        prompt = _chunk_prompt(spec, outline, chunk, part, len(chunks), written, limits)
+        beats, proposals = ask_json(llm, system, prompt, parse_for(chunk))
+        misses = _length_misses(spec, beats, limits)
+        if misses:
+            try:
+                beats, more = ask_json(llm, system, _length_feedback(prompt, misses, beats), parse_for(chunk), attempts=2)
+                proposals += more
+            except (PlanningError, TextError):
+                pass  # the first answer is valid: keep it
+        written += beats
+        for char in proposals:
+            if all(char.id != c.id for c in suggested):
+                suggested.append(char)
+    return StoryResult(draft=StoryDraft(outline=outline, beats=written), suggested_characters=suggested)
 
 
 def _story_beat(spec: BookSpec, raw: object) -> Beat:

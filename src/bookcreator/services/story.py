@@ -127,10 +127,12 @@ def plan_view(book: OpenBook) -> dict[str, Any]:
 # ------------------------------------------------------------------- generation
 
 
-async def _submit(book: OpenBook, label: str, target: Literal["story", "plan"], run, commit) -> str:
+async def _submit(
+    book: OpenBook, label: str, target: Literal["story", "plan"], run, commit, reports: bool = False
+) -> str:
     queue = book.require_queue()
     try:  # the queue refuses a second run of the same target under its own lock
-        return await queue.submit_text(label, TextWork(target, run, commit))
+        return await queue.submit_text(label, TextWork(target, run, commit, reports))
     except JobRunning as exc:
         raise Conflict("job_running", RUNNING_MESSAGE) from exc
     except JobError as exc:
@@ -165,14 +167,15 @@ async def generate_outline(book: OpenBook) -> str:
 
 
 async def write_story(book: OpenBook) -> str:
-    """Story job: one beat per beat of the current outline."""
+    """Story job: one beat per beat of the current outline, written in parts; the run reports
+    the part it is writing (`{"part": n, "parts": m}`), which the Story step shows."""
     draft = book.store.current_story()
     if draft is None or not draft.outline.beats:
         raise Conflict("no_outline", "Make an outline first, then write the story from it.")
     spec, outline = book.store.spec.model_copy(deep=True), draft.outline.model_copy(deep=True)
 
-    def run() -> Any:
-        return _asking(lambda: planner.write_story_with_suggestions(spec, outline, _llm(book)))
+    def run(report) -> Any:
+        return _asking(lambda: planner.write_story_with_suggestions(spec, outline, _llm(book), progress=report))
 
     def commit(result: Any) -> None:
         with book.write_lock:
@@ -181,7 +184,7 @@ async def write_story(book: OpenBook) -> str:
             )
             sync_text(book)
 
-    return await _submit(book, "Story", "story", run, commit)
+    return await _submit(book, "Story", "story", run, commit, reports=True)
 
 
 def _commit_generated_plan(book: OpenBook, plan: PagePlan) -> None:

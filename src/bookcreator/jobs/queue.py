@@ -1283,10 +1283,18 @@ class JobQueue:
                 return
         work = run.text
         error: str | None = None
+
+        def report(part: int, parts: int) -> None:
+            with self._cond:
+                if self._closed or run.state in FINAL_STATES:
+                    return
+                run.progress = {"part": part, "parts": parts}
+                self._changed(run)
+
         try:
             if work is None:
                 raise JobError(INTERRUPTED_TEXT)
-            result = work.run()
+            result = work.run(report) if work.reports else work.run()
             with self._cond:
                 if self._closed or run.state == "cancelled":
                     if not self._closed:

@@ -43,7 +43,7 @@
 <Select {id} value={choice} {options} {describedby} placeholder="Choose a genre" onchange={chosen} />
 {#if other}
   <label class="other-label" for={otherId}>Your genre</label>
-  <input id={otherId} {name} class="input" bind:value placeholder="For example: cosy crime" />
+  <input id={otherId} {name} class="input" maxlength="60" bind:value placeholder="For example: cosy crime" />
 {/if}
 
 <style>

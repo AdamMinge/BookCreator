@@ -217,7 +217,10 @@ def _genre_id(genre: str) -> str | None:
 def genre_guide(genre: str, band: Band | None = None) -> str:
     """The guide for `genre`: a built-in one, a generic guide that names an unknown genre, or (for
     no genre) a children's or a general guide by `band`. A dark genre is turned down for a young
-    band (horror becomes spooky)."""
+    band (horror becomes spooky).
+
+    Without a band a dark genre is not turned down: a prompt written for readers uses
+    `story_guide`, which always has one."""
     if not genre.strip():
         return _NO_GENRE_CHILDREN if band is None or band in CHILDREN else _NO_GENRE_GENERAL
     known = _genre_id(genre)
@@ -237,14 +240,70 @@ def genre_guide(genre: str, band: Band | None = None) -> str:
     return _GUIDES[known]
 
 
+# What a writer of each genre writes, for the writer's role ("an author of mysteries for ...").
+_WRITES: dict[str, str] = {
+    "bedtime": "bedtime stories",
+    "fairy-tale": "fairy tales",
+    "adventure": "adventure stories",
+    "fantasy": "fantasy",
+    "mystery": "mysteries",
+    "comedy": "comedy",
+    "everyday": "stories of friendship and everyday life",
+    "sci-fi": "science fiction",
+    "drama": "drama",
+    "horror": "horror",
+    "romance": "romance",
+    "myth": "myths and legends",
+}
+_YOUNG_WRITES: dict[str, str] = {"horror": "spooky stories", "romance": "stories of friendship and affection"}
+_READERS: dict[Band, str] = {
+    "2-4": "children aged 2 to 4",
+    "5-7": "children aged 5 to 7",
+    "8-10": "readers aged 8 to 10",
+    "11-13": "readers aged 11 to 13",
+    "teen": "teenagers",
+    "adult": "adults",
+}
+
+
+def readers(band: Band) -> str:
+    """The band in words: "children aged 5 to 7", "teenagers", "adults"."""
+    return _READERS[band]
+
+
+def author_role(genre: str, band: Band) -> str:
+    """Who writes this book, by genre and readers: "an author of horror for adults", "an author
+    of spooky stories for children aged 5 to 7". The genre is turned down for a young band as in
+    `genre_guide`."""
+    known = _genre_id(genre) if genre.strip() else None
+    if known is not None:
+        writes = _YOUNG_WRITES.get(known, _WRITES[known]) if band in YOUNG else _WRITES[known]
+    elif genre.strip():
+        writes = " ".join(genre.split())[:60]
+    else:
+        writes = "stories" if band in CHILDREN else "fiction"
+    return f"an author of {writes} for {readers(band)}"
+
+
+def genre_label(genre: str) -> str:
+    """The genre as the author picked it: a built-in genre's label, or their own words."""
+    known = _genre_id(genre)
+    if known is None:
+        return " ".join(genre.split())[:60]
+    return dict(GENRES)[known]
+
+
 def audience_guide(band: Band) -> str:
     return _AUDIENCE[band]
 
 
+AUDIENCE_WINS = "If the genre and the audience conflict, the audience wins."
+
+
 def story_guide(genre: str, band: Band) -> str:
     """Everything the writer is told about tone and readers: the genre's guide (as the band
-    allows it), then the audience's."""
-    return f"{genre_guide(genre, band)}\n{audience_guide(band)}"
+    allows it), then the audience's, then which of the two wins when they disagree."""
+    return f"{genre_guide(genre, band)}\n{audience_guide(band)}\n{AUDIENCE_WINS}"
 
 
 def audience_band(spec: BookSpec) -> Band:

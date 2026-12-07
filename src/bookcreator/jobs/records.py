@@ -65,11 +65,15 @@ def new_run_id() -> str:
 
 @dataclass
 class TextWork:
-    """Text generation: `run()` makes the result (off the event loop), `commit(result)` stores it."""
+    """Text generation: `run()` makes the result (off the event loop), `commit(result)` stores it.
+
+    With `reports`, `run` takes one argument, `report(part, parts)`, to call as it moves on (a
+    story written in parts); the run's summary then shows `"progress": {"part", "parts"}`."""
 
     kind: str
-    run: Callable[[], object]
+    run: Callable[..., object]
     commit: Callable[[object], None]
+    reports: bool = False
 
 
 @dataclass
@@ -138,6 +142,8 @@ class Run:
     check: bool | None = None
     phase: CheckPhase | None = None  # the check phase it is in, and its try
     phase_try: int = 0
+    # In memory only: how far a text run that reports its parts has got, {"part": n, "parts": m}.
+    progress: dict[str, int] | None = None
     checker: Any = None  # in memory only: the picture checker of this run in this session
     check_started: bool = False  # in memory only: the checker was asked for in this session
     # In memory only: its pictures come from a paid provider (`paid`), so a failed check is
@@ -168,6 +174,7 @@ class Run:
             "ended_at": self.ended_at,
             "phase": self.phase,  # None for a run whose pictures are not checked
             "try": self.phase_try,
+            "progress": self.progress,  # None unless a text run reports its parts
             "seq": self.seq,
         }
 

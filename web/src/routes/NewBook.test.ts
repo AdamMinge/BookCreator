@@ -116,6 +116,7 @@ describe('NewBook', () => {
     expect(screen.queryByLabelText('Your genre')).not.toBeInTheDocument()
     await choose(document.body, 'Genre', 'Other…')
     await userEvent.type(screen.getByLabelText('Your genre'), 'Cosy crime')
+    expect(screen.getByLabelText('Your genre')).toHaveAttribute('maxlength', '60') // what the server takes
     await userEvent.click(screen.getByRole('button', { name: 'Create book' }))
     expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({ genre: 'Cosy crime' })
   })

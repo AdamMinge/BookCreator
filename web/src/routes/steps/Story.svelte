@@ -27,6 +27,8 @@
   const readOnly = $derived(book.read_only)
   const mine = $derived(runsFor(runs, 'story'))
   const generating = $derived(isLive(mine))
+  // the part of the story the live run is writing, when it is written in parts
+  const part = $derived(mine.findLast((r) => r.state === 'running' && r.progress)?.progress ?? null)
   const failure = $derived(lastFailure(mine))
   const locked = $derived(readOnly || generating)
 
@@ -238,7 +240,10 @@
     </div>
   {/if}
   {#if generating}
-    <p class="banner" role="status" aria-label="Story progress">Working on the story… You can keep looking around; the text appears when it is ready.</p>
+    <p class="banner" role="status" aria-label="Story progress">
+      {#if part}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
+      You can keep looking around; the text appears when it is ready.
+    </p>
   {/if}
 
   <form class="card idea" oninput={() => inputsSave.schedule()} onsubmit={(e) => e.preventDefault()}>
