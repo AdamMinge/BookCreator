@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from bookcreator.core.models import BookSpec
 from bookcreator.engine import checker_ready
+from bookcreator.engine.gpu import GpuLease
 from bookcreator.engine.runtime import LocalEngine
 from bookcreator.images.local_setup import ModelDownload
 from bookcreator.jobs.queue import FINISH_TIMEOUT
@@ -88,6 +89,11 @@ class AppContext:
     # Makes the picture checker of a batch (None: the real one, on this context's engine). Only
     # called when pictures are to be checked (`picture_checker`).
     checker_factory: Callable[[], Any] = None  # type: ignore[assignment]
+    # The one owner of the graphics card in the app: a book's pictures and checks, or a story.
+    gpu: GpuLease = field(default_factory=GpuLease)
+    # False when `text_factory` writes a "local" book's text without the engine (the e2e server's
+    # fake writer): the Story step then does not ask for the engine and a story model.
+    local_text_needs_engine: bool = True
 
     def __post_init__(self) -> None:
         if self.text_factory is None:
@@ -111,16 +117,17 @@ class AppContext:
 
     def default_text_backend(self, spec: BookSpec, secrets: Secrets) -> Any:
         """The real text backend for a book (its own settings choose which). A "local" book gets
-        the story model chosen in Settings, in this context's engine; before each of its requests
-        the graphics card is freed for it (`engine.gpu.before_story_request`)."""
-        from bookcreator.engine.gpu import before_story_request
+        the story model chosen in Settings, in this context's engine; it takes the graphics card
+        (`gpu`) before its first request (`engine.gpu.StoryCard`)."""
+        from bookcreator.engine.gpu import StoryCard
 
         return make_text_backend(
             spec.generation,
             secrets,
             engine=self.engine,
             story_model=self.prefs.story_model,
-            before_request=lambda: before_story_request(self),
+            gpu=StoryCard(self),
+            language=spec.language,
         )
 
     def default_image_provider(self, spec: BookSpec, secrets: Secrets) -> Any:

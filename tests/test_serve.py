@@ -83,6 +83,12 @@ def test_the_e2e_server_checks_pictures_with_the_fake_checker_and_its_answers_fi
     ctx = serve.build_context(tmp_path)
     try:
         assert ctx.picture_checker() is None  # the fake engine is not installed yet
+        # but a "local" book's story is written (by the fake writer) all the same
+        from types import SimpleNamespace
+
+        from bookcreator.engine import story_model_missing
+
+        assert story_model_missing(ctx, SimpleNamespace(text_provider="local")) is False
         ctx.engine.install()
         checker = ctx.picture_checker()
         assert isinstance(checker, FakePictureChecker) and ctx.picture_checker() is checker

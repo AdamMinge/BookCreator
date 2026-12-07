@@ -38,6 +38,12 @@ stops at its next checkpoint). A text run whose work runs on the engine (`TextWo
 makes the picture worker and the checker let go of the card first, as a check does; its work
 unloads the story model when it ends. Its requests can stop the run (`text.base.checkpoint`) and
 show their progress (`written`, `waiting`) through `text.base.run_hooks`.
+
+Across books (`gpu`, the app's `engine.gpu.GpuLease`): the queue holds the card while its
+picture worker (one that runs on this computer's card) or its checker is loaded, from the first
+request of a batch, or its first check, until it lets go of them. A batch that finds the card
+taken by a story (of any book) waits, says so (`progress: {"waiting": True}`: "Waiting for the
+story to finish") and can be paused or cancelled while it waits; nothing of it was asked yet.
 """
 
 from __future__ import annotations
@@ -113,6 +119,10 @@ class JobError(Exception):
 
 class _TextStopped(Exception):
     """Raised by a text run's `report` when the run must not go on (cancelled, paused, quitting)."""
+
+
+class _CardWaitStopped(Exception):
+    """A run waiting for the graphics card was paused or cancelled, or the app quits."""
 
 
 class JobRunning(JobError):
@@ -194,10 +204,14 @@ class JobQueue:
         backoff: tuple[float, ...] = RETRY_BACKOFF,
         before_local_gpu: Callable[[], None] | None = None,
         checker_factory: Callable[[], Any] | None = None,
+        gpu: Any = None,
     ):
         """`before_local_gpu` is called once per batch, before the first request to a provider
         that runs on this computer's graphics card (`local_gpu`), so the local AI engine can let
         go of the card first (and again after the picture checker had it).
+
+        `gpu` is the app's graphics card (`engine.gpu.GpuLease`), held while the picture worker
+        or the checker is loaded; None (tests): no card is taken.
 
         `checker_factory` is asked once when a picture run with scene or cover pictures starts:
         the picture checker for its new pictures (`check(png, cast, illustration_id=)` and
@@ -219,6 +233,8 @@ class JobQueue:
         self._checker: Any = None  # the picture checker that may hold the graphics card
         self._checking = False  # a check is in flight: nothing else starts (one model on the card)
         self._texting = False  # a text request is in flight: nothing else starts (the same)
+        self._gpu = gpu
+        self._card: object | None = None  # this queue's hold on `gpu` (a fresh token each time)
         self._releasing = False
         self._stopping = False  # quitting: nothing new starts
         self._interrupted = False  # quitting with "cancel" killed the (local) work in flight
@@ -453,7 +469,78 @@ class JobQueue:
             provider, self._provider = self._provider, None
         if provider is not None:
             _release(provider)
+        self._drop_card_if_free()
         return True
+
+    def release_idle_gpu(self) -> bool:
+        """For a story model of any book: let go of the picture worker and the checker (and of
+        the card) unless pictures are being made or checked here, also while other work runs
+        (an export). Returns once they have left the card. False when pictures are going."""
+        with self._cond:
+            if self._checking or self._making_pictures_locked():
+                return False
+            provider, self._provider = self._provider, None
+            checker, self._checker = self._checker, None
+            if provider is not None or checker is not None:
+                self._gpu_handed_over = False
+        if checker is not None:
+            _release_checker(checker)
+        if provider is not None:
+            _release(provider)
+        self._drop_card_if_free()
+        return True
+
+    # ------------------------------------------------------------- the graphics card
+
+    def _hold_card(self, run: Run) -> bool:
+        """Take the app's graphics card for this queue (at once if it holds it). While a story
+        has it, the run waits and says so; False when the run was paused, cancelled or the app
+        quits meanwhile (nothing was asked)."""
+        if self._gpu is None:
+            return True
+        with self._cond:
+            if self._card is not None:
+                return True
+        token = object()
+
+        def check() -> None:
+            with self._cond:
+                if self._closed or self._stopping or run.state not in LIVE_STATES:
+                    raise _CardWaitStopped
+
+        def waiting(on: bool) -> None:
+            with self._cond:
+                if self._closed:
+                    return
+                run.progress = {"waiting": True} if on else None
+                self._changed(run)
+
+        try:
+            self._gpu.acquire(token, "pictures", check=check, waiting=waiting)
+        except _CardWaitStopped:
+            return False
+        with self._cond:
+            if self._card is None and not self._closed:
+                self._card = token
+                return True
+        self._gpu.release(token)  # held already meanwhile (or closed)
+        with self._cond:
+            return self._card is not None
+
+    def _drop_card_if_free(self) -> None:
+        """Give the card back once nothing of this queue holds it: no checker, no picture worker
+        of this computer's card, no check in flight."""
+        with self._cond:
+            if (
+                self._card is None
+                or self._checking
+                or self._checker is not None
+                or getattr(self._provider, "local_gpu", False)
+            ):
+                return
+            token, self._card = self._card, None
+        if self._gpu is not None:
+            self._gpu.release(token)
 
     def close(self) -> None:
         """Stop for good and release the provider. Results still in flight are not stored; the
@@ -464,6 +551,7 @@ class JobQueue:
             self._closed = self._stopping = True
             provider, self._provider = self._provider, None
             checker, self._checker = self._checker, None
+            card, self._card = self._card, None
             thread = self._thread
             self._cond.notify_all()
         if checker is not None:
@@ -476,6 +564,8 @@ class JobQueue:
                 except Exception:
                     log.warning("Interrupting the image provider failed", exc_info=True)
             _release(provider)
+        if card is not None and self._gpu is not None:
+            self._gpu.release(card)
         if thread is not None and thread is not threading.current_thread():
             thread.join(5)
 
@@ -485,11 +575,14 @@ class JobQueue:
         """True while a picture run of this book goes (it has started and is not paused or over)
         or a picture request of one is still in flight: the graphics card is the pictures'."""
         with self._cond:
-            return any(
-                r.kind == "images"
-                and (r.state == "running" or any(i.state == "running" or i.busy for i in r.items))
-                for r in self._runs.values()
-            )
+            return self._making_pictures_locked()
+
+    def _making_pictures_locked(self) -> bool:
+        return any(
+            r.kind == "images"
+            and (r.state == "running" or any(i.state == "running" or i.busy for i in r.items))
+            for r in self._runs.values()
+        )
 
     def has_active(self) -> bool:
         """True while something is running or waiting to run (paused work is not active)."""
@@ -714,6 +807,7 @@ class JobQueue:
                 _release_checker(idle_checker)
             if idle_provider is not None:
                 _release(idle_provider)
+            self._drop_card_if_free()
             with self._cond:
                 self._releasing = False
                 self._cond.notify_all()
@@ -911,6 +1005,8 @@ class JobQueue:
 
     def _do_check(self, run: Run, item: Item) -> None:
         """Check the item's newest try (the picture model lets go of the card first)."""
+        if not self._hold_card(run):
+            return  # stopped while a story had the card: the check waits (or is not done)
         with self._cond:
             if self._closed:
                 return
@@ -1124,6 +1220,20 @@ class JobQueue:
         tries = item.tries + 1 if remake else 1
         if remake:
             request.seed = None  # the provider picks a new one
+        with self._cond:
+            on_card = getattr(self._provider, "local_gpu", False)
+        if on_card and not self._hold_card(run):
+            with self._cond:  # stopped while a story had the card: nothing was asked
+                if self._closed:
+                    return
+                if remake:
+                    pass  # its stage stays: a resumed run remakes it (a cancelled one settles it)
+                elif run.state == "cancelled":
+                    self._set_item_locked(run, item, "cancelled")
+                elif item.state == "running":
+                    item.state = "pending"
+                    self._changed(run)
+            return
         attempt = 0
         while True:
             with self._cond:
@@ -1145,6 +1255,7 @@ class JobQueue:
                     self._gpu_handed_over = True
             if checker is not None:
                 _release_checker(checker)
+                self._drop_card_if_free()  # a provider that does not use the card (paid) needs none
             if hand_over:
                 self._hand_over_gpu()
             try:
@@ -1320,6 +1431,7 @@ class JobQueue:
             _release_checker(checker)
         if provider is not None:
             _release(provider)
+        self._drop_card_if_free()  # the story model takes the card itself (`engine.gpu.StoryCard`)
         error: str | None = None
 
         def stop_here() -> None:

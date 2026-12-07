@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
 from typing import Any
 
 from bookcreator.core.models import GenerationSettings
@@ -47,7 +46,8 @@ def _local_backend(
     spec_generation: GenerationSettings,
     engine: Any,
     story_model: str | None,
-    before_request: Callable[[], None] | None,
+    gpu: Any,
+    language: str | None,
 ) -> TextBackend:
     from bookcreator.text.local import INSTALL, LocalTextBackend
 
@@ -56,7 +56,7 @@ def _local_backend(
     model = story_model_for(engine, spec_generation.text_model, story_model)
     if model is None:
         raise TextError(f"No story model is installed. {INSTALL}")
-    return LocalTextBackend(engine, model, before_request=before_request)
+    return LocalTextBackend(engine, model, gpu=gpu, language=language)
 
 
 def make_text_backend(
@@ -65,13 +65,15 @@ def make_text_backend(
     *,
     engine: Any = None,
     story_model: str | None = None,
-    before_request: Callable[[], None] | None = None,
+    gpu: Any = None,
+    language: str | None = None,
 ) -> TextBackend:
     """The backend for the book's `text_provider`. "local" needs the app's `engine` (with the
-    story model chosen in Settings, `story_model`) and runs `before_request` before each request."""
+    story model chosen in Settings, `story_model`), takes the graphics card through `gpu`
+    (`engine.gpu.StoryCard`) and sizes its context for the book's `language`."""
     provider, model = spec_generation.text_provider, spec_generation.text_model or None
     if provider == "local":
-        return _local_backend(spec_generation, engine, story_model, before_request)
+        return _local_backend(spec_generation, engine, story_model, gpu, language)
     if provider == "anthropic":
         from bookcreator.text.anthropic import DEFAULT_MODEL, AnthropicTextBackend
 

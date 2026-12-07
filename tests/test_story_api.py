@@ -1161,6 +1161,8 @@ def test_the_story_view_says_when_the_story_model_is_missing(client, ctx, book_i
     assert client.get(url(book_id, "story")).json()["story_model_missing"] is False
     ctx.engine.models.remove("qwen3.5:9b")
     assert client.get(url(book_id, "story")).json()["story_model_missing"] is True
+    ctx.local_text_needs_engine = False  # the e2e server's fake writer
+    assert client.get(url(book_id, "story")).json()["story_model_missing"] is False
 
 
 def test_the_apps_own_text_factory_builds_the_local_backend_from_the_preferences(tmp_path):

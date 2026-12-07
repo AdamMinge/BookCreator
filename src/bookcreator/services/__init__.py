@@ -69,6 +69,8 @@ class OpenBook:
                 before_local_gpu=lambda: before_pictures(ctx.engine),
                 # Whether a batch's new pictures are checked (the setting, read at its start).
                 checker_factory=ctx.picture_checker,
+                # The app's one graphics card: a story (of any book) and these pictures take turns.
+                gpu=ctx.gpu,
             )
             book.queue.reconcile_now()
         return book

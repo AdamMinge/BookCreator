@@ -312,7 +312,8 @@ export interface JobRun {
   /** A text run written in parts (the story): the part it is on, and how many there are; with
    * `phase: 'language'` once the story is written and its language is being checked. A run on
    * the local story model adds the words of the answer written so far, and `waiting` while it
-   * waits for pictures (of another book) to finish. */
+   * waits for pictures (of any book) to finish. A picture run has only `waiting`, while it waits
+   * for a story (of any book) to finish with the graphics card. */
   progress?: { part?: number; parts?: number; phase?: 'language'; words?: number; waiting?: boolean } | null
 }
 

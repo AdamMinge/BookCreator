@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { endNotice, isGoing, isLive, needsYou, runWord } from '../lib/activity'
+  import { endNotice, isGoing, isLive, needsYou, runWord, waitNote } from '../lib/activity'
   import type { JobAction, JobRun } from '../lib/types'
   import RunActions from './RunActions.svelte'
 
@@ -72,7 +72,8 @@
         {#if isGoing(lead)}
           <span>{lead.done} of {lead.total} done</span>
           {#if lead.state === 'paused'}<span class="badge">Paused</span>{/if}
-          {#if lead.current && isLive(lead)}<span class="muted current">{lead.current}</span>{/if}
+          {#if waitNote(lead)}<span class="muted current">{waitNote(lead)}</span>
+          {:else if lead.current && isLive(lead)}<span class="muted current">{lead.current}</span>{/if}
         {:else}
           <span class="badge" class:attention={needsYou(lead)}>{runWord(lead)}</span>
           {#if lead.error}<span class="error current">{lead.error}</span>{/if}

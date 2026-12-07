@@ -6,6 +6,8 @@
     disabled?: boolean
     /** A longer name for people who cannot see the screen. */
     ariaLabel?: string
+    /** The id of the text that says why it is disabled (or more about it). */
+    describedBy?: string
   }
 </script>
 
@@ -63,10 +65,10 @@
     </p>
     <div class="actions">
       {#each secondary as action (action.label)}
-        <button type="button" class="btn" disabled={action.disabled} aria-label={action.ariaLabel} onclick={action.onclick}>{action.label}</button>
+        <button type="button" class="btn" disabled={action.disabled} aria-label={action.ariaLabel} aria-describedby={action.describedBy} onclick={action.onclick}>{action.label}</button>
       {/each}
       {#if primary}
-        <button type="button" class="btn primary" disabled={primary.disabled} aria-label={primary.ariaLabel} onclick={primary.onclick}>{primary.label}</button>
+        <button type="button" class="btn primary" disabled={primary.disabled} aria-label={primary.ariaLabel} aria-describedby={primary.describedBy} onclick={primary.onclick}>{primary.label}</button>
       {/if}
     </div>
   </div>

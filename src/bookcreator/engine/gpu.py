@@ -1,19 +1,28 @@
 """Sharing the one graphics card between the local AI engine and the picture worker.
 
-The card cannot hold both a checker (or story) model and the picture model, so each side lets go
-before the other starts: before the picture worker's first request of a batch, the engine
-unloads every model (`before_pictures`); before an engine request, an idle picture worker is
-released (`before_engine_request`).
+The card holds one of them at a time: the picture model (FLUX.2 klein, up to ~7.6 GB in a batch),
+the picture checker or the story model. `GpuLease` is its one owner for the whole app (every
+open book has its own job queue, so a queue's own gates cannot keep two books apart):
 
-A story request (`before_story_request`) also waits while another open book is making pictures:
-within one book the job queue already runs a story only when no picture work is out, but each
-open book has its own queue.
+- a book's job queue holds it while its picture worker or its checker is loaded (a batch, its
+  checks and remakes: one owner, so a batch never waits on itself), and lets it go when it lets
+  go of them;
+- a story model holds it from its first request until the run that uses it ends and has
+  unloaded it (`StoryCard`, given to `text.local.LocalTextBackend`).
+
+Whoever waits for it says so (a story run: "Waiting for the pictures to finish"; a picture run:
+"Waiting for the story to finish") and can be stopped while it waits. Before a story model takes
+it, every book's idle picture worker lets go of the card, even in a book that runs an export.
+The other side's model is gone by the time the card changes hands: a queue releases its worker
+and checker before it lets go, and a story run unloads its model first. `before_pictures`
+(the engine unloads everything before a picture batch) stays as a safety net.
 """
 
 from __future__ import annotations
 
 import logging
-import time
+import threading
+from collections.abc import Callable
 from typing import Any
 
 from bookcreator.text import base as text_run
@@ -21,6 +30,74 @@ from bookcreator.text import base as text_run
 log = logging.getLogger(__name__)
 
 PICTURES_BUSY = "Pictures are being made on the graphics card. Try again when they are done."
+STORY_BUSY = "A story is being written on the graphics card. Try again when it is done."
+_POLL = 0.2  # seconds between two looks of a waiter (it is also woken when the card is let go)
+
+
+class GpuLease:
+    """The one owner of the graphics card. An owner is any object (compared by identity); it
+    holds the card until it lets go, and taking it again while it holds it is a no-op."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._owner: object | None = None
+        self._kind: str | None = None
+
+    def holder_kind(self) -> str | None:
+        """What holds the card now: "pictures", "story", or None."""
+        with self._cond:
+            return self._kind
+
+    def held_by(self, owner: object) -> bool:
+        with self._cond:
+            return self._owner is owner
+
+    def try_acquire(self, owner: object, kind: str) -> bool:
+        with self._cond:
+            if self._owner is None:
+                self._owner, self._kind = owner, kind
+            return self._owner is owner
+
+    def acquire(
+        self,
+        owner: object,
+        kind: str,
+        *,
+        check: Callable[[], None] | None = None,
+        waiting: Callable[[bool], None] | None = None,
+        while_waiting: Callable[[], None] | None = None,
+        poll: float = _POLL,
+    ) -> None:
+        """Take the card, waiting while another owner has it. While it waits, `waiting(True)`
+        is called once (and `waiting(False)` at the end), and before every look `check()` (it
+        raises to give up) and `while_waiting()`."""
+        if self.try_acquire(owner, kind):
+            return
+        if waiting is not None:
+            waiting(True)
+        try:
+            while True:
+                if check is not None:
+                    check()
+                if while_waiting is not None:
+                    while_waiting()
+                with self._cond:
+                    if self._owner is not None and self._owner is not owner:
+                        self._cond.wait(poll)
+                    if self._owner is None:
+                        self._owner, self._kind = owner, kind
+                    if self._owner is owner:
+                        return
+        finally:
+            if waiting is not None:
+                waiting(False)
+
+    def release(self, owner: object) -> None:
+        """Let go of the card if `owner` holds it."""
+        with self._cond:
+            if self._owner is owner:
+                self._owner = self._kind = None
+                self._cond.notify_all()
 
 
 def before_pictures(engine: Any) -> None:
@@ -31,45 +108,55 @@ def before_pictures(engine: Any) -> None:
         log.warning("Could not unload the local AI engine's models", exc_info=True)
 
 
-def before_engine_request(ctx: Any) -> None:
-    """Free the card for the engine: release the picture worker of every book that is idle.
-    A book whose pictures are being made keeps its worker (it is not idle)."""
+def release_idle_pictures(ctx: Any) -> None:
+    """Every book whose pictures are not being made lets go of its picture worker and checker
+    (and of the card), also while it runs other work such as an export. Each release waits until
+    its model has left the card."""
     with ctx.books_lock:
         books = list(ctx.open_books.values())
     for book in books:
         queue = getattr(book, "queue", None)
-        if queue is not None and not queue.has_active():
-            queue.release_provider()
+        if queue is not None:
+            try:
+                queue.release_idle_gpu()
+            except Exception:
+                log.warning("Could not free a book's picture worker", exc_info=True)
 
 
-def _pictures_elsewhere(ctx: Any) -> bool:
-    with ctx.books_lock:
-        books = list(ctx.open_books.values())
-    for book in books:
-        queue = getattr(book, "queue", None)
-        if queue is not None and queue.making_pictures():
-            return True
-    return False
+class StoryCard:
+    """The card as a story model takes it (`LocalTextBackend(gpu=...)`): `take(owner)` before
+    a request, `holds(owner)`, `give_back(owner)` once the model is unloaded."""
 
+    def __init__(self, ctx: Any) -> None:
+        self._ctx = ctx
 
-def before_story_request(ctx: Any, pause: float = 1.0) -> None:
-    """Free the card for a story request: idle picture workers let go of it, and while an open
-    book is making pictures the request waits (the run shows "waiting", and a stopped run stops
-    waiting: `text.base.checkpoint` raises). Then idle workers are let go of again (a batch that
-    just ended). Outside a queued run (nothing shows the wait) it says so with a `TextError`."""
-    before_engine_request(ctx)
-    if not _pictures_elsewhere(ctx):
-        return
-    if not text_run.in_run():  # a single request the author waits for (a character's looks)
-        raise text_run.TextError(PICTURES_BUSY)
-    text_run.waiting(True)
-    try:
-        while True:
-            text_run.checkpoint()
-            if pause:
-                time.sleep(pause)
-            if not _pictures_elsewhere(ctx):
-                break
-    finally:
-        text_run.waiting(False)
-    before_engine_request(ctx)
+    @property
+    def _lease(self) -> GpuLease:
+        return self._ctx.gpu
+
+    def holds(self, owner: object) -> bool:
+        return self._lease.held_by(owner)
+
+    def take(self, owner: object) -> None:
+        """Take the card for a story model. Idle picture workers let go of it first. While a
+        picture batch (or another story) has it, a queued run waits and shows it; a single
+        request outside a run (a character's looks) is refused with a `TextError` instead."""
+        lease = self._lease
+        if lease.held_by(owner):
+            return
+        release_idle_pictures(self._ctx)
+        if lease.try_acquire(owner, "story"):
+            return
+        if not text_run.in_run():
+            busy = STORY_BUSY if lease.holder_kind() == "story" else PICTURES_BUSY
+            raise text_run.TextError(busy)
+        lease.acquire(
+            owner,
+            "story",
+            check=text_run.checkpoint,
+            waiting=text_run.waiting,
+            while_waiting=lambda: release_idle_pictures(self._ctx),
+        )
+
+    def give_back(self, owner: object) -> None:
+        self._lease.release(owner)

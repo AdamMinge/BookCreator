@@ -119,6 +119,13 @@ export const RUN_WORDS: Record<JobRun['state'], string> = {
 export const runWord = (run: JobRun): string =>
   hasUnclear(run) && run.state !== 'unknown' ? RUN_WORDS.unknown : (RUN_WORDS[run.state] ?? run.state)
 
+/** What a live run waits for while the graphics card is someone else's: a story run (of any
+ * book) waits for pictures to finish, a picture run for a story. Null when it does not wait. */
+export function waitNote(run: JobRun): string | null {
+  if (!isLive(run) || run.progress?.waiting !== true) return null
+  return run.kind === 'images' ? 'Waiting for the story to finish' : 'Waiting for the pictures to finish'
+}
+
 /** How a run's word is coloured: for the author's attention, done, or plain. */
 export const runTone = (run: JobRun): 'attention' | 'done' | '' => (needsYou(run) ? 'attention' : run.state === 'complete' ? 'done' : '')
 

@@ -26,6 +26,18 @@ describe('ActivityPanel', () => {
     expect(onaction).toHaveBeenCalledWith('cancel', 'r1')
   })
 
+  it('says what a run waits for while the graphics card is busy with the other kind of work', () => {
+    const pictures: JobRun = { ...run, kind: 'images', progress: { waiting: true } }
+    const shown = render(ActivityPanel, { runs: [pictures], onaction: vi.fn() })
+    expect(screen.getByText('Waiting for the story to finish')).toBeInTheDocument()
+    expect(screen.queryByText('Page 4')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+    shown.unmount()
+    const story: JobRun = { ...run, label: 'Write the story', kind: 'text', current: null, progress: { part: 1, parts: 3, waiting: true } }
+    render(ActivityPanel, { runs: [story], onaction: vi.fn() })
+    expect(screen.getByText('Waiting for the pictures to finish')).toBeInTheDocument()
+  })
+
   it('shows an error in plain words', () => {
     render(ActivityPanel, { runs: [{ ...run, state: 'failed', error: 'The key was refused' }], onaction: vi.fn() })
     expect(screen.getByText('The key was refused')).toBeInTheDocument()

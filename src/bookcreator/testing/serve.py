@@ -108,6 +108,7 @@ def build_context(data_dir: Path) -> AppContext:
     use_fake_providers(ctx)
     images = DelayedImageProvider(data_dir / IMAGE_DELAY_FILE)
     ctx.text_factory = lambda spec, secrets: DelayedStoryLLM(data_dir / TEXT_DELAY_FILE)
+    ctx.local_text_needs_engine = False  # the fake writer needs no engine (installed or not)
     ctx.image_factory = lambda spec, secrets: images
     checker = fake_checker(answers_file=data_dir / CHECK_ANSWERS_FILE)
     ctx.checker_factory = lambda: checker

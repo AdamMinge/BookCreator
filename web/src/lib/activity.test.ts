@@ -1,10 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { attentionCount, countRuns, durationOf, endNotice, firstFilter, formatDuration, formatTime, groupOf, openHref, readOpen, runTone, runWord, unclearNote, writeOpen } from './activity'
+import { attentionCount, countRuns, durationOf, endNotice, firstFilter, formatDuration, formatTime, groupOf, openHref, readOpen, runTone, runWord, unclearNote, waitNote, writeOpen } from './activity'
 import type { JobRun } from './types'
 
 const run = (over: Partial<JobRun>): JobRun => ({ run_id: 'r', label: 'L', state: 'running', done: 0, total: 1, current: null, error: null, ...over })
 
 describe('activity helpers', () => {
+  it('says what a live run waits for: pictures wait for a story, a story for pictures', () => {
+    expect(waitNote(run({ kind: 'images', progress: { waiting: true } }))).toBe('Waiting for the story to finish')
+    expect(waitNote(run({ kind: 'text', progress: { waiting: true } }))).toBe('Waiting for the pictures to finish')
+    expect(waitNote(run({ kind: 'images', progress: null }))).toBeNull()
+    expect(waitNote(run({ kind: 'images', state: 'cancelled', progress: { waiting: true } }))).toBeNull()
+  })
+
   it('writes durations in whole units', () => {
     expect(formatDuration(40_000)).toBe('40 s')
     expect(formatDuration(0)).toBe('0 s')

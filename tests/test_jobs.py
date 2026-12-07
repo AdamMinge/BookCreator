@@ -2412,3 +2412,206 @@ def test_making_pictures_is_true_only_while_a_picture_run_goes(store):
         story.proceed.set()
         pictures.proceed.set()
         queue.close()
+
+
+# ------------------------------------------- one graphics card for every book (engine.gpu.GpuLease)
+
+
+class CardStory(StoryRequest):
+    """A story run on the local engine as `LocalTextBackend` makes it: it takes the app's card
+    (`StoryCard`) before its request and gives it back once its model is unloaded."""
+
+    def __init__(self, card, order, gated=False, pictures=None):
+        super().__init__(order, gated=gated, pictures=pictures)
+        self.card = card
+
+    def run(self, report):
+        report(1, 1)
+        self.card.take(self)
+        try:
+            return super().run(lambda part, parts: None)
+        finally:
+            self.order.append("story unloaded")
+            self.card.give_back(self)
+
+
+class CardPictures(GpuPictures):
+    """The picture worker of one book; `gate`d pictures (1-based) wait for the test."""
+
+    def __init__(self, order, gate=(), **kwargs):
+        super().__init__(order, **kwargs)
+        self.gate = set(gate)
+        self.started, self.proceed = threading.Event(), threading.Event()
+        self.story = None
+        self.overlaps = 0  # pictures made while a story request was out
+
+    def generate(self, request):
+        if self.story is not None and self.story.asking:
+            self.overlaps += 1
+        result = super().generate(request)
+        if self.calls in self.gate:
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+        return result
+
+
+@pytest.fixture
+def shared_card(tmp_path, store):
+    """Two books, A (`store`) and B, whose queues share one graphics card, and the card a story
+    model of either takes."""
+    from bookcreator.engine.gpu import GpuLease, StoryCard
+
+    spec = new_book_spec(Preferences(text_provider="anthropic"), "B", "square-picture-book", "anime-film", tmp_path / "presets")
+    other = BookStore.create(tmp_path / "other", spec)
+    other.save_revision("plan", make_plan())
+    lease = GpuLease()
+    queues: list[JobQueue] = []
+
+    def queue(book, provider, checker=None):
+        q = JobQueue(
+            book, lambda: provider, RecordingHub(), 100, 1, backoff=FAST, gpu=lease,
+            checker_factory=(lambda: checker) if checker is not None else None,
+        )  # fmt: skip
+        queues.append(q)
+        return q
+
+    class Ctx:
+        books_lock = threading.RLock()
+        open_books: dict = {}
+        gpu = lease
+
+    ctx = Ctx()
+
+    class Book:
+        def __init__(self, q):
+            self.queue = q
+
+    def make(provider_a, provider_b, checker_b=None):
+        a, b = queue(store, provider_a), queue(other, provider_b, checker_b)
+        ctx.open_books.update({"a": Book(a), "b": Book(b)})
+        return a, b, StoryCard(ctx)
+
+    yield make, other, lease
+    for q in queues:
+        q.close()
+    other.close()
+
+
+def test_a_story_in_one_book_makes_another_books_pictures_wait_then_they_run(shared_card):
+    make, other, lease = shared_card
+    order: list[str] = []
+    pictures = CardPictures(order)
+    a, b, card = make(FakeImageProvider(), pictures)
+    story = CardStory(card, order, gated=True)
+    pictures.story = story
+    story_id = asyncio.run(a.submit_text("Story", story.work()))
+    assert story.started.wait(WAIT) and lease.holder_kind() == "story"
+    batch = submit(b, ["ill-1", "ill-2"], other)
+    time.sleep(0.3)
+    try:
+        assert "make" not in order
+        assert run_of(b, batch)["state"] == "running" and run_of(b, batch)["progress"] == {"waiting": True}
+        story.proceed.set()
+        assert a.wait_idle(WAIT) and b.wait_idle(WAIT)
+        assert order[:4] == ["story", "story unloaded", "make", "make"] and pictures.overlaps == 0
+        assert run_of(b, batch)["state"] == "complete" and not run_of(b, batch)["progress"]
+        assert run_of(a, story_id)["state"] == "complete"
+        assert items_of(b, batch) == ["complete", "complete"]
+    finally:
+        story.proceed.set()
+
+
+def test_pictures_in_one_book_make_another_books_story_wait_then_it_runs(shared_card):
+    make, other, lease = shared_card
+    order: list[str] = []
+    pictures = CardPictures(order, gate={1})
+    a, b, card = make(FakeImageProvider(), pictures)
+    story = CardStory(card, order, pictures=pictures)
+    batch = submit(b, ["ill-1", "ill-2"], other)
+    assert pictures.started.wait(WAIT) and lease.holder_kind() == "pictures"
+    story_id = asyncio.run(a.submit_text("Story", story.work()))
+    time.sleep(0.3)
+    try:
+        assert not story.started.is_set()
+        assert run_of(a, story_id)["state"] == "running" and run_of(a, story_id)["progress"]["waiting"] is True
+        pictures.proceed.set()
+        assert a.wait_idle(WAIT) and b.wait_idle(WAIT)
+        assert order == ["make", "make", "release(images)", "story", "story unloaded"]
+        assert story.overlaps == 0 and story.committed == ["story"]
+        assert run_of(b, batch)["state"] == run_of(a, story_id)["state"] == "complete"
+        assert lease.holder_kind() is None
+    finally:
+        pictures.proceed.set()
+
+
+def test_an_idle_picture_worker_lets_go_during_its_books_export_before_another_books_story(shared_card):
+    make, other, lease = shared_card
+    order: list[str] = []
+    pictures = CardPictures(order)
+    a, b, card = make(FakeImageProvider(), pictures)
+    export_started, export_proceed = threading.Event(), threading.Event()
+
+    def export():
+        export_started.set()
+        assert export_proceed.wait(WAIT), "the test never opened the gate"
+        order.append("exported")
+
+    submit(b, ["ill-1"], other)
+    asyncio.run(b.submit_text("Export", TextWork("export", export, lambda r: None)))
+    assert export_started.wait(WAIT)
+    try:
+        assert lease.holder_kind() == "pictures" and pictures.holding  # b's worker is loaded, idle
+        story = CardStory(card, order, pictures=pictures)
+        asyncio.run(a.submit_text("Story", story.work()))
+        assert a.wait_idle(WAIT)
+        assert order == ["make", "release(images)", "story", "story unloaded"] and story.overlaps == 0
+        export_proceed.set()
+        assert b.wait_idle(WAIT) and order[-1] == "exported"
+    finally:
+        export_proceed.set()
+
+
+@pytest.mark.parametrize("how", ["cancel", "pause"])
+def test_a_picture_run_waiting_for_the_card_can_be_stopped_and_asks_for_nothing(shared_card, how):
+    make, other, lease = shared_card
+    order: list[str] = []
+    pictures = CardPictures(order)
+    a, b, card = make(FakeImageProvider(), pictures)
+    story = CardStory(card, order, gated=True)
+    asyncio.run(a.submit_text("Story", story.work()))
+    assert story.started.wait(WAIT)
+    batch = submit(b, ["ill-1", "ill-2"], other)
+    time.sleep(0.3)
+    try:
+        assert run_of(b, batch)["progress"] == {"waiting": True}
+        getattr(b, how)(batch)
+        assert b.wait_stopped(WAIT)
+        assert pictures.calls == 0 and run_of(b, batch)["requests"] == 0
+        if how == "cancel":
+            assert run_of(b, batch)["state"] == "cancelled" and items_of(b, batch) == ["cancelled", "cancelled"]
+        else:
+            assert run_of(b, batch)["state"] == "paused" and items_of(b, batch) == ["pending", "pending"]
+        assert not run_of(b, batch)["progress"]
+        story.proceed.set()
+        assert a.wait_idle(WAIT)
+        if how == "pause":
+            b.resume(batch)
+            assert b.wait_idle(WAIT)
+            assert items_of(b, batch) == ["complete", "complete"] and pictures.calls == 2
+    finally:
+        story.proceed.set()
+
+
+def test_a_batch_checks_and_remakes_on_its_own_hold_of_the_card(shared_card):
+    make, other, lease = shared_card
+    order: list[str] = []
+    pictures = CardPictures(order)
+    checker = RecordingChecker(order, answers={"ill-1": [failed("hands"), None]}, pictures=pictures)
+    a, b, card = make(FakeImageProvider(), pictures, checker)
+    batch = asyncio.run(b.submit_images("Pictures", [checked_work(other, "ill-1")]))
+    assert b.wait_idle(WAIT)
+    assert run_of(b, batch)["state"] == "complete"
+    assert order[:4] == ["make", "release(images)", "check", "release(checker)"] and order.count("make") == 2
+    story = CardStory(card, order)
+    asyncio.run(a.submit_text("Story", story.work()))
+    assert a.wait_idle(WAIT) and story.committed == ["story"] and lease.holder_kind() is None

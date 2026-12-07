@@ -225,8 +225,11 @@
   // One primary: the next thing to do. The others stay at hand as secondary buttons.
   const busy = $derived(locked || act.working)
   const approved = $derived(view?.approval.status === 'approved')
-  const outlineButton = $derived<FooterAction>({ label: 'Generate outline', onclick: makeOutline, disabled: busy })
-  const writeButton = $derived<FooterAction>({ label: 'Write story', onclick: writeStory, disabled: busy || !hasOutline })
+  // Without the engine or a story model nothing can be written: the note above says why.
+  const noModel = $derived(!!view?.story_model_missing && !readOnly)
+  const why = $derived(noModel ? 'story-model-missing' : undefined)
+  const outlineButton = $derived<FooterAction>({ label: 'Generate outline', onclick: makeOutline, disabled: busy || noModel, describedBy: why })
+  const writeButton = $derived<FooterAction>({ label: 'Write story', onclick: writeStory, disabled: busy || !hasOutline || noModel, describedBy: why })
   const approveButton = $derived<FooterAction>({ label: 'Approve story', onclick: approve, disabled: busy || !hasStory })
   const footer = $derived.by(() => {
     if (approved) return { primary: continueTo(bookId, 'story'), secondary: [outlineButton, writeButton] }
@@ -244,9 +247,11 @@
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={overallError} />{/snippet}
   </StepHeader>
 
-  {#if view?.story_model_missing && !readOnly}
+  {#if noModel}
     <div class="banner warning setup">
-      <p>Install the local AI engine and a story model in Settings</p>
+      <p id="story-model-missing">
+        Install the local AI engine and a story model in Settings. Until then, Generate outline and Write story cannot be used.
+      </p>
       <button type="button" class="btn" onclick={() => navigate({ name: 'settings', section: 'local-ai' })}>
         Open Local AI engine settings
       </button>

@@ -254,7 +254,9 @@ from bookcreator.text.base import BadAnswer  # noqa: E402
 from bookcreator.text.local import (  # noqa: E402
     CUT_OFF,
     TIMEOUT,
+    TOO_LONG,
     LocalTextBackend,
+    chars_per_token,
     context_size,
 )
 
@@ -421,7 +423,6 @@ def test_a_repeat_limit_is_a_bad_answer_that_can_be_asked_again():
 @pytest.mark.parametrize(
     ("status", "error", "says"),
     [
-        (400, "the input length exceeds the context length (prompt longer than num_ctx)", "too long"),
         (400, "Failed to initialize samplers: std::exception", "cannot give"),
         (404, "model 'qwen3.5:9b' not found", "Install it in Settings"),
         (500, "something else broke", "500"),
@@ -435,12 +436,57 @@ def test_engine_errors_are_plain_text_errors(status, error, says):
     assert says in str(info.value)
 
 
-def test_a_cut_off_answer_is_a_clear_error():
-    backend, _ = local(lambda request, body: httpx.Response(200, content=chunks('{"a": "b', done_reason="length")))
+def test_a_cut_off_answer_is_asked_again_with_more_room_then_is_a_clear_error():
+    backend, seen = local(lambda request, body: httpx.Response(200, content=chunks('{"a": "b', done_reason="length")))
     with pytest.raises(TextError) as info:
         backend.complete("s", "u")
-    assert str(info.value) == CUT_OFF
-    assert "cut off" in CUT_OFF and "shorter book" in CUT_OFF
+    assert [body["options"]["num_ctx"] for _, _, body in seen] == [8192, 16384, 24576]
+    assert str(info.value) == CUT_OFF and not isinstance(info.value, BadAnswer)
+    assert "cut off" in CUT_OFF and "Try fewer pages" in CUT_OFF and "Try again" not in CUT_OFF
+
+
+def test_one_larger_context_is_enough_when_it_holds_the_answer():
+    def respond(request, body):
+        if body["options"]["num_ctx"] == 8192:
+            return httpx.Response(200, content=chunks('{"a": "b', done_reason="length"))
+        return httpx.Response(200, content=chunks('{"a": "b"}'))
+
+    backend, seen = local(respond)
+    assert backend.complete("s", "u") == '{"a": "b"}'
+    assert [body["options"]["num_ctx"] for _, _, body in seen] == [8192, 16384]
+
+
+def test_a_prompt_too_long_for_the_context_is_sent_again_with_more_room():
+    def respond(request, body):
+        if body["options"]["num_ctx"] < 24576:
+            return httpx.Response(400, json={"error": "the input length exceeds the context length"})
+        return httpx.Response(200, content=chunks("{}"))
+
+    backend, seen = local(respond)
+    assert backend.complete("s", "u") == "{}"
+    assert [body["options"]["num_ctx"] for _, _, body in seen] == [8192, 16384, 24576]
+    backend, seen = local(lambda request, body: httpx.Response(400, json={"error": "prompt longer than num_ctx"}))
+    with pytest.raises(TextError) as info:
+        backend.complete("s", "u")
+    assert str(info.value) == TOO_LONG and "Try fewer pages" in TOO_LONG and len(seen) == 3
+
+
+def test_a_400_that_names_a_repeat_option_is_no_bad_answer():
+    backend, seen = local(lambda request, body: httpx.Response(400, json={"error": "invalid repeat_penalty value"}))
+    with pytest.raises(TextError) as info:
+        backend.complete("s", "u")
+    assert not isinstance(info.value, BadAnswer) and len(seen) == 1
+
+
+def test_a_book_not_in_english_counts_three_characters_a_token():
+    assert chars_per_token("en") == chars_per_token("en-GB") == 4
+    assert chars_per_token("pl") == chars_per_token(None) - 1 == 3
+    prompt = "u" * 3 * 6000  # 4500 tokens in English, 6000 in Polish (with 3072 for the answer)
+    assert context_size("", prompt, 8192, chars_per_token("en")) == 8192
+    assert context_size("", prompt, 8192, chars_per_token("pl")) == 16384
+    backend, seen = local(lambda request, body: httpx.Response(200, content=chunks("{}")), language="pl")
+    backend.complete("s", prompt)
+    assert seen[0][2]["options"]["num_ctx"] == 16384
 
 
 def test_a_stream_that_ends_early_is_an_error():
@@ -471,12 +517,61 @@ def test_a_slow_answer_stops_after_the_timeout():
         backend.complete("s", "u")
 
 
-def test_before_each_request_the_hook_runs():
-    hooked: list = []
-    backend, seen = local(lambda request, body: httpx.Response(200, content=chunks("{}")), before_request=lambda: hooked.append(len(seen)))
+class RecordingCard:
+    """The graphics card as the backend sees it (`engine.gpu.StoryCard`)."""
+
+    def __init__(self, busy=None):
+        self.owner = None
+        self.calls: list = []
+        self.busy = busy
+
+    def take(self, owner):
+        self.calls.append("take")
+        if self.busy is not None and self.owner is None:
+            raise TextError(self.busy)
+        self.owner = owner
+
+    def holds(self, owner):
+        return self.owner is owner
+
+    def give_back(self, owner):
+        self.calls.append("give_back")
+        if self.owner is owner:
+            self.owner = None
+
+
+def test_the_backend_takes_the_card_before_its_requests_and_gives_it_back_after_unloading():
+    card = RecordingCard()
+    engine = StubEngine()
+
+    def respond(request, body):
+        card.calls.append(request.url.path)
+        return httpx.Response(200, content=chunks("{}")) if request.url.path == "/api/chat" else httpx.Response(200, json={})
+
+    backend, _ = local(respond, engine=engine, gpu=card)
     backend.complete("s", "u")
     backend.complete("s", "u")
-    assert hooked == [0, 1]  # each time before the request goes out
+    assert card.calls == ["take", "/api/chat", "take", "/api/chat"] and card.holds(backend)
+    backend.release()
+    assert card.calls[-2:] == ["/api/generate", "give_back"] and card.owner is None
+    assert engine.waited == ["qwen3.5:9b"]
+
+
+def test_a_backend_that_never_took_the_card_leaves_the_model_alone():
+    card = RecordingCard()
+    card.owner = object()  # another run writes a story
+    backend, seen = local(lambda request, body: httpx.Response(200, json={}), gpu=card)
+    assert "ready" in backend.check()
+    backend.release()  # the connection test's release
+    assert seen == [] and card.owner is not None
+
+
+def test_a_busy_card_is_a_plain_error_and_nothing_is_asked():
+    card = RecordingCard(busy="Pictures are being made on the graphics card. Try again when they are done.")
+    backend, seen = local(lambda request, body: httpx.Response(200, content=chunks("{}")), gpu=card)
+    with pytest.raises(TextError, match="Pictures are being made"):
+        backend.plain_text().complete("s", "u")
+    assert seen == []
 
 
 def test_release_unloads_the_story_model_and_waits_for_it():
@@ -528,6 +623,26 @@ def test_the_factory_makes_the_local_backend_with_the_chosen_story_model():
     # a book naming a model that is no story model gets the chosen one
     backend = make_text_backend(generation("local", "gpt-5"), FakeSecrets(), engine=engine, story_model="qwen3.5:9b")
     assert backend.model.id == "qwen3.5:9b"
+    card = RecordingCard()
+    backend = make_text_backend(generation("local"), FakeSecrets(), engine=engine, story_model="qwen3.5:9b", gpu=card, language="pl")
+    assert backend.language == "pl" and backend._gpu is card and backend.plain_text()._gpu is card
+
+
+def test_the_apps_text_backend_for_a_local_book_takes_the_apps_card(tmp_path):
+    from bookcreator.engine.gpu import StoryCard
+    from bookcreator.settings.prefs import new_book_spec
+
+    from bookcreator.context import AppContext
+    from bookcreator.settings.library import Library
+    from bookcreator.settings.prefs import Preferences
+    from bookcreator.settings.secrets import Secrets
+
+    presets = tmp_path / "presets"
+    ctx = AppContext(tmp_path / "config", Preferences(), Secrets(), Library(tmp_path / "config"), presets, engine=StubEngine())
+    spec = new_book_spec(Preferences(text_provider="local"), "Local", "square-picture-book", "anime-film", presets)
+    backend = ctx.text_factory(spec, ctx.secrets)
+    assert isinstance(backend, LocalTextBackend) and isinstance(backend._gpu, StoryCard)
+    assert backend._gpu._lease is ctx.gpu and backend.language == spec.language
 
 
 def test_the_factory_says_what_to_install():

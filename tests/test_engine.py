@@ -933,22 +933,16 @@ def test_the_story_model_pref_round_trips_through_the_api(tmp_path):
 
 
 class StubQueue:
-    """A book's job queue as the GPU hand-off sees it."""
+    """A book's job queue as the graphics card's hand-off sees it."""
 
-    def __init__(self, active=False, pictures=()):
-        self.active = active
-        self.pictures = list(pictures)  # what `making_pictures` answers, one reading at a time
+    def __init__(self, lease=None):
+        self.lease = lease
         self.released = 0
 
-    def has_active(self):
-        return self.active
-
-    def release_provider(self):
+    def release_idle_gpu(self):
         self.released += 1
-        return True
-
-    def making_pictures(self):
-        return self.pictures.pop(0) if self.pictures else False
+        if self.lease is not None:
+            self.lease.release(self)  # its worker is gone, so is its hold on the card
 
 
 class StubBook:
@@ -956,58 +950,121 @@ class StubBook:
         self.queue = queue
 
 
-def gpu_ctx(*queues):
-    import threading
+def gpu_ctx(*queues, lease=None):
+    from bookcreator.engine.gpu import GpuLease
 
     class Ctx:
         books_lock = threading.RLock()
         open_books = {f"book-{i}": StubBook(q) for i, q in enumerate(queues)}
+        gpu = lease or GpuLease()
 
     return Ctx()
 
 
-def test_before_a_story_request_idle_picture_workers_let_go(tmp_path):
-    from bookcreator.engine.gpu import before_story_request
+def test_the_card_has_one_owner_and_its_owner_may_take_it_again():
+    from bookcreator.engine.gpu import GpuLease
 
-    idle, busy = StubQueue(), StubQueue(active=True)
-    before_story_request(gpu_ctx(idle, busy), pause=0)
-    assert (idle.released, busy.released) == (1, 0)  # a book with work keeps its worker
+    lease, a, b = GpuLease(), object(), object()
+    assert lease.try_acquire(a, "pictures") and lease.try_acquire(a, "pictures")
+    lease.acquire(a, "pictures")  # no wait for its own owner
+    assert not lease.try_acquire(b, "story") and lease.holder_kind() == "pictures"
+    lease.release(b)  # not b's to let go
+    assert lease.held_by(a)
+    lease.release(a)
+    assert lease.holder_kind() is None and lease.try_acquire(b, "story") and lease.held_by(b)
 
 
-def test_a_story_request_waits_while_another_book_makes_pictures():
-    from bookcreator.engine.gpu import before_story_request
-    from bookcreator.text.base import RunHooks, run_hooks
+def test_a_waiter_says_it_waits_and_gets_the_card_when_it_is_let_go():
+    from bookcreator.engine.gpu import GpuLease
 
-    other = StubQueue(active=True, pictures=[True, True, False])
+    lease, a, b = GpuLease(), object(), object()
+    lease.try_acquire(a, "pictures")
     seen: list = []
-    hooks = RunHooks(checkpoint=lambda: seen.append("check"), waiting=lambda on: seen.append(("waiting", on)))
-    with run_hooks(hooks):
-        before_story_request(gpu_ctx(other), pause=0)
-    assert seen == [("waiting", True), "check", "check", ("waiting", False)]
-    assert other.pictures == []
+    let_go = threading.Timer(0.1, lambda: lease.release(a))
+    let_go.start()
+    lease.acquire(b, "story", waiting=seen.append, check=lambda: None, poll=0.01)
+    assert seen == [True, False] and lease.held_by(b)
 
 
-def test_a_story_run_stopped_while_it_waits_for_pictures_stops_waiting():
-    from bookcreator.engine.gpu import before_story_request
+def test_a_waiter_that_is_stopped_stops_waiting_without_the_card():
+    from bookcreator.engine.gpu import GpuLease
+
+    class Stopped(Exception):
+        pass
+
+    lease, a, b = GpuLease(), object(), object()
+    lease.try_acquire(a, "pictures")
+    looks: list = []
+
+    def check():
+        looks.append(1)
+        if len(looks) == 3:
+            raise Stopped
+
+    seen: list = []
+    with pytest.raises(Stopped):
+        lease.acquire(b, "story", check=check, waiting=seen.append, poll=0.001)
+    assert seen == [True, False] and lease.held_by(a)
+
+
+def test_before_a_story_model_takes_the_card_every_book_lets_go_of_its_idle_worker():
+    from bookcreator.engine.gpu import GpuLease, StoryCard
+
+    lease = GpuLease()
+    idle_a, idle_b = StubQueue(lease), StubQueue(lease)
+    lease.try_acquire(idle_b, "pictures")  # b's worker is loaded but idle (b runs an export)
+    ctx = gpu_ctx(idle_a, idle_b, lease=lease)
+    owner = object()
+    StoryCard(ctx).take(owner)
+    assert (idle_a.released, idle_b.released) == (1, 1) and lease.held_by(owner)
+    assert StoryCard(ctx).holds(owner)
+    StoryCard(ctx).take(owner)  # again: no wait, nothing let go again
+    assert idle_a.released == 1
+    StoryCard(ctx).give_back(owner)
+    assert lease.holder_kind() is None
+
+
+def test_a_story_run_waits_for_the_pictures_says_so_and_can_be_stopped():
+    from bookcreator.engine.gpu import GpuLease, StoryCard
     from bookcreator.text.base import RunHooks, run_hooks
 
     class Stopped(Exception):
         pass
 
-    def stop():
-        raise Stopped
+    lease = GpuLease()
+    batch = object()
+    lease.try_acquire(batch, "pictures")
+    looks: list = []
 
-    other = StubQueue(active=True, pictures=[True] * 100)
+    def check():
+        looks.append(1)
+        if len(looks) == 3:
+            raise Stopped
+
     seen: list = []
-    with run_hooks(RunHooks(checkpoint=stop, waiting=lambda on: seen.append(on))), pytest.raises(Stopped):
-        before_story_request(gpu_ctx(other), pause=0)
-    assert seen == [True, False]
+    with run_hooks(RunHooks(checkpoint=check, waiting=seen.append)), pytest.raises(Stopped):
+        StoryCard(gpu_ctx(lease=lease)).take(object())
+    assert seen == [True, False] and lease.held_by(batch)
+
+    seen.clear()
+    owner = object()
+    threading.Timer(0.1, lambda: lease.release(batch)).start()
+    with run_hooks(RunHooks(checkpoint=lambda: None, waiting=seen.append)):
+        StoryCard(gpu_ctx(lease=lease)).take(owner)
+    assert seen == [True, False] and lease.held_by(owner)
 
 
-def test_a_story_request_outside_a_run_does_not_wait_for_pictures_it_says_so():
-    from bookcreator.engine.gpu import PICTURES_BUSY, before_story_request
+def test_a_story_request_outside_a_run_does_not_wait_it_says_who_has_the_card():
+    from bookcreator.engine.gpu import PICTURES_BUSY, STORY_BUSY, GpuLease, StoryCard
     from bookcreator.text.base import TextError
 
+    lease = GpuLease()
+    lease.try_acquire(object(), "pictures")
     with pytest.raises(TextError) as info:
-        before_story_request(gpu_ctx(StubQueue(active=True, pictures=[True])), pause=0)
+        StoryCard(gpu_ctx(lease=lease)).take(object())
     assert str(info.value) == PICTURES_BUSY
+    lease = GpuLease()
+    lease.try_acquire(object(), "story")
+    with pytest.raises(TextError) as info:
+        StoryCard(gpu_ctx(lease=lease)).take(object())
+    assert str(info.value) == STORY_BUSY

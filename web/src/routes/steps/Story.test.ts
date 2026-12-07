@@ -276,8 +276,14 @@ describe('Story', () => {
 
   it('says to install the local AI engine and a story model, with a button to that part of Settings', async () => {
     show({ view: view({ story_model_missing: true }) })
-    const note = await screen.findByText('Install the local AI engine and a story model in Settings')
-    expect(note).toBeInTheDocument()
+    const note = await screen.findByText(/^Install the local AI engine and a story model in Settings\./)
+    expect(note).toHaveTextContent('Until then, Generate outline and Write story cannot be used.')
+    for (const name of ['Generate outline', 'Write story']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription(note.textContent!.trim())
+    }
+    expect(screen.getByRole('button', { name: 'Approve story' })).toBeEnabled()
     await userEvent.click(screen.getByRole('button', { name: 'Open Local AI engine settings' }))
     expect(window.location.hash).toBe('#/settings?section=local-ai')
     window.location.hash = ''
@@ -286,7 +292,9 @@ describe('Story', () => {
   it('says nothing about installing when the story model is there', async () => {
     show({ view: view({ story_model_missing: false }) })
     await screen.findByRole('textbox', { name: 'Narration, beat 1' })
-    expect(screen.queryByText('Install the local AI engine and a story model in Settings')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Install the local AI engine and a story model/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Generate outline' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Generate outline' })).not.toHaveAttribute('aria-describedby')
   })
 
   it('tells the author of a book not in English that its text is checked for language', async () => {
