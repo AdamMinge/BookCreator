@@ -2,7 +2,8 @@
   import { createAction } from '../lib/action.svelte'
   import { api } from '../lib/api'
   import { message } from '../lib/errors'
-  import type { BookPayload } from '../lib/types'
+  import { fileUrl } from '../lib/files'
+  import type { BookPayload, IllustrationsView } from '../lib/types'
   import { createViewSync } from '../lib/viewSync'
 
   // "Use in scenes": which pictures of the plan show a place or a thing. The ticks are the author's
@@ -62,10 +63,21 @@
     fail: (e) => (loadError = message(e, 'Could not load the pictures.')),
   })
 
+  // What each picture shows, to tell the pages apart: its scene description and, when a version is
+  // chosen, that picture. Without it the rows are still there, by their names.
+  let shown = $state<Record<string, { description: string; path: string | null }>>({})
+  const looks = createViewSync<IllustrationsView>({
+    fetch: () => api.get<IllustrationsView>(`/books/${encodeURIComponent(bookId)}/illustrations`),
+    take: (next) => {
+      shown = Object.fromEntries(next.illustrations.map((i) => [i.id, { description: i.description, path: i.selected?.path ?? null }]))
+    },
+  })
+
   $effect(() => {
     refresh
     mine
     void sync.load()
+    void looks.load()
   })
 
   const toggle = (id: string, on: boolean) => {
@@ -108,17 +120,29 @@
         </p>
         <ul>
           {#each scenes as scene (scene.illustration_id)}
+            {@const look = shown[scene.illustration_id]}
             <li>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={ticked.includes(scene.illustration_id)}
-                  disabled={readOnly || act.working}
-                  onchange={(e) => toggle(scene.illustration_id, e.currentTarget.checked)}
-                />
-                <span>{scene.label}</span>
-                {#if scene.mentions}<span class="badge">may mention {name}</span>{/if}
-              </label>
+              {#if look?.path}
+                <img class="thumb" src={fileUrl(bookId, look.path, 128)} alt="" loading="lazy" />
+              {:else}
+                <span class="thumb none" aria-hidden="true"></span>
+              {/if}
+              <div class="what">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={ticked.includes(scene.illustration_id)}
+                    disabled={readOnly || act.working}
+                    aria-describedby={look?.description ? `${uid}-${scene.illustration_id}` : undefined}
+                    onchange={(e) => toggle(scene.illustration_id, e.currentTarget.checked)}
+                  />
+                  <span>{scene.label}</span>
+                  {#if scene.mentions}<span class="badge">may mention {name}</span>{/if}
+                </label>
+                {#if look?.description}
+                  <span id="{uid}-{scene.illustration_id}" class="muted line" title={look.description}>{look.description}</span>
+                {/if}
+              </div>
             </li>
           {/each}
         </ul>
@@ -158,8 +182,36 @@
     margin: 0;
     padding: 0;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
     gap: var(--space-1) var(--space-4);
+  }
+  li {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    min-width: 0;
+  }
+  .what {
+    display: grid;
+    min-width: 0;
+  }
+  .thumb {
+    width: 3rem;
+    height: 3rem;
+    flex: none;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+  }
+  .thumb.none {
+    border-style: dashed;
+    background: var(--surface-2);
+  }
+  .line {
+    font-size: 0.85rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   label {
     display: flex;

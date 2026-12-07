@@ -48,9 +48,18 @@ const scenes: Scene[] = [
 ]
 
 /** What the routes answer: the looks of each subject by target, and the scenes of a subject. */
-function serve(lists: Record<string, CandidateList> = {}, sceneList: Scene[] = scenes): void {
+type Picture = { id: string; name: string; description: string; selected: { path: string } | null }
+const pictures: Picture[] = [
+  { id: 'ill-1', name: 'Cover', description: 'The cover: a boy at a gate', selected: { path: 'images/ill-1/chosen.png' } },
+  { id: 'ill-2', name: 'Page 2', description: 'Max runs across the lawn under the apple tree', selected: null },
+  { id: 'ill-3', name: 'Page 3', description: 'Grandma waters the garden', selected: null },
+  { id: 'ill-4', name: 'Page 4', description: 'Bedtime', selected: { path: 'images/ill-4/chosen.png' } },
+]
+
+function serve(lists: Record<string, CandidateList> = {}, sceneList: Scene[] = scenes, shown: Picture[] = pictures): void {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path.endsWith('/scenes')) return sceneList
+    if (path.endsWith('/illustrations')) return { illustrations: shown }
     const target = decodeURIComponent(path.split('target=')[1] ?? '')
     return lists[target] ?? list(target, [], null)
   })
@@ -252,6 +261,42 @@ describe('Use in scenes', () => {
     vi.mocked(api.put).mockRejectedValue(new ApiError(409, 'There are no pages planned yet.', { code: 'no_plan' }))
     await userEvent.click(within(group).getByRole('button', { name: 'Save' }))
     expect(await within(group).findByRole('alert')).toHaveTextContent('There are no pages planned yet.')
+  })
+
+  it('shows the chosen picture as a small thumbnail, and the scene description when there is none', async () => {
+    const { card } = await open()
+    await userEvent.click(await within(card).findByRole('button', { name: /Use in scenes/ }))
+    const group = await within(card).findByRole('group', { name: 'Use in scenes' })
+    const row = (label: string) => within(group).getByRole('checkbox', { name: new RegExp(`^${label}`) }).closest('li') as HTMLElement
+    await waitFor(() => expect(row('Cover').querySelector('img')).not.toBeNull())
+    const thumb = row('Cover').querySelector('img') as HTMLImageElement
+    expect(thumb.getAttribute('src')).toContain('images/ill-1/chosen.png')
+    expect(thumb).toHaveAttribute('alt', '') // decorative: the checkbox names the page, the description describes it
+    // a picture with none chosen has no thumbnail, and its scene description tells it apart (one line, clipped)
+    expect(row('Page 3').querySelector('img')).toBeNull()
+    const text = within(row('Page 3')).getByText('Grandma waters the garden')
+    expect(text).toHaveAttribute('title', 'Grandma waters the garden')
+    expect(within(row('Cover')).getByText('The cover: a boy at a gate')).toBeInTheDocument()
+  })
+
+  it('keeps the checkbox name to the page and ties the scene description to it', async () => {
+    const { card } = await open()
+    await userEvent.click(await within(card).findByRole('button', { name: /Use in scenes/ }))
+    const group = await within(card).findByRole('group', { name: 'Use in scenes' })
+    const box = await within(group).findByRole('checkbox', { name: 'Page 2' })
+    await waitFor(() => expect(box).toHaveAccessibleDescription('Max runs across the lawn under the apple tree'))
+  })
+
+  it('still lists the pictures when their descriptions cannot be loaded', async () => {
+    const { card } = await open()
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.endsWith('/illustrations')) throw new Error('nope')
+      return scenes
+    })
+    await userEvent.click(await within(card).findByRole('button', { name: /Use in scenes/ }))
+    const group = await within(card).findByRole('group', { name: 'Use in scenes' })
+    expect(await within(group).findByRole('checkbox', { name: 'Page 2' })).toBeInTheDocument()
+    expect(within(group).queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('says so when there are no pictures yet', async () => {
