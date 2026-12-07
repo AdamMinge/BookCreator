@@ -708,8 +708,13 @@ def test_a_twelve_beat_picture_book_is_written_in_three_parts_of_four(tmp_path):
         assert f"Write part {part} of 3 of the story script" in user
         assert f'exactly the beats {json.dumps(ids(first, last))}' in user
     second = llm.calls[1][1]
-    so_far = second.split("The story so far, in short:")[1].split("The last beat written")[0]
-    assert [line.split(":")[0] for line in so_far.strip().splitlines()] == ["- b1", "- b2", "- b3", "- b4"]
+    so_far = second.split("The story so far, in short")[1].split(":\n", 1)[1].split("The last beat written")[0]
+    rows = so_far.strip().splitlines()
+    assert [line.split(":")[0] for line in rows if line.startswith("- ")] == ["- b1", "- b2", "- b3", "- b4"]
+    # each written beat but the last (shown in full) also says how its text begins
+    assert rows[:2] == ["- b1: s", "  Written: b1-text word word word word word word word word word word word word "
+                        "word word word word word word word word word word word word …"]
+    assert sum(line.startswith("  Written:") for line in rows) == 3
     assert "The last beat written (b4), in full:\nNarration: b4-text word" in second
     assert "max: hello" in second.split("The last beat written")[1]
     assert "The story so far" not in llm.calls[0][1]
@@ -767,11 +772,11 @@ def test_a_comic_beat_aims_for_its_panels_bubbles_not_the_panels_whole_capacity(
     assert chunk_beats(spec) == 3
     one_panel = word_targets(spec, make_draft(4).outline)["b1"]  # one beat per page: comic_1
     bubbles, _words = panel_bubble_budget(spec, "comic_1", 0)
-    ceiling = min(bubbles * 25, page_word_capacity(spec, "comic_1", 0))
+    ceiling = min(bubbles * 15, page_word_capacity(spec, "comic_1", 0))  # bubbles of 15 words on average
     assert one_panel == (round(ceiling * 0.6), round(ceiling * 0.9))
     assert ceiling < page_word_capacity(spec, "comic_1", 0)  # the bubbles, not the whole panel
     four = word_targets(spec, make_draft(16).outline)["b1"]  # four beats per page: comic_4
-    smallest = min(min(panel_bubble_budget(spec, "comic_4", i)[0] * 25, page_word_capacity(spec, "comic_4", i))
+    smallest = min(min(panel_bubble_budget(spec, "comic_4", i)[0] * 15, page_word_capacity(spec, "comic_4", i))
                    for i in range(4))
     assert four == (round(smallest * 0.6), round(smallest * 0.9)) and four[1] < one_panel[1]
 
@@ -835,3 +840,40 @@ def test_comic_prompt_asks_for_conversations_within_the_bubble_budget(tmp_path):
     assert f"A speech bubble holds at most {words} words" in user
     assert "interruptions" in user and "own voice" in user
     assert "voice: their own way of talking, from who they are (personality: grumpy but kind)" in user
+
+
+def test_the_story_so_far_shows_how_each_written_beat_begins(tmp_path):
+    from bookcreator.story.planner import _excerpt
+
+    beat = Beat(id="b1", narration="Max found a brass key. It was cold.", action="a")
+    assert _excerpt(beat) == "Max found a brass key."
+    beat = Beat(id="b2", lines=[Line(speaker="zo", text=" Where is it? "), Line(speaker="max", text="Here.")], action="a")
+    assert _excerpt(beat) == "zo: Where is it?"
+    assert _excerpt(Beat(id="b3", action="a")) == ""
+    long = Beat(id="b4", narration=" ".join(["word"] * 30) + ".", action="a")
+    assert _excerpt(long) == " ".join(["word"] * 25) + " …"
+
+
+def test_a_comic_panel_of_one_bubble_is_not_asked_for_a_conversation(tmp_path):
+    from bookcreator.story.planner import comic_budget
+
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    spec.format.typography.body_pt = 40  # so big that a quarter-page panel takes one bubble
+    budget = comic_budget(spec, 4)
+    assert budget is not None and budget.bubbles == 1
+    llm = ScriptedLLM([beats_reply(ids(1, 3), words=6), beats_reply(["b4"], words=6)])
+    write_story(spec, make_draft(4).outline, llm)
+    user = llm.calls[0][1]
+    assert "several" not in user and "speech bubbles" not in user
+    assert "A panel holds one speech bubble" in user
+
+
+def test_the_outline_examples_name_beats_the_outline_will_have(tmp_path):
+    for pages, wanted in ((12, ("b4", "b2", "b9")), (3, ("b2", "b1", "b2")), (6, ("b2", "b2", "b4"))):
+        llm = ScriptedLLM([OUTLINE])
+        generate_outline(make_spec(tmp_path, pages=pages), llm)
+        user = llm.calls[0][1]
+        turn, plant, payoff = wanted
+        assert f'"Turn ({turn}): ..."' in user
+        assert f'{{"setup_beat": "{plant}", "payoff_beat": "{payoff}", "what": "..."}}' in user
+        assert int(payoff[1:]) <= pages  # a copied id is a beat of the outline

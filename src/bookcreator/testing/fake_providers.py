@@ -34,6 +34,13 @@ _FILLER = [
     "Everyone laughs, and the day goes on.",
 ]
 
+# Lines of dialogue that make a fake comic beat long enough.
+_COMIC_FILLER = [
+    "Look at the sky over there!",
+    "I see it, and it is huge.",
+    "Then let us go and find out.",
+]
+
 
 class FakeStoryLLM:
     """A text backend that writes a small, valid story from what the prompts say."""
@@ -84,8 +91,8 @@ class FakeStoryLLM:
 
     def _story(self, user: str) -> str:
         """The beats a part of the story asks for (`- b5 (45–65 words): ...`). A picture book's
-        narration is padded to the beat's lowest length, so it is not sent back; a comic's is not
-        (a caption is short), and its second answer is taken."""
+        narration is padded to the beat's lowest length, and a comic beat gets more lines of
+        dialogue, so that neither is sent back for being short."""
         wanted = re.findall(r"^- ([a-z0-9-]+) \((?:(\d+)–\d+ words|no text)\): ", user, re.M)
         comic = "(kind: comic)" in user
         cast = self._characters(user)
@@ -101,6 +108,14 @@ class FakeStoryLLM:
             while not comic and low and words < int(low):
                 sentence = _FILLER[filler % len(_FILLER)]
                 narration += " " + sentence
+                words += len(sentence.split())
+                filler += 1
+            # a comic talks more instead: lines of dialogue (the caption stays one sentence) up to
+            # half its lowest length, the least that is not sent back, so its panels stay roomy
+            while comic and cast and low and words < (int(low) + 1) // 2:
+                speaker = cast[filler % min(len(cast), 2)][0]
+                sentence = _COMIC_FILLER[filler % len(_COMIC_FILLER)]
+                lines.append({"speaker": speaker, "text": sentence})
                 words += len(sentence.split())
                 filler += 1
             beats.append(

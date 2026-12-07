@@ -103,6 +103,10 @@ class JobError(Exception):
     """A job action that cannot be done now. The message is for the user."""
 
 
+class _TextStopped(Exception):
+    """Raised by a text run's `report` when the run must not go on (cancelled, paused, quitting)."""
+
+
 class JobRunning(JobError):
     """A text run for the same step is already waiting or running (or paused)."""
 
@@ -1285,16 +1289,30 @@ class JobQueue:
         error: str | None = None
 
         def report(part: int, parts: int) -> None:
+            """Where text work written in parts may stop: before each part (and before a part
+            is asked again). A run that was cancelled, paused or is quitting stops here, so no
+            further request is made for it."""
             with self._cond:
-                if self._closed or run.state in FINAL_STATES:
-                    return
+                if self._closed or self._stopping or run.state not in LIVE_STATES:
+                    raise _TextStopped
                 run.progress = {"part": part, "parts": parts}
                 self._changed(run)
 
         try:
             if work is None:
                 raise JobError(INTERRUPTED_TEXT)
-            result = work.run(report) if work.reports else work.run()
+            try:
+                result = work.run(report) if work.reports else work.run()
+            except _TextStopped:
+                with self._cond:
+                    if self._closed:
+                        return
+                    if run.state not in LIVE_STATES and run.state != "paused":
+                        self._drop_locked(run, item)  # cancelled: nothing more is asked
+                    else:  # paused or quitting: it waits, and starts again from its first part
+                        item.state = "pending"
+                        self._changed(run)
+                return
             with self._cond:
                 if self._closed or run.state == "cancelled":
                     if not self._closed:

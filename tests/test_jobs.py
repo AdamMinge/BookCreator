@@ -475,6 +475,84 @@ def test_text_runs_carry_their_target_in_events_summaries_and_the_record(store):
         reopened.close()
 
 
+class PartedWork:
+    """Text work written in two parts: it reports part 1, waits for the test, then reports part 2
+    (where a stopped run stops) and writes it."""
+
+    def __init__(self):
+        self.started, self.proceed = threading.Event(), threading.Event()
+        self.parts: list[int] = []
+        self.committed: list[object] = []
+
+    def run(self, report):
+        report(1, 2)
+        self.parts.append(1)
+        self.started.set()
+        assert self.proceed.wait(WAIT)
+        report(2, 2)
+        self.parts.append(2)
+        return "story"
+
+    def work(self) -> TextWork:
+        return TextWork("story", self.run, self.committed.append, reports=True)
+
+
+def test_a_text_run_reports_its_parts(store):
+    parted = PartedWork()
+    parted.proceed.set()
+    queue = queue_for(store, FakeImageProvider())
+    run_id = asyncio.run(queue.submit_text("Story", parted.work()))
+    assert queue.wait_idle(WAIT)
+    assert parted.parts == [1, 2] and parted.committed == ["story"]
+    assert run_of(queue, run_id)["progress"] == {"part": 2, "parts": 2}
+    queue.close()
+
+
+def test_a_cancelled_text_run_asks_for_no_further_part(store):
+    parted = PartedWork()
+    queue = queue_for(store, FakeImageProvider())
+    run_id = asyncio.run(queue.submit_text("Story", parted.work()))
+    assert parted.started.wait(WAIT)
+    queue.cancel(run_id)
+    parted.proceed.set()
+    assert queue.wait_idle(WAIT)
+    assert parted.parts == [1] and parted.committed == []
+    assert run_of(queue, run_id)["state"] == "cancelled" and items_of(queue, run_id) == ["cancelled"]
+    # the target is free again, and nothing of the old run is still asking
+    assert asyncio.run(queue.submit_text("Story", TextWork("story", lambda: 1, lambda r: None)))
+    assert queue.wait_idle(WAIT)
+    queue.close()
+
+
+def test_a_quitting_queue_stops_a_text_run_before_its_next_part(store):
+    parted = PartedWork()
+    queue = queue_for(store, FakeImageProvider())
+    run_id = asyncio.run(queue.submit_text("Story", parted.work()))
+    assert parted.started.wait(WAIT)
+    queue.stop("finish", timeout=0)
+    parted.proceed.set()
+    assert queue.wait_stopped(WAIT)
+    assert parted.parts == [1] and parted.committed == []
+    assert items_of(queue, run_id) == ["pending"]  # it waits; nothing was saved
+    queue.close()
+
+
+def test_a_paused_text_run_stops_before_its_next_part_and_starts_again_when_resumed(store):
+    parted = PartedWork()
+    queue = queue_for(store, FakeImageProvider())
+    run_id = asyncio.run(queue.submit_text("Story", parted.work()))
+    assert parted.started.wait(WAIT)
+    queue.pause(run_id)
+    parted.proceed.set()
+    assert queue.wait_stopped(WAIT)
+    assert parted.parts == [1] and items_of(queue, run_id) == ["pending"]
+    queue.resume(run_id)
+    assert queue.wait_idle(WAIT)
+    assert parted.parts == [1, 1, 2] and parted.committed == ["story"]
+    assert run_of(queue, run_id)["state"] == "complete"
+    queue.close()
+
+
 def test_two_text_runs_for_one_target_cannot_both_start(store):
     from bookcreator.jobs.queue import JobRunning
 

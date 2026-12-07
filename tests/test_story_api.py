@@ -848,7 +848,7 @@ class PartsLLM(ScriptedLLM):
     def complete(self, system, user):
         self.calls.append((system, user))
         runs = self.ctx.open_books[self.book_id].queue.snapshot()["runs"]
-        self.progress.append(next(r["progress"] for r in runs if r["target"] == "story" and r["state"] == "running"))
+        self.progress.append(next((r["progress"] for r in runs if r["target"] == "story" and r["state"] == "running"), None))
         wanted = json.loads(user.split("with exactly the beats ")[1].split(" in this order")[0])
         beats = [
             {"id": i, "narration": " ".join(["word"] * 20), "lines": [], "action": "a boy walks",
@@ -875,3 +875,38 @@ def test_the_story_run_reports_the_part_it_is_writing(client, ctx, book_id):
     wait(ctx, book_id)
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == outlined["run_id"])
     assert run["progress"] is None
+
+
+class GatedPartsLLM(PartsLLM):
+    """`PartsLLM` that waits for the test before it answers its first request."""
+
+    def __init__(self, ctx, book_id):
+        super().__init__(ctx, book_id)
+        self.started, self.proceed = threading.Event(), threading.Event()
+
+    def complete(self, system, user):
+        if not self.calls:
+            self.started.set()
+            assert self.proceed.wait(WAIT), "the test never opened the gate"
+        return super().complete(system, user)
+
+
+@pytest.mark.parametrize("how", ["cancel", "quit"])
+def test_a_story_run_stopped_during_a_part_asks_for_no_further_part(client, ctx, book_id, how):
+    store = seed(ctx, book_id, story=draft(6), plan=False)  # two parts
+    before = store.state.current["story"]
+    parts = GatedPartsLLM(ctx, book_id)
+    ctx.text_factory = lambda spec, secrets: parts
+    started = client.post(url(book_id, "story/write")).json()
+    assert parts.started.wait(WAIT)
+    queue = ctx.open_books[book_id].queue
+    if how == "cancel":
+        assert client.post(url(book_id, "jobs/cancel"), json={"run_id": started["run_id"]}).status_code == 200
+    else:
+        queue.stop("finish", timeout=0)
+    parts.proceed.set()
+    assert queue.wait_stopped(WAIT)
+    assert len(parts.calls) == 1  # part 1 was answered, and part 2 never asked for
+    assert store.state.current["story"] == before  # nothing was saved
+    [item] = queue.run_items(started["run_id"])
+    assert item["state"] == ("cancelled" if how == "cancel" else "pending") and item["error"] is None

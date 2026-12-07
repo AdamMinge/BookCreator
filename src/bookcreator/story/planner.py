@@ -348,6 +348,15 @@ def _wants_subplot(spec: BookSpec) -> bool:
     return spec.content_pages >= SUBPLOT_PAGES
 
 
+def _example_beats(spec: BookSpec) -> tuple[str, str, str]:
+    """Beat ids for the examples in the outline prompt (a turn, a setup, its payoff), taken from
+    the early three quarters of the fewest beats the outline should have, so an id a model copies
+    from the example is one its outline has."""
+    fewest = _comic_beat_range(spec)[0] if spec.format.kind == "comic" else spec.content_pages
+    last = max(2, fewest * 3 // 4)
+    return f"b{max(2, last // 2)}", f"b{1 if last < 4 else 2}", f"b{last}"
+
+
 def _outline_body(raw: object) -> dict:
     """The outline answer with only the fields an outline has; `premise_line` and `arc` as text,
     whatever shape a model gave them (a smaller model adds keys or gives a list as one string)."""
@@ -384,6 +393,7 @@ def generate_outline(spec: BookSpec, llm: TextBackend) -> Outline:
     The title is only a suggestion; the book's own title is never changed here.
     """
     system = _system(_author(spec, "planning"))
+    turn, plant, payoff = _example_beats(spec)
     subplot = (
         ', then "Subplot: ..." (a second thread with its own small want, woven through the middle '
         "and tied up before the end)"
@@ -401,16 +411,16 @@ Plan the outline of this book.
 
 Give the story a real shape, written with respect for its readers and never naive:
 - `premise_line`: one sentence: who wants what, what stands in their way, and what is at stake.
-- `arc`: short entries in this order: "Want: ..." (what the main character wants), "Obstacle: ..." (what stands in the way), "Stakes: ..." (what is lost if they fail), 3 to 5 turning points as "Turn (b4): ..." (each at the beat where it happens; one of them is a low point), "Change: ..." (how a character has changed by the end){subplot}.
-- `setups`: 1 to 3 things planted early that pay off later, each {{"setup_beat": "b2", "payoff_beat": "b9", "what": "..."}}.
+- `arc`: short entries in this order: "Want: ..." (what the main character wants), "Obstacle: ..." (what stands in the way), "Stakes: ..." (what is lost if they fail), 3 to 5 turning points as "Turn ({turn}): ..." (each with the id of the beat where it happens; one of them is a low point), "Change: ..." (how a character has changed by the end){subplot}.
+- `setups`: 1 to 3 things planted early that pay off later, each {{"setup_beat": "{plant}", "payoff_beat": "{payoff}", "what": "..."}} (the ids of your own beats; the payoff comes after the setup).
 - `beats`: write {_outline_size(spec)}. Each beat is one moment of the story, in order; together they carry the arc: the want and the stakes early, each turn at its beat, the setups planted and paid off, the change at the end.
 Honour "must include" and "avoid". Write the premise line, the arc, the setups and the beat summaries in the book's language.
 `continuity` lists facts that must stay the same across the book (places, objects, who owns what,
 time of day, weather), in English.
 
 Answer with this JSON shape:
-{{"title_suggestion": "...", "premise_line": "...", "arc": ["Want: ...", "Obstacle: ...", "Stakes: ...", "Turn (b4): ...", "Change: ..."],
- "setups": [{{"setup_beat": "b2", "payoff_beat": "b9", "what": "..."}}],
+{{"title_suggestion": "...", "premise_line": "...", "arc": ["Want: ...", "Obstacle: ...", "Stakes: ...", "Turn ({turn}): ...", "Change: ..."],
+ "setups": [{{"setup_beat": "{plant}", "payoff_beat": "{payoff}", "what": "..."}}],
  "beats": [{{"id": "b1", "summary": "..."}}], "continuity": ["..."]}}
 Beat ids are lowercase letters, digits and hyphens (b1, b2, ...) and unique."""
 
@@ -481,10 +491,14 @@ def _text_template(spec: BookSpec) -> str | None:
     return templates[0] if templates else None
 
 
+AVERAGE_BUBBLE_WORDS = 15  # a comic beat is aimed at bubbles of this many words on average
+
+
 @dataclass(frozen=True)
 class ComicBudget:
-    """What one comic beat may hold: its panel's bubbles, the words a bubble holds, and the most
-    words in all (bubbles of at most `MAX_BUBBLE_WORDS`, capped by what the panel holds)."""
+    """What one comic beat may hold: its panel's bubbles, the most words one bubble holds (never
+    over `MAX_BUBBLE_WORDS`), and the most words in all: its bubbles at `AVERAGE_BUBBLE_WORDS`
+    each, capped by what the panel holds."""
 
     template: str
     bubbles: int
@@ -507,7 +521,7 @@ def comic_budget(spec: BookSpec, beats: int) -> ComicBudget | None:
     panels = []
     for index in range(n):
         bubbles, words = panel_bubble_budget(spec, template, index)
-        ceiling = min(bubbles * MAX_BUBBLE_WORDS, page_word_capacity(spec, template, index))
+        ceiling = min(bubbles * AVERAGE_BUBBLE_WORDS, page_word_capacity(spec, template, index))
         panels.append(ComicBudget(template, bubbles, words, ceiling))
     return min(panels, key=lambda p: (p.ceiling, p.bubbles))
 
@@ -573,11 +587,19 @@ def _format_note(spec: BookSpec, outline: Outline) -> str:
         )
     budget = comic_budget(spec, len(outline.beats))
     bubbles, words = (budget.bubbles, budget.bubble_words) if budget else (4, MAX_BUBBLE_WORDS)
-    many = f"usually 2 to {bubbles}; " if bubbles > 2 else ""
-    return (
+    caption = (
         "This is a comic: the story is told mostly through what the characters say. `narration` is "
         "only a short caption, for a jump in time or place or a character's inner voice ('' when "
-        "none is needed). When the moment is a conversation, write a conversation of several "
+        "none is needed). "
+    )
+    if bubbles < 2:
+        return caption + (
+            "A panel holds one speech bubble: give each beat at most one line, the moment's most "
+            f"telling words, in its speaker's own voice. A speech bubble holds at most {words} words."
+        )
+    many = f"usually 2 to {bubbles}; " if bubbles > 2 else ""
+    return caption + (
+        "When the moment is a conversation, write a conversation of several "
         f"`lines` ({many}a panel holds at most {bubbles} speech bubbles): "
         "turn-taking, questions and answers, short and long lines mixed, interruptions with \"—\", "
         f"reactions. A speech bubble holds at most {words} words: split a longer speech into "
@@ -611,6 +633,30 @@ def _beat_text(beat: Beat) -> str:
     return "\n".join(rows)
 
 
+EXCERPT_WORDS = 25
+
+
+def _excerpt(beat: Beat) -> str:
+    """A taste of what a written beat says, so later parts keep its names, objects and promises:
+    the first sentence of its narration, else its first line, cut to `EXCERPT_WORDS` words."""
+    if beat.narration.strip():
+        text = re.split(r"(?<=[.!?…])\s+", beat.narration.strip(), maxsplit=1)[0]
+    elif beat.lines:
+        text = f"{beat.lines[0].speaker}: {beat.lines[0].text.strip()}"
+    else:
+        return ""
+    words = text.split()
+    return " ".join(words[:EXCERPT_WORDS]) + (" …" if len(words) > EXCERPT_WORDS else "")
+
+
+def _so_far_row(beat: Beat, summary: str, last: bool) -> str:
+    """A written beat in "the story so far": its summary, and (except for the last beat, which is
+    shown in full) how its text begins."""
+    row = f"- {beat.id}: {summary}"
+    excerpt = "" if last else _excerpt(beat)
+    return f"{row}\n  Written: {excerpt}" if excerpt else row
+
+
 def _range(limits: dict[str, tuple[int, int, int]], beat_id: str) -> str:
     low, high, capacity = limits[beat_id]
     return f"{low}–{high} words" if capacity else "no text"
@@ -630,8 +676,8 @@ def _chunk_prompt(
     so_far = ""
     if written:
         so_far = (
-            "The story so far, in short:\n"
-            + "\n".join(f"- {b.id}: {summaries.get(b.id, '')}" for b in written)
+            "The story so far, in short (what each beat was about, and how its text begins):\n"
+            + "\n".join(_so_far_row(b, summaries.get(b.id, ""), b is written[-1]) for b in written)
             + f"\n\nThe last beat written ({written[-1].id}), in full:\n{_beat_text(written[-1])}"
         )
     to_come = ""
@@ -735,6 +781,8 @@ def write_story_with_suggestions(
         beats, proposals = ask_json(llm, system, prompt, parse_for(chunk))
         misses = _length_misses(spec, beats, limits)
         if misses:
+            if progress is not None:
+                progress(part, len(chunks))  # a checkpoint too: a stopped run asks nothing more
             try:
                 beats, more = ask_json(llm, system, _length_feedback(prompt, misses, beats), parse_for(chunk), attempts=2)
                 proposals += more
