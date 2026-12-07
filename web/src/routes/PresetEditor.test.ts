@@ -90,10 +90,31 @@ describe('built-in presets', () => {
   it('can be duplicated, not edited', async () => {
     await open(/Classic storybook/)
     expect(await screen.findByText('Built-in presets can be duplicated, not edited')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Name' })).toBeDisabled()
-    expect(screen.getByRole('textbox', { name: 'Art style prompt' })).toBeDisabled()
+    // plain text under its label, not disabled controls
+    expect(screen.queryByRole('textbox', { name: 'Name' })).not.toBeInTheDocument()
+    const name = screen.getByText('Name').closest('dl')!
+    expect(within(name).getByText('Classic storybook')).toBeInTheDocument()
+    expect(within(screen.getByText('Art style prompt').closest('dl')!).getByText('Warm gouache pictures')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
+  })
+
+  it('shows a long value in full, as text that wraps', async () => {
+    const avoid = 'photorealism, 3D render, harsh outlines, neon colours, lens flare, text in the picture, watermarks, signatures'
+    listing.styles[0] = style('storybook', { avoid, palette: ['#7fb7e6', '#f6d38a', '#7dbb8b', '#e98f7a', '#2f3e5c', '#aabbcc'] })
+    await open(/Classic storybook/)
+    const term = (await screen.findByText('Avoid')).closest('dl')!
+    expect(term.querySelector('dd')?.textContent).toBe(avoid)
+    expect(term.querySelector('dd')).toHaveClass('plain')
+    expect(within(screen.getByText('Palette').closest('dl')!).getByText(/#aabbcc$/)).toBeInTheDocument()
+  })
+
+  it('shows a built-in format as plain text too, with its page sizes listed', async () => {
+    await open(/A4 comic/)
+    expect(await screen.findByText('Built-in presets can be duplicated, not edited')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Bleed (mm)' })).not.toBeInTheDocument()
+    expect(within(screen.getByText('Bleed (mm)').closest('dl')!).getByText('3')).toBeInTheDocument()
+    expect(within(screen.getByRole('list', { name: 'Page sizes' })).getByText('A4: 210 × 297 mm')).toBeInTheDocument()
   })
 
   it('Duplicate makes a copy and opens it for editing', async () => {

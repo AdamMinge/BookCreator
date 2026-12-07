@@ -41,6 +41,8 @@
   let serverErrors: Errors = $state({})
   const errors = $derived({ ...serverErrors, ...clientErrors })
   const err = (key: string) => errorFor(errors, key) ?? null
+  /** A built-in preset is read-only: its values are shown as plain text, not as disabled controls. */
+  const ro = (value: string): string | undefined => (readOnly ? value : undefined)
 
   const row = $derived(rows.find((r) => r.kind === selected?.kind && r.preset.id === selected?.id) ?? null)
   const readOnly = $derived(row ? !row.preset.user : true)
@@ -262,7 +264,7 @@
           <div class="banner error" role="alert">{key}: {message}</div>
         {/each}
 
-        <form class:readonly={readOnly} onsubmit={(e) => { e.preventDefault(); void save() }} novalidate>
+        <form onsubmit={(e) => { e.preventDefault(); void save() }} novalidate>
           {#if styleDraft}
             <fieldset disabled={readOnly || busy}>
               <legend><h3>Art style</h3></legend>
@@ -277,32 +279,32 @@
                 {/if}
               </div>
               <div class="grid">
-                <FormField label="Name" id="p-name" error={err('name')}>
+                <FormField label="Name" id="p-name" error={err('name')} plain={ro(styleDraft!.name)}>
                   {#snippet children({ id, invalid, describedby })}
                     <input {id} class="input" bind:value={styleDraft!.name} aria-invalid={invalid} aria-describedby={describedby} />
                   {/snippet}
                 </FormField>
-                <FormField label="Description" id="p-desc" error={err('description')}>
+                <FormField label="Description" id="p-desc" error={err('description')} plain={ro(styleDraft!.description)}>
                   {#snippet children({ id, invalid, describedby })}
                     <textarea {id} class="textarea" rows="2" bind:value={styleDraft!.description} aria-invalid={invalid} aria-describedby={describedby}></textarea>
                   {/snippet}
                 </FormField>
-                <FormField label="Art style prompt" id="p-prompt" error={err('prompt')} hint="How the pictures should look. Every picture is made from it.">
+                <FormField label="Art style prompt" id="p-prompt" error={err('prompt')} hint="How the pictures should look. Every picture is made from it." plain={ro(styleDraft!.prompt)}>
                   {#snippet children({ id, invalid, describedby })}
                     <textarea {id} class="textarea" rows="4" bind:value={styleDraft!.prompt} aria-invalid={invalid} aria-describedby={describedby}></textarea>
                   {/snippet}
                 </FormField>
-                <FormField label="Avoid" id="p-avoid" error={err('avoid')} hint="What the pictures must not look like, separated by commas.">
+                <FormField label="Avoid" id="p-avoid" error={err('avoid')} hint="What the pictures must not look like, separated by commas." plain={ro(styleDraft!.avoid)}>
                   {#snippet children({ id, invalid, describedby })}
                     <input {id} class="input" bind:value={styleDraft!.avoid} aria-invalid={invalid} aria-describedby={describedby} />
                   {/snippet}
                 </FormField>
-                <FormField label="Palette" id="p-palette" error={err('palette')} hint="Colours like #d9a066, separated by commas. Shown when there is no sample picture.">
+                <FormField label="Palette" id="p-palette" error={err('palette')} hint="Colours like #d9a066, separated by commas. Shown when there is no sample picture." plain={ro(styleDraft!.palette)}>
                   {#snippet children({ id, invalid, describedby })}
                     <input {id} class="input" bind:value={styleDraft!.palette} aria-invalid={invalid} aria-describedby={describedby} />
                   {/snippet}
                 </FormField>
-                <FormField label="Extra wording for OpenAI" id="p-openai" hint="Added to the prompt when OpenAI makes the pictures. Optional.">
+                <FormField label="Extra wording for OpenAI" id="p-openai" hint="Added to the prompt when OpenAI makes the pictures. Optional." plain={ro(styleDraft!.openai_prompt)}>
                   {#snippet children({ id, describedby })}
                     <textarea {id} class="textarea" rows="2" bind:value={styleDraft!.openai_prompt} aria-describedby={describedby}></textarea>
                   {/snippet}
@@ -314,27 +316,27 @@
                   A LoRA changes how the local engine draws. It must be a .safetensors file from a Hugging Face repo, pinned to a full commit id, so that it cannot change under a book.
                 </p>
                 <div class="grid">
-                  <FormField label="LoRA repository" id="p-lora-repo" error={err('local.repo')} hint="For example someone/storybook-lora.">
+                  <FormField label="LoRA repository" id="p-lora-repo" error={err('local.repo')} hint="For example someone/storybook-lora." plain={ro(styleDraft!.repo)}>
                     {#snippet children({ id, invalid, describedby })}
                       <input {id} class="input" bind:value={styleDraft!.repo} aria-invalid={invalid} aria-describedby={describedby} />
                     {/snippet}
                   </FormField>
-                  <FormField label="LoRA file" id="p-lora-file" error={err('local.file')} hint="The .safetensors file inside the repo.">
+                  <FormField label="LoRA file" id="p-lora-file" error={err('local.file')} hint="The .safetensors file inside the repo." plain={ro(styleDraft!.file)}>
                     {#snippet children({ id, invalid, describedby })}
                       <input {id} class="input" bind:value={styleDraft!.file} aria-invalid={invalid} aria-describedby={describedby} />
                     {/snippet}
                   </FormField>
-                  <FormField label="LoRA revision" id="p-lora-revision" error={err('local.revision')} hint="The full 40-character commit id.">
+                  <FormField label="LoRA revision" id="p-lora-revision" error={err('local.revision')} hint="The full 40-character commit id." plain={ro(styleDraft!.revision)}>
                     {#snippet children({ id, invalid, describedby })}
                       <input {id} class="input" bind:value={styleDraft!.revision} aria-invalid={invalid} aria-describedby={describedby} />
                     {/snippet}
                   </FormField>
-                  <FormField label="LoRA weight" id="p-lora-weight" error={err('local.weight')} hint="How strongly it applies. 1 is full strength.">
+                  <FormField label="LoRA weight" id="p-lora-weight" error={err('local.weight')} hint="How strongly it applies. 1 is full strength." plain={ro(styleDraft!.weight)}>
                     {#snippet children({ id, invalid, describedby })}
                       <input {id} class="input" inputmode="decimal" bind:value={styleDraft!.weight} aria-invalid={invalid} aria-describedby={describedby} />
                     {/snippet}
                   </FormField>
-                  <FormField label="LoRA trigger word" id="p-lora-trigger" hint="A word the LoRA needs in the prompt, if it names one.">
+                  <FormField label="LoRA trigger word" id="p-lora-trigger" hint="A word the LoRA needs in the prompt, if it names one." plain={ro(styleDraft!.trigger)}>
                     {#snippet children({ id, describedby })}
                       <input {id} class="input" bind:value={styleDraft!.trigger} aria-describedby={describedby} />
                     {/snippet}
@@ -346,17 +348,17 @@
             <fieldset disabled={readOnly || busy}>
               <legend><h3>Format</h3></legend>
               <div class="grid">
-                <FormField label="Name" id="p-name" error={err('name')}>
+                <FormField label="Name" id="p-name" error={err('name')} plain={ro(formatDraft!.name)}>
                   {#snippet children({ id, invalid, describedby })}
                     <input {id} class="input" bind:value={formatDraft!.name} aria-invalid={invalid} aria-describedby={describedby} />
                   {/snippet}
                 </FormField>
-                <FormField label="Description" id="p-desc">
+                <FormField label="Description" id="p-desc" plain={ro(formatDraft!.description)}>
                   {#snippet children({ id })}
                     <textarea {id} class="textarea" rows="2" bind:value={formatDraft!.description}></textarea>
                   {/snippet}
                 </FormField>
-                <FormField label="Kind" id="p-kind">
+                <FormField label="Kind" id="p-kind" plain={ro(formatDraft!.kind === 'comic' ? 'Comic' : 'Picture book')}>
                   {#snippet children({ id })}
                     <select {id} class="select" bind:value={formatDraft!.kind} onchange={kindChanged}>
                       <option value="picture_book">Picture book</option>
@@ -364,12 +366,12 @@
                     </select>
                   {/snippet}
                 </FormField>
-                <FormField label="Bleed (mm)" id="p-bleed" error={err('bleed_mm')} hint="Picture that runs past the trim, for printing.">
+                <FormField label="Bleed (mm)" id="p-bleed" error={err('bleed_mm')} hint="Picture that runs past the trim, for printing." plain={ro(formatDraft!.bleed)}>
                   {#snippet children({ id, invalid, describedby })}
                     <input {id} class="input" inputmode="decimal" bind:value={formatDraft!.bleed} aria-invalid={invalid} aria-describedby={describedby} />
                   {/snippet}
                 </FormField>
-                <FormField label="Safe margin (mm)" id="p-safe" error={err('safe_margin_mm')} hint="Text stays this far from the trim.">
+                <FormField label="Safe margin (mm)" id="p-safe" error={err('safe_margin_mm')} hint="Text stays this far from the trim." plain={ro(formatDraft!.safe)}>
                   {#snippet children({ id, invalid, describedby })}
                     <input {id} class="input" inputmode="decimal" bind:value={formatDraft!.safe} aria-invalid={invalid} aria-describedby={describedby} />
                   {/snippet}
@@ -378,6 +380,11 @@
 
               <fieldset class="sizes" aria-describedby={err('page_sizes') || err('default_page_size') ? 'sizes-error' : undefined}>
                 <legend><h4>Page sizes</h4></legend>
+                {#if readOnly}
+                  <ul class="plain-sizes" aria-label="Page sizes">
+                    {#each formatDraft.sizes as size (size.name)}<li>{size.name}: {size.width} × {size.height} mm</li>{/each}
+                  </ul>
+                {:else}
                 {#each formatDraft.sizes as size, i (i)}
                   <div class="size">
                     <input class="input" aria-label="Page size name {i + 1}" placeholder="Name, e.g. A4" bind:value={size.name} />
@@ -388,7 +395,8 @@
                   </div>
                 {/each}
                 <button type="button" class="btn small" onclick={addSize}>Add a page size</button>
-                <FormField label="Default page size" id="p-default-size" error={err('default_page_size')}>
+                {/if}
+                <FormField label="Default page size" id="p-default-size" error={err('default_page_size')} plain={ro(formatDraft!.defaultPageSize)}>
                   {#snippet children({ id, invalid, describedby })}
                     <select {id} class="select" bind:value={formatDraft!.defaultPageSize} aria-invalid={invalid} aria-describedby={describedby}>
                       {#each formatDraft!.sizes.filter((s) => s.name.trim()) as size (size.name)}<option value={size.name.trim()}>{size.name.trim()}</option>{/each}
@@ -418,24 +426,24 @@
               <fieldset class="type">
                 <legend><h4>Type</h4></legend>
                 <div class="grid">
-                  <FormField label="Font" id="p-font">
+                  <FormField label="Font" id="p-font" plain={ro(FONTS.find((f) => f.id === formatDraft!.font)?.label ?? formatDraft!.font)}>
                     {#snippet children({ id })}
                       <select {id} class="select" bind:value={formatDraft!.font}>
                         {#each FONTS as font (font.id)}<option value={font.id}>{font.label}</option>{/each}
                       </select>
                     {/snippet}
                   </FormField>
-                  <FormField label="Text size (pt)" id="p-body" error={err('typography.body_pt')}>
+                  <FormField label="Text size (pt)" id="p-body" error={err('typography.body_pt')} plain={ro(formatDraft!.bodyPt)}>
                     {#snippet children({ id, invalid, describedby })}
                       <input {id} class="input" inputmode="decimal" bind:value={formatDraft!.bodyPt} aria-invalid={invalid} aria-describedby={describedby} />
                     {/snippet}
                   </FormField>
-                  <FormField label="Smallest text size (pt)" id="p-min" error={err('typography.min_pt')} hint="Text is never shrunk below this.">
+                  <FormField label="Smallest text size (pt)" id="p-min" error={err('typography.min_pt')} hint="Text is never shrunk below this." plain={ro(formatDraft!.minPt)}>
                     {#snippet children({ id, invalid, describedby })}
                       <input {id} class="input" inputmode="decimal" bind:value={formatDraft!.minPt} aria-invalid={invalid} aria-describedby={describedby} />
                     {/snippet}
                   </FormField>
-                  <FormField label="Line height" id="p-line" error={err('typography.line_height')}>
+                  <FormField label="Line height" id="p-line" error={err('typography.line_height')} plain={ro(formatDraft!.lineHeight)}>
                     {#snippet children({ id, invalid, describedby })}
                       <input {id} class="input" inputmode="decimal" bind:value={formatDraft!.lineHeight} aria-invalid={invalid} aria-describedby={describedby} />
                     {/snippet}
@@ -447,22 +455,22 @@
                 <fieldset class="comic">
                   <legend><h4>Comic panels</h4></legend>
                   <div class="grid">
-                    <FormField label="Fewest panels on a page" id="p-pmin">
+                    <FormField label="Fewest panels on a page" id="p-pmin" plain={ro(formatDraft!.panelsMin)}>
                       {#snippet children({ id })}
                         <input {id} class="input" inputmode="numeric" bind:value={formatDraft!.panelsMin} />
                       {/snippet}
                     </FormField>
-                    <FormField label="Most panels on a page" id="p-pmax" error={err('comic.panels_max')}>
+                    <FormField label="Most panels on a page" id="p-pmax" error={err('comic.panels_max')} plain={ro(formatDraft!.panelsMax)}>
                       {#snippet children({ id, invalid, describedby })}
                         <input {id} class="input" inputmode="numeric" bind:value={formatDraft!.panelsMax} aria-invalid={invalid} aria-describedby={describedby} />
                       {/snippet}
                     </FormField>
-                    <FormField label="Gutter (mm)" id="p-gutter" error={err('comic.gutter_mm')} hint="The gap between panels.">
+                    <FormField label="Gutter (mm)" id="p-gutter" error={err('comic.gutter_mm')} hint="The gap between panels." plain={ro(formatDraft!.gutter)}>
                       {#snippet children({ id, invalid, describedby })}
                         <input {id} class="input" inputmode="decimal" bind:value={formatDraft!.gutter} aria-invalid={invalid} aria-describedby={describedby} />
                       {/snippet}
                     </FormField>
-                    <FormField label="Reading direction" id="p-reading">
+                    <FormField label="Reading direction" id="p-reading" plain={ro(formatDraft!.reading === 'rtl' ? 'Right to left' : 'Left to right')}>
                       {#snippet children({ id })}
                         <select {id} class="select" bind:value={formatDraft!.reading}>
                           <option value="ltr">Left to right</option>
@@ -631,24 +639,10 @@
     gap: 0.75rem;
     align-items: center;
   }
-  /* A built-in preset is shown as plain text: the controls are disabled, but not drawn as disabled. */
-  .readonly .input,
-  .readonly .textarea,
-  .readonly .select {
-    border-color: transparent;
-    background: transparent;
-    color: var(--ink);
-    padding-inline: 0;
-    resize: none;
-    appearance: none;
-    text-overflow: ellipsis;
-  }
-  .readonly .textarea {
-    field-sizing: content;
-    min-height: 0;
-  }
-  .readonly .size .input {
-    padding-inline: 0.25rem;
+  .plain-sizes {
+    margin: 0;
+    padding-left: 1.1rem;
+    list-style: disc;
   }
   .sample {
     display: grid;

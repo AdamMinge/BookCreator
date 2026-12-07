@@ -82,4 +82,25 @@ describe('theme.css contrast (WCAG)', () => {
     expect(css).not.toMatch(/\.btn:disabled\s*\{[^}]*opacity/)
     expect(ratio(t['ink-3'], t['disabled-bg'])).toBeGreaterThanOrEqual(4.5)
   })
+
+  /** The colour token used as the border of the rule `selector { ... }`. */
+  const borderToken = (selector: string): string => {
+    const block = new RegExp(`${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? ''
+    const named = /border(?:-color)?:[^;]*var\(--([\w-]+)\)/.exec(block)?.[1]
+    expect(named, `${selector} border`).toBeDefined()
+    return named as string
+  }
+
+  it('the border of an enabled button is at least 3:1 on the page and on cards', () => {
+    const token = borderToken('.btn')
+    expect(token).toBe('input-border')
+    for (const ground of ['bg', 'surface']) expect(ratio(t[token], t[ground]), ground).toBeGreaterThanOrEqual(3)
+  })
+
+  it('the primary and danger buttons keep a border of at least 3:1 too', () => {
+    for (const selector of ['.btn.primary', '.btn.danger']) {
+      const token = borderToken(selector)
+      for (const ground of ['bg', 'surface']) expect(ratio(t[token], t[ground]), `${selector} on ${ground}`).toBeGreaterThanOrEqual(3)
+    }
+  })
 })

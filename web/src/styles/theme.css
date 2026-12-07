@@ -29,7 +29,6 @@
   --accent-line: #cfd3f5;
   --attention-line: #f0d6a2;
   --danger-line: #efc2bc;
-  --danger-edge: #e3b4ae;
   --danger-wash: #fffafa;
   --cover-from: #dfe3fb;
   --cover-to: #f6e6d8;
@@ -135,7 +134,7 @@ a {
   gap: 0.4rem;
   padding: 0.5rem 0.95rem;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--input-border);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -157,7 +156,7 @@ a {
 }
 .btn.danger {
   color: var(--danger);
-  border-color: var(--danger-edge);
+  border-color: var(--danger);
 }
 .btn.danger.solid {
   background: var(--danger);

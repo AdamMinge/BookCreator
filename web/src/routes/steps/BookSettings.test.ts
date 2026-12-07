@@ -279,4 +279,33 @@ describe('Book settings wording and layout', () => {
     expect(within(advanced).getByRole('button', { name: 'Clean up unused images…' })).toBeInTheDocument()
     expect(screen.getByLabelText('Title').closest('details')).toBeNull()
   })
+
+  it('opens Advanced when one of its fields has a server error, and lets the author close it afterwards', async () => {
+    vi.mocked(api.put).mockRejectedValue(
+      new ApiError(422, 'Some values are not valid.', { fields: { 'generation.design_versions': 'Input should be greater than 0' } }),
+    )
+    show()
+    const advanced = screen.getByText('Advanced').closest('details')!
+    expect(advanced).not.toHaveAttribute('open')
+    await userEvent.type(screen.getByLabelText('Dedication'), 'For Mia')
+    expect(await screen.findByText('Input should be greater than 0', {}, { timeout: 3000 })).toBeInTheDocument()
+    await waitFor(() => expect(advanced).toHaveAttribute('open'))
+    // it cannot be closed on top of an error
+    await userEvent.click(screen.getByText('Advanced'))
+    expect(advanced).toHaveAttribute('open')
+  })
+
+  it('opens Advanced for a mistake in one of its fields, and the author can close it when there is none', async () => {
+    show()
+    const advanced = screen.getByText('Advanced').closest('details')!
+    const field = screen.getByLabelText('Versions per character design')
+    await userEvent.clear(field)
+    await userEvent.type(field, 'x')
+    await waitFor(() => expect(advanced).toHaveAttribute('open'))
+    await userEvent.clear(field)
+    await userEvent.type(field, '3')
+    await waitFor(() => expect(advanced).toHaveAttribute('open')) // still open: the author did not close it
+    await userEvent.click(screen.getByText('Advanced'))
+    await waitFor(() => expect(advanced).not.toHaveAttribute('open'))
+  })
 })

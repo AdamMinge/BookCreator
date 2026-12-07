@@ -35,6 +35,12 @@
 
   const clientErrors = $derived(validateDraft(draft, saved))
   const errors = $derived({ ...serverErrors, ...clientErrors })
+  // Advanced is closed until the author opens it, but never while one of its fields has an error.
+  let advancedOpen = $state(false)
+  const advancedErrors = $derived(Object.keys(errors).some((key) => key.startsWith('generation.')))
+  $effect(() => {
+    if (advancedErrors) advancedOpen = true // and it stays open once the mistake is fixed
+  })
   const known = new Set(Object.values(DRAFT_ERROR_KEY))
   const unplaced = $derived(
     Object.entries(serverErrors).filter(([key]) => ![...known].some((k) => key === k || key.startsWith(`${k}.`))),
@@ -361,8 +367,8 @@
     </div>
   </fieldset>
 
-  <details class="advanced">
-    <summary><h2>Advanced</h2><span class="muted">AI models, the local engine, request limits and picture cleanup</span></summary>
+  <details class="advanced" open={advancedOpen || advancedErrors} ontoggle={(e) => !advancedErrors && (advancedOpen = e.currentTarget.open)}>
+    <summary onclick={(e) => advancedErrors && e.preventDefault()}><h2>Advanced</h2><span class="muted">AI models, the local engine, request limits and picture cleanup</span></summary>
   <fieldset disabled={readOnly}>
     <legend><h2>AI for this book</h2></legend>
     <p class="muted note">These start from your global settings. Changing them here only changes this book.</p>
