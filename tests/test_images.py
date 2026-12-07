@@ -40,6 +40,7 @@ from bookcreator.images.prompts import (
     design_request,
     drawn_as,
     four_legged,
+    species_of,
     scene_request,
     view_request,
     what_it_is,
@@ -944,3 +945,27 @@ def test_a_real_animal_without_outfit_text_has_no_accessories_line(wr, tmp_path)
         design = design_request(s.spec, s, "ruby").prompt
     assert "Accessories" not in prompt and "Accessories" not in design
     assert "everyday" not in next(line for line in prompt.splitlines() if line.startswith("- Ruby"))
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("golden retriever dog", "dog"),
+        ("a golden retriever", "dog"),
+        ("labrador retriever", "dog"),
+        ("puppies", "dog"),
+        ("a brown bear cub", "bear"),
+        ("elephant calf", "elephant"),
+        ("calf", "cow"),
+        ("owl chick", "owl"),
+        ("guinea pig", "guinea pig"),
+        ("black and white cat", "cat"),
+        ("blue bird", "bird"),
+        ("mice", "mouse"),
+        ("animal", None),
+        ("girl", None),
+        ("glorp", None),
+    ],
+)
+def test_species_of_names_the_kind_of_animal(text, kind):
+    assert species_of(text) == kind

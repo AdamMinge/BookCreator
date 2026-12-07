@@ -10,10 +10,15 @@ picture's cast by fixed rules (`judge`, spec section 4); there is no judgment in
 - each animal character: an animal of its species is there; a second one is a duplicate; for a
   real animal, it wears no clothes and has no human face (whether it is on four legs is asked
   but not judged: the model reads a sitting dog as not on four legs);
-- other animals (a robin, deer in the background) are allowed; "other" figures and "other"
-  characters (a robot, a dragon) are counted only;
-- an unreadable answer is "unsure" (counted as passed, with a note); a cut-off one is judged on
-  the figures it wrote whole.
+- other animals (a robin, deer in the background) are allowed; "other" figures are counted only;
+- each "other" character (a robot, a fairy) accounts for one figure no other character does, a
+  person first (the model sees a fairy as a person), and is not judged;
+- an unreadable answer is "unsure" (counted as passed, with a note); a cut-off one (the model
+  looped) is judged on the figures it wrote whole, where only "looks like a person" fails and a
+  missing or extra figure makes it "unsure".
+
+Kinds of animal come from prompts.py's table: "dog" matches "golden retriever dog", "bear" a
+"brown bear cub", "bird" a robin.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ from PIL import Image
 
 from bookcreator.core.models import BookSpec, Character, Illustration
 from bookcreator.images.base import GenerationError
-from bookcreator.images.prompts import known_species, what_it_is
+from bookcreator.images.prompts import same_species, species_of, what_it_is
 
 if TYPE_CHECKING:
     from bookcreator.engine.runtime import LocalEngine
@@ -111,6 +116,7 @@ REPEAT_PENALTY = 1.0
 KEEP_ALIVE = "5m"  # the checker stays loaded between the checks of a batch
 CHECK_TIMEOUT = 300.0  # seconds for one check: a cold first load took 48 s, an answer up to ~20 s
 UNREADABLE = "The checker's answer could not be read"
+CUT_OFF = "The checker's answer was cut off"
 
 
 @dataclass(frozen=True)
@@ -186,62 +192,15 @@ def _entry(character: Character) -> CastEntry:
 
 # ------------------------------------------------------------------ species
 
-# Words for the same kind of animal ("a golden retriever" is a dog, a kitten is a cat). Any other
-# word is its own kind.
-_SAME_KIND: dict[str, str] = {
-    **dict.fromkeys(
-        "dog doggy doggie puppy pup hound canine retriever terrier poodle labrador spaniel collie "
-        "shepherd beagle dachshund husky pug corgi bulldog dalmatian".split(),
-        "dog",
-    ),
-    **dict.fromkeys("cat kitten kitty feline".split(), "cat"),
-    **dict.fromkeys("rabbit bunny".split(), "rabbit"),
-    **dict.fromkeys("horse pony foal".split(), "horse"),
-    **dict.fromkeys("cow calf bull ox cattle".split(), "cow"),
-    **dict.fromkeys("sheep lamb ram ewe".split(), "sheep"),
-    **dict.fromkeys("pig piglet hog".split(), "pig"),
-    **dict.fromkeys("chicken chick hen rooster".split(), "chicken"),
-    **dict.fromkeys("duck duckling".split(), "duck"),
-    **dict.fromkeys("goose gosling".split(), "goose"),
-    **dict.fromkeys("deer fawn".split(), "deer"),
-    **dict.fromkeys("mouse mice".split(), "mouse"),
-}
+# The kinds of animal and their other names are prompts.py's table (`species_of`,
+# `same_species`): "dog" matches "golden retriever dog", "bear" a "brown bear cub", "bird" a
+# robin. These are only for the wording of the problems.
 _PLURALS = {"mouse": "mice", "sheep": "sheep", "deer": "deer", "fish": "fish", "goose": "geese"}
 
 
-def _words(text: str) -> list[str]:
-    return re.findall(r"[a-z]+", text.lower())
-
-
-def _kind(word: str) -> str:
-    """The kind of animal a word names: "retriever" -> "dog", "puppies" -> "dog", "deer"."""
-    if word in _SAME_KIND:
-        return _SAME_KIND[word]
-    if word.endswith("ies") and word[:-3] + "y" in _SAME_KIND:
-        return _SAME_KIND[word[:-3] + "y"]
-    if word.endswith("s") and word[:-1] in _SAME_KIND:
-        return _SAME_KIND[word[:-1]]
-    return word
-
-
-def _head(species: str) -> str:
-    """The noun of a cast species, its last word ("golden retriever dog" -> "dog")."""
-    words = _words(species)
-    return words[-1] if words else ""
-
-
-def _generic(species: str) -> bool:
-    """A species the rules cannot match ("animal" when nothing better was known, "glorp")."""
-    head = _head(species)
-    return not head or not (head in _SAME_KIND or known_species(head))
-
-
 def species_matches(figure_species: str, cast_species: str) -> bool:
-    """Whether a figure's species names the cast animal's: any of its words is the same kind as
-    the cast species' noun ("dog" matches "golden retriever dog" and "a golden retriever";
-    "puppy" matches "dog"; "cat" matches no dog)."""
-    want = _kind(_head(cast_species))
-    return bool(want) and any(_kind(word) == want for word in _words(figure_species))
+    """Whether a figure's species names the cast animal's kind (see `prompts.same_species`)."""
+    return same_species(figure_species, cast_species)
 
 
 def _plural(noun: str) -> str:
@@ -306,31 +265,37 @@ def _whole_figures(text: str) -> list[dict[str, Any]]:
         found.append(value)
 
 
-def parse_answer(text: str) -> list[Figure] | None:
-    """The figures of the checker's answer, or None when it cannot be read.
+def read_answer(text: str) -> tuple[list[Figure] | None, bool]:
+    """(the figures of the checker's answer or None when it cannot be read, whether it was cut
+    off).
 
     Reads the text from the first "{" or "[" to the last "}" or "]" (code fences and words around
     the JSON are ignored), as `{"figures": [...]}` or a bare list, keeping the figures of a known
     type. The species is lower-cased; a flag may be true/false or "yes"/"no", else it is None.
 
     An answer that does not load (a model that loops is cut off at `MAX_ANSWER_TOKENS`) gives the
-    figures written whole before the break; with none, it cannot be read.
+    figures written whole before the break, and is cut off; with none, it cannot be read.
     """
     start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=-1)
     end = max(text.rfind("}"), text.rfind("]"))
     if start < 0:
-        return None
+        return None, False
     try:
         if end < start:
             raise ValueError("no end")
         data = json.loads(text[start : end + 1])
     except ValueError:
         whole = [_figure(f) for f in _whole_figures(text[start:]) if f.get("type") in FIGURE_TYPES]
-        return whole or None
+        return (whole, True) if whole else (None, False)
     figures = data.get("figures") if isinstance(data, dict) else data
     if not isinstance(figures, list):
-        return None
-    return [_figure(f) for f in figures if isinstance(f, dict) and f.get("type") in FIGURE_TYPES]
+        return None, False
+    return [_figure(f) for f in figures if isinstance(f, dict) and f.get("type") in FIGURE_TYPES], False
+
+
+def parse_answer(text: str) -> list[Figure] | None:
+    """The figures of the checker's answer, or None when it cannot be read (see `read_answer`)."""
+    return read_answer(text)[0]
 
 
 # ------------------------------------------------------------------ the rules
@@ -343,84 +308,106 @@ def _looks_like_a_person(figure: Figure) -> bool:
     return figure.type == "person" or figure.wears_clothes is True or figure.human_face is True
 
 
-def judge(figures: list[Figure] | None, cast: list[CastEntry]) -> CheckResult:
+def judge(figures: list[Figure] | None, cast: list[CastEntry], *, cut_off: bool = False) -> CheckResult:
     """Compare what the checker saw with the picture's cast (see the module's rules). Each
     problem is a plain sentence: "1 extra person", "Ruby is missing", "Ruby looks like a person",
-    "A second dog (Ruby appears twice?)"."""
+    "A second dog (Ruby appears twice?)".
+
+    `cut_off`: the figures are those written whole before the answer broke off (the model
+    looped), so the figures after the break are unknown and the loop may repeat one. Only "looks
+    like a person" fails then; a missing or extra figure makes the check "unsure"."""
     if figures is None:
         return CheckResult("unsure", [UNREADABLE])
-    problems: list[str] = []
-    claimed: set[int] = set()  # figures that are an animal character, whatever their type
+    counts: list[str] = []  # missing and extra figures
+    looks: list[str] = []  # animal characters drawn like people
+    claimed: set[int] = set()  # figures that are a character, whatever their type
 
-    # Animal characters of a known species, grouped by kind (two dogs in the cast share them).
+    # Animal characters of a known kind, grouped by kind (two dogs in the cast share them).
     groups: dict[str, list[CastEntry]] = {}
     generic: list[CastEntry] = []
     for entry in cast:
         if entry.kind != "animal":
             continue
-        if _generic(entry.species):
+        kind = species_of(entry.species)
+        if kind is None:
             generic.append(entry)
         else:
-            groups.setdefault(_kind(_head(entry.species)), []).append(entry)
-    animal_problems: list[str] = []
+            groups.setdefault(kind, []).append(entry)
+    animal_counts: list[str] = []
     for kind, members in groups.items():
-        found = [
-            i for i, f in enumerate(figures)
-            if f.type in FIGURE_TYPES and species_matches(f.species, members[0].species)
-        ]  # fmt: skip
+        found = [i for i, f in enumerate(figures) if species_matches(f.species, members[0].species)]
         claimed.update(found)
-        animal_problems += _group_problems(kind, members, [figures[i] for i in found])
-    unclaimed_animals = [i for i, f in enumerate(figures) if f.type == "animal" and i not in claimed]
+        missing_or_extra, like_people = _group_problems(kind, members, [figures[i] for i in found])
+        animal_counts += missing_or_extra
+        looks += like_people
     for entry in generic:  # any animal will do; one each
-        if unclaimed_animals:
-            claimed.add(unclaimed_animals.pop(0))
+        free = next((i for i, f in enumerate(figures) if f.type == "animal" and i not in claimed), None)
+        if free is None:
+            animal_counts.append(f"{entry.name} is missing")
         else:
-            animal_problems.append(f"{entry.name} is missing")
-
+            claimed.add(free)
+    # An "other" character (a robot, a fairy) is counted, not judged: it is one figure that no
+    # other character accounts for, a person beyond the human characters first (the model sees a
+    # fairy as a person), else an animal or "other" figure.
     humans = [entry.name for entry in cast if entry.kind == "human"]
     people = sum(1 for i, f in enumerate(figures) if f.type == "person" and i not in claimed)
+    for entry in cast:
+        if entry.kind != "other":
+            continue
+        if people > len(humans):
+            people -= 1
+            continue
+        free = next((i for i, f in enumerate(figures) if f.type != "person" and i not in claimed), None)
+        if free is not None:
+            claimed.add(free)
+
     if people > len(humans):
         extra = people - len(humans)
-        problems.append(f"{extra} extra {'person' if extra == 1 else 'people'}")
+        counts.append(f"{extra} extra {'person' if extra == 1 else 'people'}")
     elif people < len(humans):
         if people == 0:
-            problems += [f"{name} is missing" for name in humans]
+            counts += [f"{name} is missing" for name in humans]
         else:
             missing = len(humans) - people
-            problems.append(f"{missing} of {_and(humans)} {'is' if missing == 1 else 'are'} missing")
-    problems += animal_problems
-    problems = list(dict.fromkeys(problems))
+            counts.append(f"{missing} of {_and(humans)} {'is' if missing == 1 else 'are'} missing")
+    counts += animal_counts
+    if cut_off:
+        if looks:
+            return CheckResult("failed", list(dict.fromkeys(looks)))
+        if counts:
+            return CheckResult("unsure", [CUT_OFF])
+        return CheckResult("passed", [])
+    problems = list(dict.fromkeys(counts + looks))
     return CheckResult("failed" if problems else "passed", problems)
 
 
-def _group_problems(kind: str, members: list[CastEntry], found: list[Figure]) -> list[str]:
-    """What is wrong with the figures of one kind of animal against the characters of that kind."""
+def _group_problems(kind: str, members: list[CastEntry], found: list[Figure]) -> tuple[list[str], list[str]]:
+    """(missing and extra figures, drawn like a person) for the figures of one kind of animal
+    against the characters of that kind."""
     names = [m.name for m in members]
     if not found:
-        return [f"{name} is missing" for name in names]
-    problems: list[str] = []
+        return [f"{name} is missing" for name in names], []
+    counts: list[str] = []
     if len(found) < len(members):
         missing = len(members) - len(found)
-        problems.append(f"{missing} of {_and(names)} {'is' if missing == 1 else 'are'} missing")
+        counts.append(f"{missing} of {_and(names)} {'is' if missing == 1 else 'are'} missing")
     extra = len(found) - len(members)
     if extra > 0 and len(members) == 1:
-        problems.append(
+        counts.append(
             f"A second {kind} ({names[0]} appears twice?)"
             if extra == 1
             else f"{extra} more {_plural(kind)} ({names[0]} appears {extra + 1} times?)"
         )
     elif extra > 0:
-        problems.append(f"{extra} extra {kind if extra == 1 else _plural(kind)}")
+        counts.append(f"{extra} extra {kind if extra == 1 else _plural(kind)}")
     # A real animal must look like one; with storybook ones of the same kind, the figures cannot
     # be told apart, so only an all-real group is held to it.
-    if all(m.animal_body == "real" for m in members):
-        if any(_looks_like_a_person(f) for f in found):
-            problems.append(
-                f"{names[0]} looks like a person"
-                if len(members) == 1
-                else f"One of {_and(names)} looks like a person"
-            )
-    return problems
+    looks: list[str] = []
+    if all(m.animal_body == "real" for m in members) and any(_looks_like_a_person(f) for f in found):
+        looks.append(
+            f"{names[0]} looks like a person" if len(members) == 1 else f"One of {_and(names)} looks like a person"
+        )
+    return counts, looks
 
 
 # ------------------------------------------------------------------ the engine client
@@ -506,10 +493,10 @@ class PictureChecker:
             content = response.json()["message"]["content"]
         except (ValueError, KeyError, TypeError):
             content = None
-        figures = parse_answer(content) if isinstance(content, str) else None
-        if figures is None:
-            log.warning("The picture checker's answer could not be read: %.300r", content)
-        return judge(figures, cast)
+        figures, cut_off = read_answer(content) if isinstance(content, str) else (None, False)
+        if figures is None or cut_off:
+            log.warning("The picture checker's answer could not be read whole: %.300r", content)
+        return judge(figures, cast, cut_off=cut_off)
 
     def release(self) -> None:
         """Unload the checker model (`keep_alive: 0`). Does nothing when the engine is not

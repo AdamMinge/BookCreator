@@ -71,38 +71,72 @@ def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
 # ------------------------------------------------------- what a character is
 
 _KIND_NOUNS = {"human": "a person", "animal": "an animal"}
-# How a real animal's body is drawn, by a word of what it is: on four legs with paws or hooves,
-# a bird, a fish or sea animal, or legless. Any other animal gets a line without a leg count.
-# Two-word entries ("golden retriever") are names of their own and win over their last word.
-_BODIES: dict[str, str] = {
-    **dict.fromkeys(
-        "dog puppy pup hound retriever terrier poodle labrador spaniel collie shepherd beagle "
-        "dachshund husky pug corgi bulldog dalmatian cat kitten kitty fox wolf bear cub rabbit "
-        "bunny hare mouse rat hamster squirrel hedgehog chipmunk raccoon badger otter beaver mole "
-        "skunk ferret weasel lion tiger leopard cheetah panther elephant rhino rhinoceros hippo "
-        "hippopotamus panda koala".split()
-        + ["golden retriever", "labrador retriever", "german shepherd", "border collie",
-           "guinea pig", "polar bear", "grizzly bear"],  # fmt: skip
-        "paws",
+# The kinds of animal the app knows, by how a real one's body is drawn: on four legs with paws
+# or hooves, a bird, a fish or sea animal, or legless. Each kind lists its other names: breeds,
+# young ones, other words ("_" joins a two-word name, which is a name of its own and wins over
+# its last word: "golden retriever", "guinea pig"). The picture prompts read the body from it
+# (`_BODIES`); the picture checker reads the kind (`species_of`, `same_species`).
+_KINDS: dict[str, dict[str, str]] = {
+    "paws": {
+        "dog": "puppy pup hound retriever terrier poodle labrador spaniel collie shepherd beagle "
+        "dachshund husky pug corgi bulldog dalmatian golden_retriever labrador_retriever "
+        "german_shepherd border_collie",
+        "cat": "kitten kitty",
+        "bear": "cub polar_bear grizzly_bear",
+        "rabbit": "bunny",
+        "rhino": "rhinoceros",
+        "hippo": "hippopotamus",
+        **dict.fromkeys(
+            "fox wolf hare mouse rat hamster squirrel hedgehog chipmunk raccoon badger otter beaver "
+            "mole skunk ferret weasel lion tiger leopard cheetah panther elephant panda koala "
+            "guinea_pig".split(),
+            "",
+        ),
+    },
+    "hooves": {
+        "horse": "pony foal",
+        "cow": "calf bull ox",
+        "sheep": "lamb ram",
+        "pig": "piglet",
+        "deer": "fawn",
+        **dict.fromkeys(
+            "donkey mule zebra goat reindeer moose elk camel llama alpaca giraffe unicorn antelope "
+            "gazelle buffalo bison".split(),
+            "",
+        ),
+    },
+    "bird": {
+        "chicken": "chick hen rooster",
+        "duck": "duckling",
+        "goose": "gosling",
+        "gull": "seagull",
+        **dict.fromkeys(
+            "bird parrot owl robin eagle penguin swan pigeon dove sparrow crow raven magpie "
+            "flamingo peacock stork heron hawk falcon budgie canary toucan woodpecker starling "
+            "turkey ostrich".split(),
+            "",
+        ),
+    },
+    "fish": dict.fromkeys(
+        "fish goldfish shark dolphin whale seahorse salmon trout carp koi clownfish".split(), ""
     ),
-    **dict.fromkeys(
-        "horse pony foal donkey mule zebra cow calf bull ox goat sheep lamb ram pig piglet deer "
-        "fawn reindeer moose elk camel llama alpaca giraffe unicorn antelope gazelle buffalo "
-        "bison".split(),
-        "hooves",
-    ),
-    **dict.fromkeys(
-        "bird parrot owl chicken chick hen rooster duck duckling goose gosling robin eagle penguin "
-        "swan pigeon dove sparrow crow raven magpie flamingo peacock stork heron hawk falcon "
-        "budgie canary toucan woodpecker starling seagull gull turkey ostrich".split(),
-        "bird",
-    ),
-    **dict.fromkeys(
-        "fish goldfish shark dolphin whale seahorse salmon trout carp koi clownfish".split(),
-        "fish",
-    ),
-    **dict.fromkeys("snake serpent worm earthworm slug snail".split(), "legless"),
+    "legless": {"snake": "serpent", "worm": "earthworm", "slug": "", "snail": ""},
 }
+# Every name of a kind -> (its kind, how its body is drawn).
+_NAMES: dict[str, tuple[str, str]] = {
+    name.replace("_", " "): (kind.replace("_", " "), body)
+    for body, kinds in _KINDS.items()
+    for kind, others in kinds.items()
+    for name in (kind, *others.split())
+}
+# How a real animal's body is drawn, by a word of what it is. Any other animal gets a line
+# without a leg count.
+_BODIES: dict[str, str] = {name: body for name, (_, body) in _NAMES.items()}
+# Words for a young one: "a bear cub" is a bear. Alone, a young one is its kind in `_KINDS`.
+_YOUNG = frozenset("puppy pup kitten cub calf foal lamb piglet chick duckling gosling fawn".split())
+# Words for a whole class: a robin is a bird, a goldfish a fish.
+_CLASSES = frozenset({"bird", "fish"})
+_IRREGULAR = {"mice": "mouse", "geese": "goose", "wolves": "wolf", "calves": "calf", "oxen": "ox"}
 # Words that name a person (or a person-like figure), which end a "what it is" phrase well.
 _PERSONS = frozenset(
     "person people girl boy woman man child kid baby toddler teenager teen lady gentleman "
@@ -152,10 +186,62 @@ def _known(word: str) -> bool:
     return _last_part(word) in _BODIES or _last_part(word) in _PERSONS
 
 
-def known_species(word: str) -> bool:
-    """Whether `word` names a kind of animal this module knows ("dog", "retriever", "robin"),
-    for the picture checker; "animal", "glorp" and person words are not."""
-    return _last_part(word.lower()) in _BODIES
+def _name(word: str) -> str:
+    """`word` as a name in `_NAMES`, made singular if it is not one ("puppies" -> "puppy")."""
+    if word in _NAMES:
+        return word
+    for singular in (
+        _IRREGULAR.get(word, ""),
+        word[:-3] + "y" if word.endswith("ies") else "",
+        word[:-2] if word.endswith("es") else "",
+        word[:-1] if word.endswith("s") else "",
+    ):
+        if singular in _NAMES:
+            return singular
+    return word
+
+
+def species_of(text: str) -> str | None:
+    """The kind of animal `text` names ("golden retriever dog" -> "dog", "a brown bear cub" ->
+    "bear", "elephant calf" -> "elephant", "puppies" -> "dog", "blue bird" -> "bird"), or None
+    when it names none ("animal", "glorp", "girl").
+
+    The last kind named wins (the noun comes last), a two-word name over its last word, and a
+    word for a young one only when no other kind is named."""
+    words = [_name(w) for w in re.findall(r"[a-z]+", text.lower())]
+    found: list[tuple[str, bool]] = []  # (kind, named by a young one's word)
+    for i, word in enumerate(words):
+        pair = f"{words[i - 1]} {word}" if i else ""
+        if pair in _NAMES:
+            if found and words[i - 1] in _NAMES:
+                found.pop()  # "guinea pig", not "guinea" then "pig"
+            found.append((_NAMES[pair][0], False))
+        elif word in _NAMES:
+            found.append((_NAMES[word][0], word in _YOUNG))
+    grown = [kind for kind, young in found if not young]
+    if grown:
+        return grown[-1]
+    return found[-1][0] if found else None
+
+
+def _same_kind(a: str, b: str) -> bool:
+    """Two kinds are the same, or one is a class ("bird") that the other belongs to ("robin")."""
+    if a == b:
+        return True
+    return (a in _CLASSES and _BODIES[b] == a) or (b in _CLASSES and _BODIES[a] == b)
+
+
+def same_species(figure: str, character: str) -> bool:
+    """Whether a figure the picture checker saw (its species, "bear", "golden retriever with a
+    human body") can be a character of the kind `character` names ("brown bear cub"): the kind
+    of the figure's words, or of any one of them, is the character's kind, or a class it belongs
+    to ("bird" for a robin, and "robin" for a "blue bird"). False when `character` names no
+    kind the app knows."""
+    want = species_of(character)
+    if want is None:
+        return False
+    kinds = {species_of(figure), *(species_of(word) for word in re.findall(r"[a-z]+", figure.lower()))}
+    return any(kind is not None and _same_kind(kind, want) for kind in kinds)
 
 
 def _phrase(text: str) -> tuple[str, list[str], bool] | None:

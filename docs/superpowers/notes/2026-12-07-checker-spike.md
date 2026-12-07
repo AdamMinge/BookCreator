@@ -472,3 +472,24 @@ Then the whole labelled set was run once per value, with the same setup as above
   dog-squirrel mix, failed with every setting. `ill-10-2 c55bf1c692fb5`, where only the dog's
   head shows, failed only at 1.1. The other 4 passed.
 - The engine was stopped after each run, and the card went back to 13 MiB each time.
+
+### After the task review: shared kind table, "other" characters, cut-off answers
+
+The checker's rules changed in three ways:
+
+- **One kind table.** Species are now matched through one table in `images/prompts.py`
+  (`species_of`, `same_species`).
+  - A young animal is its species: "bear cub" is a bear, "elephant calf" an elephant.
+  - A class word matches any kind in its class: "bird" matches a robin.
+- **"other" characters.** Each one accounts for one figure that no other character does.
+- **Cut-off answers.** Only "looks like a person" fails. A missing or extra figure makes the check
+  "unsure".
+
+The request is unchanged, so the model's answers are the same. The saved raw answers of the
+three full runs above (279 answers) were judged again with the new reader and rules. **No verdict
+and no problem sentence changed.** Every run still has 0 of 62 misses, 0 of 45 must-catch missed
+and 0 of 7 false alarms (0 of 9 each on the controls).
+
+The labelled set was not run again on the card. Another program's Ollama (in a docker
+container) held 5.4 GB of the 8 GB card at the time, so a run would have spilled into the
+processor and measured nothing useful.

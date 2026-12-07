@@ -34,6 +34,7 @@ from bookcreator.images.checker import (
     cast_entries,
     judge,
     parse_answer,
+    read_answer,
     species_matches,
 )
 from bookcreator.presets.loader import list_formats, list_styles
@@ -125,9 +126,7 @@ def test_a_real_bird_is_judged_by_clothes_and_face():
     robin = CastEntry(name="Pip", kind="animal", animal_body="real", species="robin")
     flying = animal("robin", on_four_legs=False)
     assert judge([flying], [robin]) == CheckResult("passed", [])
-    assert judge([animal("bird", on_four_legs=False, wears_clothes=True)], [robin]) == CheckResult(
-        "failed", ["Pip is missing"]  # "bird" is not "robin": the species must match
-    )
+    assert judge([animal("bird", on_four_legs=False)], [robin]) == CheckResult("passed", [])  # a robin is a bird
     assert judge([animal("robin", on_four_legs=False, wears_clothes=True)], [robin]) == CheckResult(
         "failed", ["Pip looks like a person"]
     )
@@ -145,6 +144,20 @@ def test_other_figures_are_counted_only():
     assert judge([person(), animal()], [*CAST, bolt]) == CheckResult("passed", [])
 
 
+def test_an_other_character_accounts_for_one_figure_of_any_type():
+    """A fairy is "other" in the cast, but the model sees a person: she is that person."""
+    fairy = CastEntry(name="Fae", kind="other", animal_body="real", species="fairy")
+    assert judge([person(), person(), animal()], [WIKA, fairy, RUBY]) == CheckResult("passed", [])
+    assert judge([person(), person(), person(), animal()], [WIKA, fairy, RUBY]) == CheckResult(
+        "failed", ["1 extra person"]
+    )
+    robot = Figure(type="other", species="robot", on_four_legs=None, wears_clothes=None, human_face=None)
+    bolt = CastEntry(name="Bolt", kind="other", animal_body="real", species="robot")
+    # a person left over goes first; then an animal or "other" figure; none left is fine
+    assert judge([person(), person(), animal(), robot], [WIKA, bolt, RUBY]) == CheckResult("passed", [])
+    assert judge([person(), animal(), animal("fox")], [WIKA, bolt, RUBY]) == CheckResult("passed", [])
+
+
 def test_two_people_in_the_cast():
     tom = CastEntry(name="Tom", kind="human", animal_body="real", species="boy")
     assert judge([person(), person(), animal()], [WIKA, tom, RUBY]) == CheckResult("passed", [])
@@ -160,16 +173,61 @@ def test_an_animal_of_unknown_species_needs_only_some_animal():
     assert judge([person()], [blob]) == CheckResult("failed", ["1 extra person", "Blob is missing"])
 
 
-def test_species_match():
-    assert species_matches("dog", "golden retriever dog")
-    assert species_matches("dog", "golden retriever")
-    assert species_matches("golden retriever", "golden retriever dog")
-    assert species_matches("puppy", "dog")
-    assert species_matches("kitten", "black and white cat")
-    assert species_matches("bunny", "rabbit")
-    assert not species_matches("cat", "golden retriever dog")
-    assert not species_matches("human", "golden retriever dog")
-    assert not species_matches("deer", "dog")
+@pytest.mark.parametrize(
+    ("figure", "character"),
+    [
+        ("dog", "golden retriever dog"),
+        ("dog", "golden retriever"),
+        ("golden retriever", "golden retriever dog"),
+        ("puppy", "dog"),
+        ("puppies", "dog"),
+        ("kitten", "black and white cat"),
+        ("bunny", "rabbit"),
+        ("guinea pig", "guinea pig"),
+        # a young one is its species: the word before it says which
+        ("bear", "brown bear cub"),
+        ("elephant", "elephant calf"),
+        ("zebra", "zebra foal"),
+        ("owl", "owl chick"),
+        ("baby elephant", "elephant calf"),
+        ("dog", "puppy"),
+        ("sheep", "lamb"),
+        # a class word matches any species of its class
+        ("robin", "blue bird"),
+        ("bird", "robin"),
+        ("small bird", "owl chick"),
+        ("goldfish", "fish"),
+        ("fish", "clownfish"),
+    ],
+)
+def test_species_match(figure, character):
+    assert species_matches(figure, character)
+
+
+@pytest.mark.parametrize(
+    ("figure", "character"),
+    [
+        ("cat", "golden retriever dog"),
+        ("human", "golden retriever dog"),
+        ("deer", "dog"),
+        ("cow", "elephant calf"),
+        ("horse", "zebra foal"),
+        ("pig", "guinea pig"),
+        ("robin", "goldfish"),
+        ("bird", "cat"),
+        ("dog", "animal"),
+    ],
+)
+def test_species_mismatch(figure, character):
+    assert not species_matches(figure, character)
+
+
+def test_a_young_animal_character_is_found_by_its_species():
+    cub = CastEntry(name="Bruno", kind="animal", animal_body="real", species="brown bear cub")
+    assert judge([person(), animal("bear")], [WIKA, cub]) == CheckResult("passed", [])
+    assert judge([person(), animal("bear"), animal("bear cub")], [WIKA, cub]) == CheckResult(
+        "failed", ["A second bear (Bruno appears twice?)"]
+    )
 
 
 # ------------------------------------------------------------------ parsing
@@ -200,10 +258,34 @@ def test_a_cut_off_answer_keeps_its_complete_figures():
         Figure(type="person", species="human", on_four_legs=False, wears_clothes=True, human_face=True),
         Figure(type="animal", species="dog", on_four_legs=False, wears_clothes=True, human_face=True),
     ]
-    assert judge(figures, CAST) == CheckResult("failed", ["Ruby looks like a person"])
+    assert read_answer(cut) == (figures, True)
+    assert judge(figures, CAST, cut_off=True) == CheckResult("failed", ["Ruby looks like a person"])
+    whole = f'{{"figures": [{girl}, {dog}]}}'
+    assert read_answer(whole) == (figures, False)
     assert parse_answer(f'```json\n{{"figures": [\n  {girl},\n  {{"looks"') == figures[:1]  # fences, new lines
     assert parse_answer('{"figures": [{"looks": "pine tree", "where": "back') is None  # nothing whole: unsure
     assert parse_answer('{"figures": [') is None
+
+
+def test_a_cut_off_answer_fails_only_for_a_character_drawn_like_a_person():
+    """The figures after the break are unknown: missing and extra ones say nothing then."""
+    cut = CheckResult("unsure", ["The checker's answer was cut off"])
+    assert judge([person()], CAST, cut_off=True) == cut  # Ruby may come after the break
+    assert judge([person(), person(), animal()], CAST, cut_off=True) == cut  # a loop repeats a figure
+    assert judge([person(), animal(), animal()], CAST, cut_off=True) == cut
+    assert judge([person(), animal()], CAST, cut_off=True) == CheckResult("passed", [])
+    humanised = animal(wears_clothes=True)
+    assert judge([humanised], CAST, cut_off=True) == CheckResult("failed", ["Ruby looks like a person"])
+    assert judge([person(), humanised, humanised], CAST, cut_off=True) == CheckResult(
+        "failed", ["Ruby looks like a person"]
+    )
+
+
+def test_check_judges_a_cut_off_answer_as_cut_off(ollama, tmp_path):
+    ollama.content = '{"figures": [{"type": "person", "species": "human", "on_four_legs": false, ' \
+                     '"wears_clothes": true, "human_face": true}, {"type": "other", "species": "pine'  # fmt: skip
+    result = PictureChecker(StubEngine(ollama.url)).check(_png(tmp_path / "p.png"), CAST)
+    assert result == CheckResult("unsure", ["The checker's answer was cut off"])
 
 
 # ------------------------------------------------------------------ the cast of a picture
