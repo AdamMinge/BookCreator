@@ -8,7 +8,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }))
 
 import { api } from '../lib/api'
-import type { CandidateList, IllustrationInfo } from '../lib/types'
+import { pick } from '../lib/testing/select'
+import type { Character, CandidateList, IllustrationInfo } from '../lib/types'
 import { makePayload } from '../test-fixtures'
 import ReviewDrawer from './ReviewDrawer.svelte'
 
@@ -48,7 +49,22 @@ const items = [
   ill('ill-4', 'Page 4', { candidate_count: 2, text: 'The kite flies to the moon.' }),
 ]
 
-function show(openId = 'ill-1', shownItems: IllustrationInfo[] = items) {
+const max: Character = {
+  id: 'max',
+  name: 'Max',
+  kind: 'human',
+  role: '',
+  description: '',
+  personality: '',
+  outfits: { everyday: 'a jumper', pyjamas: 'striped pyjamas' },
+  default_outfit: 'everyday',
+  photos: [],
+  use_photos_with_openai: false,
+}
+// the first picture has Max in it: its dropdown of outfits is in the drawer
+const withMax = [ill('ill-1', 'Page 1', { candidate_count: 3, cast: [{ character_id: 'max', outfit: 'everyday' }] }), ...items.slice(1)]
+
+function show(openId = 'ill-1', shownItems: IllustrationInfo[] = items, characters: Character[] = []) {
   const lists: Record<string, CandidateList> = {
     'illustration/ill-1': list('illustration/ill-1', ['a', 'b', 'c'], null),
     'illustration/ill-2': list('illustration/ill-2', ['p2'], 'p2'),
@@ -73,7 +89,7 @@ function show(openId = 'ill-1', shownItems: IllustrationInfo[] = items) {
     bookId: 'moon-rabbit',
     items: shownItems,
     openId,
-    characters: [],
+    characters,
     readOnly: false,
     runs: [],
     onbook: vi.fn(),
@@ -167,6 +183,34 @@ describe('ReviewDrawer', () => {
     await shown('Page 1')
     await userEvent.keyboard('{Escape}')
     expect(onclose).toHaveBeenCalled()
+  })
+
+  it('a dropdown inside it takes Escape first: the list closes, the drawer stays; the next Escape closes the drawer', async () => {
+    const { onclose } = show('ill-1', withMax, [max])
+    const outfit = await screen.findByRole('combobox', { name: 'Outfit of Max' })
+    outfit.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('listbox')).toBeVisible()
+    await userEvent.keyboard('{ArrowDown}')
+    await userEvent.keyboard('{ArrowRight}2') // keys of the list, not of the drawer: no picture is chosen
+    expect(api.post).not.toHaveBeenCalled()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(onclose).not.toHaveBeenCalled()
+    expect(outfit).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(onclose).toHaveBeenCalledOnce()
+  })
+
+  it('a dropdown inside it can be chosen from', async () => {
+    vi.mocked(api.put).mockResolvedValue(makePayload())
+    show('ill-1', withMax, [max])
+    const drawer = screen.getByRole('dialog', { name: 'Review pictures' })
+    const outfit = await within(drawer).findByRole('combobox', { name: 'Outfit of Max' })
+    await pick(outfit, 'pyjamas')
+    expect(outfit).toHaveTextContent('pyjamas')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(drawer.contains(document.activeElement)).toBe(true)
   })
 
   it('keeps its keys when the picture changes under a focused version button', async () => {

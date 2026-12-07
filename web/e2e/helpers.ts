@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, type Locator, type Page } from '@playwright/test'
+import { LANGUAGES } from '../src/lib/languages.ts'
 import { DATA_DIR, TOKEN } from './settings.ts'
 
 export const bookIdOf = (page: Page): string => {
@@ -18,13 +19,27 @@ export async function openApp(page: Page): Promise<void> {
   await expect(page.getByRole('status').filter({ hasText: 'Test mode: fake providers' })).toBeVisible()
 }
 
+/**
+ * Chooses an option of an in-page dropdown the way a person does: click the one named `label`,
+ * then click the option named `option` in its list. (A native `selectOption` does not work on it.)
+ */
+export async function chooseOption(page: Page, label: string | RegExp, option: string | RegExp): Promise<void> {
+  const trigger = page.getByRole('combobox', { name: label, exact: typeof label === 'string' })
+  await trigger.click()
+  const list = page.locator(`[id="${await trigger.getAttribute('aria-controls')}"]`)
+  await expect(list).toBeVisible()
+  await list.getByRole('option', { name: option, exact: typeof option === 'string' }).click()
+  await expect(list).toBeHidden()
+}
+
 export async function createBook(
   page: Page,
   options: { title: string; pages: number; format: RegExp; style?: RegExp; language?: string },
 ): Promise<string> {
   await page.getByRole('link', { name: /New book/ }).click()
   await page.getByLabel('Title', { exact: true }).fill(options.title)
-  await page.getByLabel('Language').selectOption(options.language ?? 'pl')
+  const code = options.language ?? 'pl'
+  await chooseOption(page, 'Language', LANGUAGES.find((l) => l.code === code)?.name ?? code)
   await page.getByLabel('Number of story pages').fill(String(options.pages))
   await page.getByRole('radio', { name: options.format }).check({ force: true })
   if (options.style) await page.getByRole('radio', { name: options.style }).check({ force: true })

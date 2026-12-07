@@ -6,6 +6,7 @@
   import { inUseNote } from '../lib/subjects'
   import type { BookPayload, Character, CharacterKind, ItemStatus, JobRun } from '../lib/types'
   import DesignPanel from './DesignPanel.svelte'
+  import Select from './Select.svelte'
   import SubjectCard from './SubjectCard.svelte'
   import ViewsPanel from './ViewsPanel.svelte'
 
@@ -184,11 +185,20 @@
       </div>
       <div class="field">
         <label for="{uid}-kind">Kind</label>
-        <select id="{uid}-kind" class="select" bind:value={kind} disabled={readOnly} onchange={() => save({ kind })}>
-          <option value="human">Human</option>
-          <option value="animal">Animal</option>
-          <option value="other">Something else</option>
-        </select>
+        <Select
+          id="{uid}-kind"
+          value={kind}
+          disabled={readOnly}
+          options={[
+            { value: 'human', label: 'Human' },
+            { value: 'animal', label: 'Animal' },
+            { value: 'other', label: 'Something else' },
+          ]}
+          onchange={(next) => {
+            kind = next as CharacterKind
+            save({ kind })
+          }}
+        />
       </div>
       <div class="field">
         <label for="{uid}-role">Role in the story</label>

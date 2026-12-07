@@ -5,6 +5,7 @@
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import CropHandles from '../../components/CropHandles.svelte'
   import PagePreview from '../../components/PagePreview.svelte'
+  import Select from '../../components/Select.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import StepFooter from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
@@ -361,10 +362,9 @@
     return done ?? false
   }
 
-  async function chooseTemplate(event: Event, pageId: string): Promise<void> {
-    const select = event.currentTarget as HTMLSelectElement
-    const ok = await setTemplate(pageId, select.value, true)
-    if (!ok) select.value = plan?.pages.find((p) => p.id === pageId)?.template ?? select.value
+  /** The dropdown always shows the page's own template: a change that was refused or declined shows as it was. */
+  async function chooseTemplate(pageId: string, template: string): Promise<void> {
+    await setTemplate(pageId, template, true)
   }
 
   // ------------------------------------------------------------------ undo
@@ -610,15 +610,14 @@
           {@const n = selected.pageIndex + 1}
           <label class="field">
             <span>Template</span>
-            <select
-              class="select"
-              aria-label="Template, page {n}"
-              value={selectedPage.template}
+            <Select
+              id="layout-template"
+              ariaLabel="Template, page {n}"
+              bind:value={() => selectedPage?.template ?? '', () => {}}
               disabled={locked || act.working}
-              onchange={(e) => chooseTemplate(e, selectedPage.id)}
-            >
-              {#each templates as t (t)}<option value={t}>{TEMPLATE_NAMES[t] ?? t}</option>{/each}
-            </select>
+              options={templates.map((t) => ({ value: t, label: TEMPLATE_NAMES[t] ?? t }))}
+              onchange={(template) => chooseTemplate(selectedPage.id, template)}
+            />
           </label>
           {#each selectedPage.panels as panel, p (panel.id)}
             {@const picture = pictureOf(panel)}

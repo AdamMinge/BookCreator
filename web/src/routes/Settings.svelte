@@ -8,6 +8,7 @@
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
   import SecretsSection from '../components/SecretsSection.svelte'
+  import Select from '../components/Select.svelte'
   import { api, ApiError } from '../lib/api'
   import { createAutosave } from '../lib/autosave'
   import { FIELDS, changes, toDraft, validate, type Prefs } from '../lib/prefsForm'
@@ -69,7 +70,11 @@
   })
 
   function edited(event: Event): void {
-    const name = (event.target as HTMLElement).getAttribute('name')
+    touched((event.target as HTMLElement).getAttribute('name'))
+  }
+
+  /** A field was edited: a refusal the server gave for it is cleared, and the change is saved soon. */
+  function touched(name: string | null): void {
     if (name && name in serverErrors) {
       const { [name]: _, ...rest } = serverErrors
       serverErrors = rest
@@ -137,10 +142,13 @@
         <div class="grid">
           <FormField label="Text provider" id="s-text-provider">
             {#snippet children({ id })}
-              <select {id} name="text_provider" class="select" bind:value={draft.text_provider}>
-                <option value="">Default (Anthropic)</option>
-                {#each TEXT_PROVIDERS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
-              </select>
+              <Select
+                {id}
+                name="text_provider"
+                bind:value={draft.text_provider}
+                options={[{ value: '', label: 'Default (Anthropic)' }, ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))]}
+                onchange={() => touched('text_provider')}
+              />
             {/snippet}
           </FormField>
           <FormField label="Text model" id="s-text-model" hint="Leave empty to use the provider’s default.">
@@ -160,9 +168,14 @@
         <div class="grid">
           <FormField label="Image provider" id="s-image-provider" error={err('image_provider')}>
             {#snippet children({ id, invalid })}
-              <select {id} name="image_provider" class="select" bind:value={draft.image_provider} aria-invalid={invalid}>
-                {#each IMAGE_PROVIDERS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
-              </select>
+              <Select
+                {id}
+                name="image_provider"
+                bind:value={draft.image_provider}
+                options={IMAGE_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+                {invalid}
+                onchange={() => touched('image_provider')}
+              />
             {/snippet}
           </FormField>
           <FormField label="OpenAI image model" id="s-openai-model" error={err('openai_model')}>
@@ -172,9 +185,14 @@
           </FormField>
           <FormField label="Image quality" id="s-quality" error={err('openai_quality')}>
             {#snippet children({ id, invalid })}
-              <select {id} name="openai_quality" class="select" bind:value={draft.openai_quality} aria-invalid={invalid}>
-                {#each QUALITIES as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
-              </select>
+              <Select
+                {id}
+                name="openai_quality"
+                bind:value={draft.openai_quality}
+                options={QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
+                {invalid}
+                onchange={() => touched('openai_quality')}
+              />
             {/snippet}
           </FormField>
           <FormField label="Local engine" id="s-local" hint="Only used with the local GPU provider.">
@@ -184,9 +202,15 @@
           </FormField>
           <FormField label="Local quality" id="s-local-quality" error={err('local_quality')} hint="Longer takes more time for more detail. Local GPU only.">
             {#snippet children({ id, invalid, describedby })}
-              <select {id} name="local_quality" class="select" bind:value={draft.local_quality} aria-invalid={invalid} aria-describedby={describedby}>
-                {#each LOCAL_QUALITIES as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
-              </select>
+              <Select
+                {id}
+                name="local_quality"
+                bind:value={draft.local_quality}
+                options={LOCAL_QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
+                {invalid}
+                {describedby}
+                onchange={() => touched('local_quality')}
+              />
             {/snippet}
           </FormField>
           {#if draft.local_quality === 'custom'}
@@ -241,21 +265,31 @@
         <div class="grid">
           <FormField label="Format" id="s-format" error={err('default_format')}>
             {#snippet children({ id, invalid })}
-              <select {id} name="default_format" class="select" bind:value={draft.default_format} aria-invalid={invalid}>
-                {#each formats as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
-              </select>
+              <Select
+                {id}
+                name="default_format"
+                bind:value={draft.default_format}
+                options={formats.map((f) => ({ value: f.id, label: f.name }))}
+                {invalid}
+                onchange={() => touched('default_format')}
+              />
             {/snippet}
           </FormField>
           <FormField label="Art style" id="s-style" error={err('default_style')}>
             {#snippet children({ id, invalid })}
-              <select {id} name="default_style" class="select" bind:value={draft.default_style} aria-invalid={invalid}>
-                {#each styles as s (s.id)}<option value={s.id}>{s.name}</option>{/each}
-              </select>
+              <Select
+                {id}
+                name="default_style"
+                bind:value={draft.default_style}
+                options={styles.map((s) => ({ value: s.id, label: s.name }))}
+                {invalid}
+                onchange={() => touched('default_style')}
+              />
             {/snippet}
           </FormField>
           <FormField label="Language" id="s-language" error={err('default_language')} hint="The language new books start with.">
             {#snippet children({ id, invalid, describedby })}
-              <LanguageSelect {id} name="default_language" bind:value={draft.default_language} {invalid} {describedby} />
+              <LanguageSelect {id} name="default_language" bind:value={draft.default_language} {invalid} {describedby} onchange={() => touched('default_language')} />
             {/snippet}
           </FormField>
           <FormField label="Audience" id="s-audience">

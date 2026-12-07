@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { pick } from '../../lib/testing/select'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../lib/api', async (importOriginal) => ({
@@ -223,7 +224,7 @@ describe('Layout', () => {
     show()
     const said = await screen.findByRole('textbox', { name: 'Line 1 text' })
     expect(said).toHaveValue('Cześć!')
-    expect(screen.getByRole('combobox', { name: 'Line 1 speaker' })).toHaveValue('max')
+    expect(screen.getByRole('combobox', { name: 'Line 1 speaker' })).toHaveTextContent('Max')
     await userEvent.click(screen.getByRole('button', { name: 'Add a line' }))
     await userEvent.type(screen.getByRole('textbox', { name: 'Line 2 text' }), 'Hej')
     await userEvent.tab()
@@ -243,7 +244,7 @@ describe('Layout', () => {
     const applied = { ...view(), stales: ['ill-1'], dry_run: false }
     vi.mocked(api.put).mockImplementation(async (_path, body) => ((body as { dry_run?: boolean }).dry_run ? asked : applied))
     show()
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Template, page 1' }), 'full_page_caption')
+    await pick(await screen.findByRole('combobox', { name: 'Template, page 1' }), 'Full page with caption')
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent(/Page 1/)
     expect(dialog).toHaveTextContent(/out of date/i)
@@ -262,10 +263,10 @@ describe('Layout', () => {
     vi.mocked(api.put).mockResolvedValue({ ...view(), stales: ['ill-1'], dry_run: true })
     show()
     const select = await screen.findByRole('combobox', { name: 'Template, page 1' })
-    await userEvent.selectOptions(select, 'full_page_caption')
+    await pick(select, 'Full page with caption')
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep the template' }))
     expect(puts()).toHaveLength(1) // only the question
-    expect(select).toHaveValue('image_above_text')
+    expect(select).toHaveTextContent('Image above text')
   })
 
   it('applies a template change that stales nothing at once, and Ctrl+Z asks again for the old one', async () => {
@@ -281,7 +282,7 @@ describe('Layout', () => {
     })
     show()
     await userEvent.click(await screen.findByRole('button', { name: /Page 2/ }))
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Template, page 2' }), 'image_beside_text')
+    await pick(await screen.findByRole('combobox', { name: 'Template, page 2' }), 'Image beside text')
     await waitFor(() => expect(puts().length).toBeGreaterThanOrEqual(2))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(puts().map((p) => (p.body as { dry_run: boolean }).dry_run)).toEqual([true, false])
@@ -299,9 +300,9 @@ describe('Layout', () => {
     vi.mocked(api.put).mockRejectedValue(new ApiError(422, 'Some values are not valid.', { detail: [{ loc: [], msg: 'page page-1: template spread needs a neighbour', page_id: 'page-1' }] }))
     show()
     const select = await screen.findByRole('combobox', { name: 'Template, page 1' })
-    await userEvent.selectOptions(select, 'spread')
+    await pick(select, 'Two-page spread')
     expect(await screen.findByRole('alert')).toHaveTextContent('template spread needs a neighbour')
-    expect(select).toHaveValue('image_above_text')
+    expect(select).toHaveTextContent('Image above text')
   })
 
   it('a page without a picture says so, and the crop waits for one', async () => {
@@ -703,7 +704,7 @@ describe('Layout, text typed while the follow-up load is out', () => {
     const after = deferred<LayoutView>()
     vi.mocked(api.get).mockReset()
     vi.mocked(api.get).mockReturnValue(after.promise)
-    await userEvent.selectOptions(select, 'full_page_caption')
+    await pick(select, 'Full page with caption')
     await waitFor(() => expect(api.get).toHaveBeenCalled()) // the load that follows the change
     const field = await screen.findByRole('textbox', { name: 'Narration' })
     await userEvent.type(field, ' i dalej')

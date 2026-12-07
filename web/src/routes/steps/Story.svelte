@@ -4,6 +4,7 @@
   import FormField from '../../components/FormField.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
   import SaveState from '../../components/SaveState.svelte'
+  import Select from '../../components/Select.svelte'
   import StepFooter, { type FooterAction } from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
   import { createAction } from '../../lib/action.svelte'
@@ -314,18 +315,17 @@
             <div class="lines">
               {#each beat.lines as line, j (j)}
                 <div class="line">
-                  <select
-                    class="select"
-                    aria-label="Speaker, beat {i + 1} line {j + 1}"
+                  <Select
+                    id="speaker-{i}-{j}"
+                    ariaLabel="Speaker, beat {i + 1} line {j + 1}"
                     bind:value={line.speaker}
                     disabled={frozen}
+                    options={[
+                      ...speakers.map((c) => ({ value: c.id, label: c.name })),
+                      ...(speakers.some((c) => c.id === line.speaker) ? [] : [{ value: line.speaker, label: `${line.speaker} (not in Characters)` }]),
+                    ]}
                     onchange={() => storySave.schedule()}
-                  >
-                    {#each speakers as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
-                    {#if !speakers.some((c) => c.id === line.speaker)}
-                      <option value={line.speaker}>{line.speaker} (not in Characters)</option>
-                    {/if}
-                  </select>
+                  />
                   <input
                     class="input"
                     aria-label="Line {j + 1} text, beat {i + 1}"

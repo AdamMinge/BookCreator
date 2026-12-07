@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { pick } from '../../lib/testing/select'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../lib/api', async (importOriginal) => ({
@@ -547,7 +548,7 @@ describe('A picture in detail', () => {
     show({ view: stale(), lists: lists() })
     await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
     vi.mocked(api.put).mockResolvedValue(view())
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Outfit of Max' }), 'pyjamas')
+    await pick(await screen.findByRole('combobox', { name: 'Outfit of Max' }), 'pyjamas')
     await userEvent.click(screen.getByRole('button', { name: 'Generate more' })) // flushes the edit
     expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/ill-1-1', {
       cast: [{ character_id: 'max', outfit: 'pyjamas' }],
@@ -559,7 +560,7 @@ describe('A picture in detail', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
     const grid = () => vi.mocked(api.get).mock.calls.filter(([path]) => !String(path).includes('/candidates')).length
     vi.mocked(api.put).mockResolvedValue(view())
-    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Outfit of Max' }), 'pyjamas')
+    await pick(await screen.findByRole('combobox', { name: 'Outfit of Max' }), 'pyjamas')
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 2000 })
     const before = grid()
     await new Promise((r) => setTimeout(r, 100))

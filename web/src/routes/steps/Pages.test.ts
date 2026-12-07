@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { pick } from '../../lib/testing/select'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../lib/api', async (importOriginal) => ({
@@ -227,8 +228,8 @@ describe('Pages', () => {
     vi.mocked(api.put).mockResolvedValue(view())
     show()
     const outfit = (await screen.findAllByRole('combobox', { name: 'Max outfit, page 1' }))[0]
-    expect(outfit).toHaveValue('everyday')
-    await userEvent.selectOptions(outfit, 'pyjamas')
+    expect(outfit).toHaveTextContent('everyday')
+    await pick(outfit, 'pyjamas')
     await waitFor(
       () =>
         expect(api.put).toHaveBeenCalledWith(

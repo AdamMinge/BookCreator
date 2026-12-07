@@ -1,6 +1,9 @@
 <script lang="ts">
   import { TEMPLATE_NAMES } from '../lib/templates'
   import type { Character, PagePlan, PlanIllustration, PlanProblem } from '../lib/types'
+  import Select from './Select.svelte'
+
+  const uid = $props.id()
 
   let {
     plan = $bindable(),
@@ -76,16 +79,18 @@
             {character.name}
           </label>
           {#if member}
-            <select
-              class="select small"
-              aria-label="{character.name} outfit, {where}"
+            <Select
+              id="{uid}-{ill.id}-{character.id}-outfit"
+              compact
+              ariaLabel="{character.name} outfit, {where}"
               bind:value={member.outfit}
               {disabled}
+              options={[
+                ...Object.keys(character.outfits).map((outfit) => ({ value: outfit, label: outfit })),
+                ...(member.outfit in character.outfits ? [] : [{ value: member.outfit, label: `${member.outfit} (missing)` }]),
+              ]}
               onchange={onedit}
-            >
-              {#each Object.keys(character.outfits) as outfit (outfit)}<option value={outfit}>{outfit}</option>{/each}
-              {#if !(member.outfit in character.outfits)}<option value={member.outfit}>{member.outfit} (missing)</option>{/if}
-            </select>
+            />
           {/if}
         </span>
       {/each}
@@ -302,10 +307,6 @@
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-  }
-  .select.small {
-    padding: 0.15rem 0.4rem;
-    width: auto;
   }
   .problems {
     margin: 0;

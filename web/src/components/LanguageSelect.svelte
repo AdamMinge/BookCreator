@@ -1,5 +1,6 @@
 <script lang="ts">
   import { LANGUAGES } from '../lib/languages'
+  import Select from './Select.svelte'
 
   let {
     id,
@@ -20,9 +21,10 @@
 
   // A code from an older book or the settings that is not on the list stays selectable, by its code.
   const unlisted = $derived(value.trim() !== '' && !LANGUAGES.some((l) => l.code === value))
+  const options = $derived([
+    ...LANGUAGES.map((l) => ({ value: l.code, label: l.name })),
+    ...(unlisted ? [{ value, label: `${value} (other)` }] : []),
+  ])
 </script>
 
-<select {id} {name} class="select" bind:value aria-invalid={invalid} aria-describedby={describedby} {onchange}>
-  {#each LANGUAGES as language (language.code)}<option value={language.code}>{language.name}</option>{/each}
-  {#if unlisted}<option {value}>{value} (other)</option>{/if}
-</select>
+<Select {id} {name} bind:value {options} searchable {invalid} {describedby} onchange={() => onchange?.()} />

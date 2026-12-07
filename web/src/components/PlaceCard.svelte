@@ -5,6 +5,7 @@
   import type { BookPayload, ItemStatus, JobRun, Place, PlaceKind } from '../lib/types'
   import DesignPanel from './DesignPanel.svelte'
   import ScenePicker from './ScenePicker.svelte'
+  import Select from './Select.svelte'
   import SubjectCard from './SubjectCard.svelte'
 
   // The card of a place or a thing: what it is called, what it looks like, its photos, its look
@@ -144,10 +145,19 @@
       </div>
       <div class="field">
         <label for="{uid}-kind">Kind</label>
-        <select id="{uid}-kind" class="select" bind:value={kind} disabled={readOnly} onchange={() => save({ kind })}>
-          <option value="place">Place</option>
-          <option value="thing">Thing</option>
-        </select>
+        <Select
+          id="{uid}-kind"
+          value={kind}
+          disabled={readOnly}
+          options={[
+            { value: 'place', label: 'Place' },
+            { value: 'thing', label: 'Thing' },
+          ]}
+          onchange={(next) => {
+            kind = next as PlaceKind
+            save({ kind })
+          }}
+        />
       </div>
       <div class="field wide">
         <label for="{uid}-description">What it looks like</label>

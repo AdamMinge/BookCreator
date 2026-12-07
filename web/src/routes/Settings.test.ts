@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { choose } from '../lib/testing/select'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { prefs, presets } from '../test-fixtures'
 
@@ -120,10 +121,12 @@ describe('Settings local quality', () => {
     vi.mocked(api.put).mockImplementation(async (_p: string, body: unknown) => ({ ...prefs, ...(body as object) }))
     render(Settings)
     const quality = await screen.findByLabelText('Local quality')
-    expect(quality).toHaveValue('balanced')
+    expect(quality).toHaveTextContent('Balanced')
+    await userEvent.click(quality)
     expect(screen.getByRole('option', { name: 'Best: slower, more detail' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
     expect(screen.queryByLabelText('Local steps')).toBeNull()
-    await userEvent.selectOptions(quality, 'custom')
+    await choose(document.body, 'Local quality', /^Custom/)
     expect(screen.getByLabelText('Local steps')).toHaveValue('4')
     expect(screen.getByLabelText('Local picture size (px)')).toHaveValue('1024')
     await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })

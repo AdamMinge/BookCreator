@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { BeatText, Character } from '../lib/types'
+  import Select from './Select.svelte'
 
   let {
     beats = $bindable(),
@@ -34,6 +35,7 @@
     onleave()
   }
 
+  const uid = $props.id()
   const known = (id: string) => characters.some((c) => c.id === id)
 </script>
 
@@ -55,18 +57,21 @@
       </label>
       {#each beat.lines as line, i (i)}
         <div class="line">
-          <select
-            class="select speaker"
-            aria-label="Line {i + 1} speaker"
-            bind:value={line.speaker}
-            onchange={() => {
-              onedit()
-              onleave()
-            }}
-          >
-            {#each characters as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
-            {#if !known(line.speaker)}<option value={line.speaker}>{line.speaker}</option>{/if}
-          </select>
+          <div class="speaker">
+            <Select
+              id="{uid}-speaker-{i}"
+              ariaLabel="Line {i + 1} speaker"
+              bind:value={line.speaker}
+              options={[
+                ...characters.map((c) => ({ value: c.id, label: c.name })),
+                ...(known(line.speaker) ? [] : [{ value: line.speaker, label: line.speaker }]),
+              ]}
+              onchange={() => {
+                onedit()
+                onleave()
+              }}
+            />
+          </div>
           <textarea
             class="input text"
             rows="2"

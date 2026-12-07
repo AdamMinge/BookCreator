@@ -4,6 +4,7 @@
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import FormField from '../../components/FormField.svelte'
   import LanguageSelect from '../../components/LanguageSelect.svelte'
+  import Select from '../../components/Select.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import StepFooter from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
@@ -98,7 +99,11 @@
   const saveError = autosave.error
 
   function edited(event: Event): void {
-    const name = (event.target as HTMLElement).getAttribute('name') as keyof BookDraft | null
+    touched((event.target as HTMLElement).getAttribute('name') as keyof BookDraft | null)
+  }
+
+  /** A field was edited: a refusal the server gave for it is cleared, and the change is saved soon. */
+  function touched(name: keyof BookDraft | null): void {
     const key = name ? DRAFT_ERROR_KEY[name] : undefined
     if (key) {
       const rest = { ...serverErrors }
@@ -291,7 +296,7 @@
       </FormField>
       <FormField label="Language" id="f-language" error={err('language')} hint="The language the story is written in.">
         {#snippet children({ id, invalid, describedby })}
-          <LanguageSelect {id} name="language" bind:value={draft.language} {invalid} {describedby} />
+          <LanguageSelect {id} name="language" bind:value={draft.language} {invalid} {describedby} onchange={() => touched('language')} />
         {/snippet}
       </FormField>
       <FormField label="Audience" id="f-audience" hint="Who the book is for, in your own words.">
@@ -336,18 +341,26 @@
     <div class="grid">
       <FormField label="Page size" id="f-size" error={err('page_size')}>
         {#snippet children({ id, invalid, describedby })}
-          <select {id} name="pageSize" class="select" bind:value={draft.pageSize} aria-invalid={invalid} aria-describedby={describedby}>
-            {#each Object.entries(saved.format.page_sizes) as [name, [w, h]] (name)}
-              <option value={name}>{name} ({w} × {h} mm)</option>
-            {/each}
-          </select>
+          <Select
+            {id}
+            name="pageSize"
+            bind:value={draft.pageSize}
+            options={Object.entries(saved.format.page_sizes).map(([size, [w, h]]) => ({ value: size, label: `${size} (${w} × ${h} mm)` }))}
+            {invalid}
+            {describedby}
+            onchange={() => touched('pageSize')}
+          />
         {/snippet}
       </FormField>
       <FormField label="Font" id="f-font">
         {#snippet children({ id })}
-          <select {id} name="font" class="select" bind:value={draft.font}>
-            {#each FONTS as font (font.id)}<option value={font.id}>{font.label}</option>{/each}
-          </select>
+          <Select
+            {id}
+            name="font"
+            bind:value={draft.font}
+            options={FONTS.map((f) => ({ value: f.id, label: f.label }))}
+            onchange={() => touched('font')}
+          />
         {/snippet}
       </FormField>
       <FormField label="Text size (pt)" id="f-body" error={err('format.typography.body_pt')}>
@@ -376,12 +389,18 @@
     <div class="grid">
       <FormField label="Text provider" id="f-text-provider" error={err('generation.text_provider')}>
         {#snippet children({ id, invalid, describedby })}
-          <select {id} name="textProvider" class="select" bind:value={draft.textProvider} aria-invalid={invalid} aria-describedby={describedby}>
-            {#each TEXT_PROVIDERS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
-            {#if !TEXT_PROVIDERS.some((p) => p.id === draft.textProvider)}
-              <option value={draft.textProvider}>{draft.textProvider}</option>
-            {/if}
-          </select>
+          <Select
+            {id}
+            name="textProvider"
+            bind:value={draft.textProvider}
+            options={[
+              ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label })),
+              ...(TEXT_PROVIDERS.some((p) => p.id === draft.textProvider) ? [] : [{ value: draft.textProvider, label: draft.textProvider }]),
+            ]}
+            {invalid}
+            {describedby}
+            onchange={() => touched('textProvider')}
+          />
         {/snippet}
       </FormField>
       <FormField label="Text model" id="f-text-model" hint="Leave empty to use the provider’s default.">
@@ -391,9 +410,13 @@
       </FormField>
       <FormField label="Image provider" id="f-image-provider">
         {#snippet children({ id })}
-          <select {id} name="imageProvider" class="select" bind:value={draft.imageProvider}>
-            {#each IMAGE_PROVIDERS as p (p.id)}<option value={p.id}>{p.label}</option>{/each}
-          </select>
+          <Select
+            {id}
+            name="imageProvider"
+            bind:value={draft.imageProvider}
+            options={IMAGE_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+            onchange={() => touched('imageProvider')}
+          />
         {/snippet}
       </FormField>
       <FormField label="OpenAI image model" id="f-openai-model" error={err('generation.openai_model')}>
@@ -403,9 +426,13 @@
       </FormField>
       <FormField label="Image quality" id="f-quality">
         {#snippet children({ id })}
-          <select {id} name="openaiQuality" class="select" bind:value={draft.openaiQuality}>
-            {#each QUALITIES as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
-          </select>
+          <Select
+            {id}
+            name="openaiQuality"
+            bind:value={draft.openaiQuality}
+            options={QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
+            onchange={() => touched('openaiQuality')}
+          />
         {/snippet}
       </FormField>
       <FormField label="Local engine" id="f-local-engine" hint="Only used with the local GPU provider.">
@@ -415,9 +442,14 @@
       </FormField>
       <FormField label="Local quality" id="f-local-quality" hint="Longer takes more time for more detail. Changing it marks local pictures as made with another setting.">
         {#snippet children({ id, describedby })}
-          <select {id} name="localQuality" class="select" bind:value={draft.localQuality} aria-describedby={describedby}>
-            {#each LOCAL_QUALITIES as q (q.id)}<option value={q.id}>{q.label}</option>{/each}
-          </select>
+          <Select
+            {id}
+            name="localQuality"
+            bind:value={draft.localQuality}
+            options={LOCAL_QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
+            {describedby}
+            onchange={() => touched('localQuality')}
+          />
         {/snippet}
       </FormField>
       {#if draft.localQuality === 'custom'}

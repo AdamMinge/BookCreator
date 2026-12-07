@@ -3,6 +3,7 @@
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
   import FieldError from '../components/FieldError.svelte'
   import FormField from '../components/FormField.svelte'
+  import Select from '../components/Select.svelte'
   import { api, ApiError } from '../lib/api'
   import {
     COMIC_TEMPLATES,
@@ -360,10 +361,18 @@
                 </FormField>
                 <FormField label="Kind" id="p-kind" plain={ro(formatDraft!.kind === 'comic' ? 'Comic' : 'Picture book')}>
                   {#snippet children({ id })}
-                    <select {id} class="select" bind:value={formatDraft!.kind} onchange={kindChanged}>
-                      <option value="picture_book">Picture book</option>
-                      <option value="comic">Comic</option>
-                    </select>
+                    <Select
+                      {id}
+                      value={formatDraft!.kind}
+                      options={[
+                        { value: 'picture_book', label: 'Picture book' },
+                        { value: 'comic', label: 'Comic' },
+                      ]}
+                      onchange={(kind) => {
+                        formatDraft!.kind = kind as 'picture_book' | 'comic'
+                        kindChanged()
+                      }}
+                    />
                   {/snippet}
                 </FormField>
                 <FormField label="Bleed (mm)" id="p-bleed" error={err('bleed_mm')} hint="Picture that runs past the trim, for printing." plain={ro(formatDraft!.bleed)}>
@@ -398,9 +407,13 @@
                 {/if}
                 <FormField label="Default page size" id="p-default-size" error={err('default_page_size')} plain={ro(formatDraft!.defaultPageSize)}>
                   {#snippet children({ id, invalid, describedby })}
-                    <select {id} class="select" bind:value={formatDraft!.defaultPageSize} aria-invalid={invalid} aria-describedby={describedby}>
-                      {#each formatDraft!.sizes.filter((s) => s.name.trim()) as size (size.name)}<option value={size.name.trim()}>{size.name.trim()}</option>{/each}
-                    </select>
+                    <Select
+                      {id}
+                      bind:value={formatDraft!.defaultPageSize}
+                      options={formatDraft!.sizes.filter((s) => s.name.trim()).map((s) => ({ value: s.name.trim(), label: s.name.trim() }))}
+                      {invalid}
+                      {describedby}
+                    />
                   {/snippet}
                 </FormField>
                 <FieldError id="sizes-error" message={err('page_sizes')} />
@@ -428,9 +441,7 @@
                 <div class="grid">
                   <FormField label="Font" id="p-font" plain={ro(FONTS.find((f) => f.id === formatDraft!.font)?.label ?? formatDraft!.font)}>
                     {#snippet children({ id })}
-                      <select {id} class="select" bind:value={formatDraft!.font}>
-                        {#each FONTS as font (font.id)}<option value={font.id}>{font.label}</option>{/each}
-                      </select>
+                      <Select {id} bind:value={formatDraft!.font} options={FONTS.map((f) => ({ value: f.id, label: f.label }))} />
                     {/snippet}
                   </FormField>
                   <FormField label="Text size (pt)" id="p-body" error={err('typography.body_pt')} plain={ro(formatDraft!.bodyPt)}>
@@ -472,10 +483,14 @@
                     </FormField>
                     <FormField label="Reading direction" id="p-reading" plain={ro(formatDraft!.reading === 'rtl' ? 'Right to left' : 'Left to right')}>
                       {#snippet children({ id })}
-                        <select {id} class="select" bind:value={formatDraft!.reading}>
-                          <option value="ltr">Left to right</option>
-                          <option value="rtl">Right to left</option>
-                        </select>
+                        <Select
+                          {id}
+                          bind:value={formatDraft!.reading}
+                          options={[
+                            { value: 'ltr', label: 'Left to right' },
+                            { value: 'rtl', label: 'Right to left' },
+                          ]}
+                        />
                       {/snippet}
                     </FormField>
                   </div>

@@ -164,8 +164,10 @@ describe('Story', () => {
   it('offers the characters in the speaker dropdown', async () => {
     show()
     const speaker = await screen.findByRole('combobox', { name: 'Speaker, beat 1 line 1' })
-    expect(within(speaker).getAllByRole('option').map((o) => o.textContent)).toEqual(['Max', 'Zo'])
-    expect(speaker).toHaveValue('max')
+    expect(speaker).toHaveTextContent('Max')
+    await userEvent.click(speaker)
+    expect(within(screen.getByRole('listbox')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Max', 'Zo'])
+    expect(screen.getByRole('option', { name: 'Max' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('suggests missing characters: Add to Characters creates one, and Characters is one click away', async () => {

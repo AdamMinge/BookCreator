@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { choose } from '../../lib/testing/select'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../lib/api', async (importOriginal) => ({
@@ -101,13 +102,13 @@ describe('Local quality', () => {
     vi.mocked(api.put).mockImplementation(async () => makePayload())
     show()
     const quality = screen.getByLabelText('Local quality')
-    expect(quality).toHaveValue('balanced')
-    await userEvent.selectOptions(quality, 'best')
+    expect(quality).toHaveTextContent('Balanced')
+    await choose(document.body, 'Local quality', /^Best/)
     await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
     const patch = vi.mocked(api.put).mock.calls.at(-1)![1] as { generation: { local_quality: string } }
     expect(patch.generation).toEqual({ local_quality: 'best' })
 
-    await userEvent.selectOptions(quality, 'custom')
+    await choose(document.body, 'Local quality', /^Custom/)
     const size = screen.getByLabelText('Local picture size (px)')
     await userEvent.clear(size)
     await userEvent.type(size, '1000')
@@ -273,8 +274,8 @@ describe('Book settings wording and layout', () => {
     vi.mocked(api.put).mockImplementation(async (_path: string, patch: unknown) => makePayload({ spec: { ...makePayload().spec, ...(patch as object) } }))
     show()
     const language = screen.getByRole('combobox', { name: 'Language' })
-    expect(within(language).getByRole('option', { name: 'Polski' })).toHaveValue('pl')
-    await userEvent.selectOptions(language, 'Polski')
+    expect(language).toHaveTextContent('English')
+    await choose(document.body, 'Language', 'Polski')
     await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/settings', { language: 'pl' }), { timeout: 3000 })
   })
 

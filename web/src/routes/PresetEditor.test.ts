@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { choose } from '../lib/testing/select'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -260,7 +261,7 @@ describe('editing a format', () => {
     await open(/My format/)
     await screen.findByRole('textbox', { name: 'Text size (pt)' })
     expect(screen.queryByRole('textbox', { name: 'Gutter (mm)' })).not.toBeInTheDocument()
-    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Kind' }), 'comic')
+    await choose(document.body, 'Kind', 'Comic')
     expect(await screen.findByRole('textbox', { name: 'Gutter (mm)' })).toBeInTheDocument()
   })
 })

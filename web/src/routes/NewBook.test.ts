@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { choose } from '../lib/testing/select'
 import { prefs, presets } from '../test-fixtures'
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -39,10 +40,13 @@ describe('NewBook', () => {
     vi.mocked(api.post).mockResolvedValue({ book_id: 'kot' })
     render(NewBook)
     const picker = await screen.findByRole('combobox', { name: 'Language' })
-    expect(picker).toHaveValue('en') // the default from the settings, shown by name
-    expect(within(picker).getByRole('option', { name: 'Polski' })).toHaveValue('pl')
-    expect(within(picker).getByRole('option', { name: 'English' })).toHaveValue('en')
-    await userEvent.selectOptions(picker, 'Polski')
+    expect(picker).toHaveTextContent('English') // the default from the settings, shown by name
+    await userEvent.click(picker)
+    expect(within(screen.getByRole('listbox')).getByRole('option', { name: 'English' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(screen.getByRole('listbox')).getByRole('option', { name: 'Polski' })).toHaveAttribute('aria-selected', 'false')
+    await userEvent.keyboard('{Escape}')
+    await choose(document.body, 'Language', 'Polski')
+    expect(picker).toHaveTextContent('Polski')
     await userEvent.type(screen.getByLabelText('Title'), 'Kot')
     await userEvent.click(screen.getByRole('button', { name: 'Create book' }))
     expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({ language: 'pl' })
@@ -54,8 +58,9 @@ describe('NewBook', () => {
     )
     render(NewBook)
     const picker = await screen.findByRole('combobox', { name: 'Language' })
-    expect(picker).toHaveValue('xx-YY')
-    expect(within(picker).getByRole('option', { name: /xx-YY/ })).toBeInTheDocument()
+    expect(picker).toHaveTextContent('xx-YY (other)')
+    await userEvent.click(picker)
+    expect(within(screen.getByRole('listbox')).getByRole('option', { name: 'xx-YY (other)' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('starts from the preferences’ default format and style', async () => {

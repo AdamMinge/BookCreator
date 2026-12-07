@@ -593,3 +593,16 @@ export interface ExportInfo {
   up_to_date: boolean
   issues: CheckIssue[]
 }
+
+/** One choice in a `Select` dropdown. */
+export interface SelectOption {
+  value: string
+  label: string
+  disabled?: boolean
+}
+
+/** A titled run of choices in a `Select` (what `<optgroup>` was). */
+export interface SelectGroup {
+  label: string
+  options: SelectOption[]
+}

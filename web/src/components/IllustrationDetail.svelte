@@ -20,6 +20,7 @@
     Step,
   } from '../lib/types'
   import CandidateGrid from './CandidateGrid.svelte'
+  import Select from './Select.svelte'
 
   let {
     bookId,
@@ -215,6 +216,9 @@
     edits.schedule()
   }
 
+  const uid = $props.id()
+  let adding = $state('')
+
   function addMember(characterId: string): void {
     const character = characters.find((c) => c.id === characterId)
     if (!character) return
@@ -340,15 +344,16 @@
       {#each cast as member, i (member.character_id + i)}
         <div class="member">
           <strong>{nameOf(member.character_id)}</strong>
-          <select
-            class="select"
-            aria-label="Outfit of {nameOf(member.character_id)}"
+          <Select
+            id="{uid}-outfit-{i}"
+            ariaLabel="Outfit of {nameOf(member.character_id)}"
             value={member.outfit}
-            onchange={(e) => setOutfit(i, e.currentTarget.value)}
-          >
-            {#each outfitsOf(member.character_id) as outfit (outfit)}<option value={outfit}>{outfit}</option>{/each}
-            {#if !outfitsOf(member.character_id).includes(member.outfit)}<option value={member.outfit}>{member.outfit}</option>{/if}
-          </select>
+            options={[
+              ...outfitsOf(member.character_id).map((outfit) => ({ value: outfit, label: outfit })),
+              ...(outfitsOf(member.character_id).includes(member.outfit) ? [] : [{ value: member.outfit, label: member.outfit }]),
+            ]}
+            onchange={(outfit) => setOutfit(i, outfit)}
+          />
           <button type="button" class="btn small quiet" aria-label="Take {nameOf(member.character_id)} out of this picture" onclick={() => removeMember(i)}>Remove</button>
         </div>
       {:else}
@@ -356,10 +361,16 @@
       {/each}
       {#if absent.length > 0}
         <div class="member add">
-          <select class="select" aria-label="Add a character to this picture" value="" onchange={(e) => { addMember(e.currentTarget.value); e.currentTarget.value = '' }}>
-            <option value="">Add a character…</option>
-            {#each absent as character (character.id)}<option value={character.id}>{character.name}</option>{/each}
-          </select>
+          <Select
+            id="{uid}-add-character"
+            ariaLabel="Add a character to this picture"
+            bind:value={adding}
+            options={[{ value: '', label: 'Add a character…' }, ...absent.map((c) => ({ value: c.id, label: c.name }))]}
+            onchange={(characterId) => {
+              addMember(characterId)
+              adding = '' // the box says "Add a character…" again
+            }}
+          />
         </div>
       {/if}
       {#if places.length > 0 || removedPlaces.length > 0}
