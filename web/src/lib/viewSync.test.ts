@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createViewSync } from './viewSync'
+import { createViewSync, settleLater } from './viewSync'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -205,5 +205,28 @@ describe('createViewSync, errors', () => {
     older.reject(new Error('old'))
     await loading
     expect(failed).toEqual([])
+  })
+})
+
+describe('settleLater', () => {
+  it('loads once, a moment after the last of a run of answers', () => {
+    vi.useFakeTimers()
+    try {
+      const load = vi.fn()
+      const settle = settleLater(load, 250)
+      settle()
+      vi.advanceTimersByTime(200)
+      settle()
+      vi.advanceTimersByTime(200)
+      expect(load).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(60)
+      expect(load).toHaveBeenCalledTimes(1)
+      settle()
+      settle.cancel()
+      vi.advanceTimersByTime(1000)
+      expect(load).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -7,7 +7,7 @@
   import { jobRequest, watchJobs } from '../lib/jobs'
   import { navigate } from '../lib/stores'
   import type { BookPayload, JobAction, JobRun, Step, StepStatus } from '../lib/types'
-  import { createViewSync } from '../lib/viewSync'
+  import { createViewSync, settleLater } from '../lib/viewSync'
   import BookSettings from './steps/BookSettings.svelte'
   import Characters from './steps/Characters.svelte'
   import Export from './steps/Export.svelte'
@@ -59,9 +59,18 @@
   })
   const load = books.load
 
+  // An answer is what the server knew when it was asked: one load follows, shortly after the last.
+  const settle = settleLater(() => void load())
+  onMount(() => settle.cancel)
+
   /** The book as an action's answer has it (a save, a choice, a step's own action). A load that
-  started before that answer is older and is dropped, so it cannot undo it. */
-  const adoptBook = (payload: BookPayload) => books.took(payload)
+  started before that answer is older and is dropped, so it cannot undo it. An answer about
+  another book (asked before this one was opened) is not this book's. */
+  const adoptBook = (payload: BookPayload) => {
+    if (payload.spec?.id !== id) return
+    books.took(payload)
+    settle()
+  }
 
   $effect(() => {
     // a new book id starts from scratch
@@ -69,6 +78,7 @@
     book = null
     runs = []
     stepStatus = null
+    settle.cancel()
     books.answered() // answers still on their way for the old book are dropped
     statuses.answered()
     void load()

@@ -165,3 +165,36 @@ describe('Book, answers that arrive out of order', () => {
     expect(titleShown()).toBe('After the action')
   })
 })
+
+describe('Book, answers that steps hand up', () => {
+  const bookLoads = () => vi.mocked(api.get).mock.calls.filter(([p]) => p === '/books/moon-rabbit').length
+
+  it('settles on the server with one load shortly after the last answer, not one per save', async () => {
+    serve(titled('First'))
+    render(Book, { id: 'moon-rabbit', step: 'characters' })
+    await waitFor(() => expect(titleShown()).toBe('First'))
+    const before = bookLoads()
+    vi.mocked(api.post).mockResolvedValue({ ...titled('After the action'), character_id: 'zed' })
+    for (const name of ['Zed', 'Ada']) {
+      await userEvent.type(screen.getByLabelText('New character'), name)
+      await userEvent.click(screen.getByRole('button', { name: 'Add character' }))
+    }
+    await waitFor(() => expect(titleShown()).toBe('After the action'))
+    expect(bookLoads()).toBe(before) // nothing asked yet: more answers may come
+    await waitFor(() => expect(bookLoads()).toBe(before + 1), { timeout: 2000 })
+    await new Promise((r) => setTimeout(r, 400))
+    expect(bookLoads()).toBe(before + 1) // one load for both answers
+    await waitFor(() => expect(titleShown()).toBe('First')) // what the server has now
+  })
+
+  it('ignores an answer about another book', async () => {
+    serve(titled('First'))
+    render(Book, { id: 'moon-rabbit', step: 'characters' })
+    await waitFor(() => expect(titleShown()).toBe('First'))
+    vi.mocked(api.post).mockResolvedValue({ ...titled('Another book', 'another'), character_id: 'zed' })
+    await userEvent.type(screen.getByLabelText('New character'), 'Zed')
+    await userEvent.click(screen.getByRole('button', { name: 'Add character' }))
+    await new Promise((r) => setTimeout(r, 30))
+    expect(titleShown()).toBe('First')
+  })
+})

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick, type Snippet } from 'svelte'
   import { api } from '../lib/api'
+  import { message } from '../lib/errors'
+  import { createViewSync } from '../lib/viewSync'
 
   let {
     bookId,
@@ -38,17 +40,36 @@
 
   let shownPage: number | null = null
 
-  // Bumped for every request. An answer to an older request is out of date and is ignored.
-  let epoch = 0
+  // Only the newest request's answer (or error) is shown; an older one that answers later is dropped.
+  const preview = createViewSync<string>({
+    fetch: () => api.text(`/books/${encodeURIComponent(bookId)}/preview?page=${page}`),
+    take: (text) => {
+      if (text !== html) {
+        // New content makes the frame load again, and it is measured again in the wide frame (it
+        // may be a spread now). The same content does not reload, so it keeps what was measured.
+        html = text
+        natural = null
+      } else if (natural !== null) {
+        // The frame shows this HTML already and does not load again, but a page change has cleared
+        // the panels: measure them here (the frame has its final width).
+        measurePanels()
+      }
+      loading = false
+    },
+    fail: (e) => {
+      error = message(e, 'Could not make the preview.')
+      loading = false // the last good preview stays
+    },
+  })
 
   $effect(() => {
     const n = page
-    const id = bookId
+    bookId
     version
-    const mine = ++epoch
     if (n !== shownPage) panels = [] // another page: the last page's panels are not over this one
     shownPage = n
     if (n === null) {
+      preview.answered() // a request still out for the last page is out of date
       html = null
       loading = false
       error = null
@@ -56,27 +77,7 @@
     }
     loading = true
     error = null
-    api.text(`/books/${encodeURIComponent(id)}/preview?page=${n}`).then(
-      (text) => {
-        if (mine !== epoch) return
-        if (text !== html) {
-          // New content makes the frame load again, and it is measured again in the wide frame (it
-          // may be a spread now). The same content does not reload, so it keeps what was measured.
-          html = text
-          natural = null
-        } else if (natural !== null) {
-          // The frame shows this HTML already and does not load again, but a page change has cleared
-          // the panels: measure them here (the frame has its final width).
-          measurePanels()
-        }
-        loading = false
-      },
-      (e: unknown) => {
-        if (mine !== epoch) return
-        error = e instanceof Error ? e.message : 'Could not make the preview.'
-        loading = false // the last good preview stays
-      },
-    )
+    void preview.load()
   })
 
   const WIDE = 4000 // wide enough that two pages sit side by side while they are measured

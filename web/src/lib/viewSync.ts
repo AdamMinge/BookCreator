@@ -93,3 +93,18 @@ export function createViewSync<T>(options: ViewSyncOptions<T>): ViewSync<T> {
     },
   }
 }
+
+/**
+ * Settle on the server a moment after answers stop coming: an answer taken with `took` is what
+ * the server knew when it was asked, so a load follows, once, `ms` after the last answer (a run of
+ * saves sends one load, not one per save).
+ */
+export function settleLater(load: () => void, ms = 250): { (): void; cancel(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const schedule = () => {
+    clearTimeout(timer)
+    timer = setTimeout(load, ms)
+  }
+  schedule.cancel = () => clearTimeout(timer)
+  return schedule
+}

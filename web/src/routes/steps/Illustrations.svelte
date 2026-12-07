@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import BatchConfirm from '../../components/BatchConfirm.svelte'
   import ContinuityView from '../../components/ContinuityView.svelte'
   import IllustrationCard from '../../components/IllustrationCard.svelte'
@@ -13,7 +13,7 @@
   import { focusTarget } from '../../lib/focus'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
-  import { createViewSync } from '../../lib/viewSync'
+  import { createViewSync, settleLater } from '../../lib/viewSync'
   import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
 
   let {
@@ -53,6 +53,14 @@
     fail: (e) => (loadError = message(e, 'Could not load the illustrations.')),
   })
   const load = sync.load
+  // An edit's answer (the whole list, from the picture's save) is taken at once; one load follows
+  // shortly after the last one, to settle on what the server has now.
+  const settle = settleLater(() => void load())
+  onDestroy(() => settle.cancel())
+  function tookView(next: IllustrationsView): void {
+    sync.took(next)
+    settle()
+  }
 
   // Runs moving on, a new plan or story, and choices made elsewhere change what is shown.
   const key = $derived(
@@ -254,7 +262,7 @@
         {readOnly}
         {runs}
         {onbook}
-        onview={sync.took}
+        onview={tookView}
         onchanged={() => void load()}
         onmore={(id) => ask('ids', [id])}
         onclose={() => (openId = null)}

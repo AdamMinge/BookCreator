@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { message } from '../../lib/errors'
   import { onDestroy, onMount } from 'svelte'
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import FormField from '../../components/FormField.svelte'
@@ -88,7 +89,7 @@
       autosave.reset()
       onsaved(payload)
     } catch (e) {
-      reloadError = e instanceof Error ? e.message : 'Could not reload the book.'
+      reloadError = message(e, 'Could not reload the book.')
     } finally {
       reloading = false
     }
@@ -136,7 +137,7 @@
         paths ? { dry_run, paths } : { dry_run },
       )
     } catch (e) {
-      cleanupError = e instanceof Error ? e.message : 'Could not clean up the pictures.'
+      cleanupError = message(e, 'Could not clean up the pictures.')
       return undefined
     } finally {
       cleaning = false
@@ -211,7 +212,7 @@
       presetMoved = false
       if (answer) presetAsk = answer
     } catch (e) {
-      presetError = e instanceof Error ? e.message : 'Could not look at the preset.'
+      presetError = message(e, 'Could not look at the preset.')
     } finally {
       presetWorking = false
     }
@@ -248,10 +249,10 @@
             presetAsk = fresh
           }
         } catch (again) {
-          presetError = again instanceof Error ? again.message : 'Could not look at the preset.'
+          presetError = message(again, 'Could not look at the preset.')
         }
       } else {
-        presetError = e instanceof Error ? e.message : 'Could not update from the preset.'
+        presetError = message(e, 'Could not update from the preset.')
       }
     } finally {
       presetWorking = false

@@ -550,6 +550,21 @@ describe('A picture in detail', () => {
     })
   })
 
+  it('takes the answer to an edit at once, then settles on the server once, a moment later', async () => {
+    show({ view: stale(), lists: lists() })
+    await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
+    const grid = () => vi.mocked(api.get).mock.calls.filter(([path]) => !String(path).includes('/candidates')).length
+    vi.mocked(api.put).mockResolvedValue(view())
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Outfit of Max' }), 'pyjamas')
+    await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1), { timeout: 2000 })
+    const before = grid()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(grid()).toBe(before) // not straight away
+    await waitFor(() => expect(grid()).toBe(before + 1), { timeout: 1000 })
+    await new Promise((r) => setTimeout(r, 400))
+    expect(grid()).toBe(before + 1) // and only once
+  })
+
   it('shows that more versions are being made for this picture', async () => {
     show({ view: stale(), lists: lists(), runs: [run({ target: 'illustration:ill-1-1', total: 3, done: 1 })] })
     await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
