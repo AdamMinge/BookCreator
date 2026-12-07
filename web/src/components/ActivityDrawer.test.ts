@@ -1,5 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/api', async (importOriginal) => ({
@@ -320,5 +322,86 @@ describe('ActivityDrawer', () => {
     expect(onclose).toHaveBeenCalled()
     expect(opener).toHaveFocus()
     opener.remove()
+  })
+})
+
+describe('ActivityDrawer, what the bar used to share', () => {
+  const unclear: JobRun = { ...finished, run_id: 'u1', label: 'Looks for Max', unknown: 2 }
+  const NOTE = '2 may or may not have been made. Trying again may be charged again.'
+
+  it('says under a run row, and in its details, that trying again may be charged again', async () => {
+    serve({ u1: detailsOf(unclear) })
+    render(ActivityDrawer, props([unclear], { initialFilter: 'all' }))
+    const row = screen.getByRole('button', { name: /Looks for Max/ }).closest('li') as HTMLElement
+    expect(within(row).getByText(NOTE)).toBeVisible()
+    expect(within(row).getByRole('button', { name: 'Try again' })).toHaveAccessibleDescription(NOTE)
+    await userEvent.click(screen.getByRole('button', { name: /Looks for Max/ }))
+    await screen.findByRole('heading', { name: 'History' })
+    expect(screen.getByText(NOTE)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveAccessibleDescription(NOTE)
+  })
+
+  it('says no such thing for a run with nothing unclear', () => {
+    render(ActivityDrawer, props([finished], { initialFilter: 'all' }))
+    expect(screen.queryByText(/charged again/)).toBeNull()
+  })
+
+  it('names a run with unclear items as the bar does', () => {
+    render(ActivityDrawer, props([{ ...cancelled, unknown: 1 }], { initialFilter: 'all' }))
+    expect(screen.getByText(/Needs your review/)).toBeInTheDocument()
+  })
+
+  it('shows an action error at the top, as an alert, next to the buttons that were clicked', () => {
+    render(ActivityDrawer, props([base], { error: 'Could not pause' }))
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Could not pause')
+    const drawer = screen.getByRole('complementary', { name: 'Activity' })
+    expect(drawer.contains(alert)).toBe(true)
+    expect(screen.getByRole('heading', { name: 'Activity' }).compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Show runs' }).compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+  })
+
+  it('has no alert when nothing went wrong', () => {
+    render(ActivityDrawer, props([base]))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('over the step (the bar is behind it and inert) it carries the end-of-run notice, as a polite live region', async () => {
+    const { rerender } = render(ActivityDrawer, props([base], { overlay: true, notice: null }))
+    const region = screen.getByTestId('activity-notice')
+    expect(region).toHaveAttribute('aria-live', 'polite')
+    expect(region).toBeEmptyDOMElement()
+    await rerender(props([base], { overlay: true, notice: 'Illustrations finished' }))
+    expect(region).toHaveTextContent('Illustrations finished')
+  })
+
+  it('beside the step it leaves the notice to the bar, so that it is announced once', () => {
+    render(ActivityDrawer, props([base], { overlay: false, notice: 'Illustrations finished' }))
+    expect(screen.queryByTestId('activity-notice')).toBeNull()
+  })
+
+  it('closes on an item\'s Open when it covers the step, and not when it is beside it', async () => {
+    serve({ r1: detailsOf(base) })
+    const onclose = vi.fn()
+    const { unmount } = render(ActivityDrawer, props([base], { overlay: true, onclose, initialFilter: 'all' }))
+    await userEvent.click(screen.getByRole('button', { name: /Illustrations/ }))
+    await userEvent.click(await screen.findByRole('link', { name: 'Open Page 3, version 2' }))
+    expect(onclose).toHaveBeenCalledTimes(1)
+    unmount()
+    const beside = vi.fn()
+    render(ActivityDrawer, props([base], { overlay: false, onclose: beside, initialFilter: 'all' }))
+    await userEvent.click(screen.getByRole('button', { name: /Illustrations/ }))
+    await userEvent.click(await screen.findByRole('link', { name: 'Open Page 3, version 2' }))
+    expect(beside).not.toHaveBeenCalled()
+  })
+
+  it('does not ask the window about its width itself: the book says whether it covers the step', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/components/ActivityDrawer.svelte'), 'utf8')
+    expect(source).not.toMatch(/matchMedia|OVERLAY_QUERY/)
+  })
+
+  it('outlines its run rows so that they can be seen (3:1), not in the faint line colour', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/components/ActivityDrawer.svelte'), 'utf8')
+    expect(/\.row\s*{[^}]*border:[^;]*var\(--input-border\)/.test(source)).toBe(true)
   })
 })

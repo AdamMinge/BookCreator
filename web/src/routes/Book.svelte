@@ -3,7 +3,7 @@
   import ActivityDrawer from '../components/ActivityDrawer.svelte'
   import ActivityPanel from '../components/ActivityPanel.svelte'
   import Sidebar from '../components/Sidebar.svelte'
-  import { attentionCount, OVERLAY_QUERY, readOpen, writeOpen } from '../lib/activity'
+  import { attentionCount, OVERLAY_QUERY, readOpen, writeOpen, type FilterId } from '../lib/activity'
   import { api, ApiError } from '../lib/api'
   import { message } from '../lib/errors'
   import { jobRequest, watchJobs } from '../lib/jobs'
@@ -31,9 +31,15 @@
   let activityButton = $state<HTMLButtonElement | undefined>()
   // Opened by the author (not just remembered): the drawer then takes the focus.
   let activityAsked = $state(false)
-  function showActivity(open: boolean): void {
+  // Where the drawer starts when the author opens it from the bar: on everything. From the header
+  // button, or when it was left open, it starts where it fits (what goes, else what needs them).
+  let activityFilter = $state<FilterId | undefined>(undefined)
+  // The bar's notice of a run that ended, for the drawer to show where it covers the bar.
+  let notice = $state<string | null>(null)
+  function showActivity(open: boolean, filter?: FilterId): void {
     activityOpen = open
     activityAsked = open
+    activityFilter = open ? filter : undefined
     writeOpen(open)
   }
   // Over a narrow window the drawer covers the breadcrumb, the step and the bar: they are inert
@@ -260,12 +266,22 @@
     </main>
     <div class="bottom" inert={covered}>
       <div class="step-column" class:wide>
-        <ActivityPanel {runs} onaction={jobAction} error={jobError} open={activityOpen} ontoggle={() => showActivity(!activityOpen)} />
+        <ActivityPanel {runs} onaction={jobAction} error={jobError} open={activityOpen} ontoggle={() => showActivity(!activityOpen, 'all')} onnotice={(text) => (notice = text)} />
       </div>
     </div>
     {#if activityOpen}
       <div class="drawer-slot" id="activity-drawer">
-        <ActivityDrawer bookId={id} {runs} onaction={jobAction} onclose={closeActivity} takeFocus={activityAsked} />
+        <ActivityDrawer
+          bookId={id}
+          {runs}
+          onaction={jobAction}
+          onclose={closeActivity}
+          takeFocus={activityAsked}
+          initialFilter={activityFilter}
+          error={jobError}
+          {overlay}
+          {notice}
+        />
       </div>
     {/if}
   {/if}

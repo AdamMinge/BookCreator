@@ -12,8 +12,8 @@
     isGoing,
     ITEM_WORDS,
     openHref,
-    OVERLAY_QUERY,
-    RUN_WORDS,
+    runTone,
+    runWord,
     type FilterId,
   } from '../lib/activity'
   import { api, ApiError } from '../lib/api'
@@ -21,6 +21,7 @@
   import { navigate, parseRoute } from '../lib/stores'
   import type { JobAction, JobRun, RunDetails, RunItem } from '../lib/types'
   import { createViewSync } from '../lib/viewSync'
+  import RunActions from './RunActions.svelte'
 
   // The activity side panel: every run of this book with its history. A region beside the step,
   // not a dialog: the step stays usable and Tab walks on out of it. The parent shows it or not.
@@ -31,6 +32,9 @@
     onclose,
     initialFilter,
     takeFocus = true,
+    error = null,
+    overlay = false,
+    notice = null,
   }: {
     bookId: string
     runs: JobRun[]
@@ -41,6 +45,12 @@
     /** Move the focus into the drawer when it appears (the author opened it). Not when it is only
      * there because it was left open. */
     takeFocus?: boolean
+    /** What went wrong with the last Pause, Resume, Cancel or Try again. */
+    error?: string | null
+    /** The drawer covers the step and the bar (a narrow window), instead of sitting beside them. */
+    overlay?: boolean
+    /** The bar's notice of a run that ended; shown here only where the bar is covered. */
+    notice?: string | null
   } = $props()
 
   // svelte-ignore state_referenced_locally
@@ -122,8 +132,6 @@
     else onclose()
   }
 
-  const overlay = () => window.matchMedia?.(OVERLAY_QUERY).matches ?? false
-
   /** An item's "Open": to its picture or card. Where the address already says so, the step is left
    * for a moment first, so that it takes the focus anew (the picture may have been closed since).
    * Over a narrow window the drawer covers the step, so it closes to let the picture be seen. */
@@ -137,7 +145,7 @@
         setTimeout(() => navigate(route, true))
       }
     }
-    if (overlay()) onclose()
+    if (overlay) onclose()
   }
 
   onMount(() => {
@@ -148,28 +156,12 @@
     }
   })
 
-  const tone = (run: JobRun) => (run.state === 'failed' || run.state === 'unknown' || hasUnclear(run) ? 'attention' : run.state === 'complete' ? 'done' : '')
   const ICONS: Record<JobRun['state'], string> = { pending: '○', running: '●', paused: '⏸', cancelled: '⊘', complete: '✓', failed: '✕', unknown: '!' }
   const ITEM_ICONS: Record<RunItem['state'], string> = { complete: '✓', failed: '✕', unknown: '!', pending: '○', running: '●', cancelled: '⊘' }
-  const wordOf = (run: JobRun) => (hasUnclear(run) && run.state !== 'unknown' ? 'Needs your review' : (RUN_WORDS[run.state] ?? run.state))
 </script>
 
-{#snippet buttons(run: JobRun)}
-  {#if isGoing(run)}
-    {#if run.state === 'paused'}
-      <button type="button" class="btn small" onclick={() => onaction('resume', run.run_id)}>Resume</button>
-    {:else}
-      <button type="button" class="btn small" onclick={() => onaction('pause', run.run_id)}>Pause</button>
-    {/if}
-    <button type="button" class="btn small danger" onclick={() => onaction('cancel', run.run_id)}>Cancel</button>
-  {/if}
-  {#if hasUnclear(run)}
-    <button type="button" class="btn small" onclick={() => onaction('retry-unknown', run.run_id)}>Try again</button>
-  {/if}
-{/snippet}
-
 {#snippet stateWord(run: JobRun)}
-  <span class="state {tone(run)}"><span aria-hidden="true">{ICONS[run.state]}</span> {wordOf(run)}</span>
+  <span class="state {runTone(run)}"><span aria-hidden="true">{ICONS[run.state]}</span> {runWord(run)}</span>
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -178,6 +170,8 @@
     <h2 bind:this={heading} tabindex="-1">Activity</h2>
     <button type="button" class="btn small quiet" aria-label="Close activity" onclick={onclose}>Close</button>
   </header>
+  {#if error}<p class="error alert" role="alert">{error}</p>{/if}
+  {#if overlay}<p class="notice" aria-live="polite" data-testid="activity-notice">{#if notice}{notice}{/if}</p>{/if}
 
   {#if !selected}
     <div class="filters" role="group" aria-label="Show runs">
@@ -204,7 +198,7 @@
                   <span>{run.done} of {run.total}</span>
                 </span>
               </button>
-              {#if isGoing(run) || hasUnclear(run)}<div class="tools">{@render buttons(run)}</div>{/if}
+              {#if isGoing(run) || hasUnclear(run)}<div class="tools"><RunActions {run} {onaction} note /></div>{/if}
               {#if run.error && !isGoing(run)}<p class="error why">{run.error}</p>{/if}
             </li>
           {/each}
@@ -224,7 +218,7 @@
         {#if took}<div><dt>{isGoing(selected) ? 'Running for' : 'Took'}</dt><dd>{took}</dd></div>{/if}
         {#if selected.limit}<div><dt>Used</dt><dd>{selected.requests ?? 0} of {selected.limit} requests</dd></div>{/if}
       </dl>
-      {#if isGoing(selected) || hasUnclear(selected)}<div class="tools">{@render buttons(selected)}</div>{/if}
+      {#if isGoing(selected) || hasUnclear(selected)}<div class="tools"><RunActions run={selected} {onaction} note /></div>{/if}
       {#if selected.error && !isGoing(selected) && !details}<p class="error">{selected.error}</p>{/if}
 
       {#if detailsError}
@@ -326,7 +320,7 @@
     gap: 0.5rem;
   }
   .row {
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--input-border);
     border-radius: var(--radius-sm);
     background: var(--surface);
     display: grid;
@@ -410,6 +404,17 @@
   }
   .error {
     color: var(--danger);
+  }
+  .alert,
+  .notice {
+    margin: 0;
+    padding: 0 1rem 0.5rem;
+  }
+  .notice {
+    font-weight: 650;
+  }
+  .notice:empty {
+    padding: 0;
   }
   .why {
     margin: 0;

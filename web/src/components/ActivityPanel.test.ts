@@ -54,6 +54,31 @@ describe('ActivityPanel', () => {
     expect(screen.queryByText('Designs for Max')).not.toBeInTheDocument() // finished long ago: the drawer has it
   })
 
+  it('says the same word for a run as the drawer does: unclear items need review, even when it finished or was cancelled', () => {
+    const { unmount } = render(ActivityPanel, { runs: [{ ...run, state: 'cancelled', unknown: 1 }], onaction: vi.fn() })
+    expect(screen.getByText('Needs your review')).toBeInTheDocument()
+    unmount()
+    render(ActivityPanel, { runs: [{ ...run, state: 'complete', unknown: 2 }], onaction: vi.fn() })
+    expect(screen.getByText('Needs your review')).toHaveClass('attention')
+  })
+
+  it('warns, beside "Try again", that trying again may be charged again', async () => {
+    const onaction = vi.fn()
+    render(ActivityPanel, { runs: [{ ...run, state: 'complete', unknown: 2 }], onaction })
+    const button = screen.getByRole('button', { name: 'Try again' })
+    expect(button).toHaveAccessibleDescription('2 may or may not have been made. Trying again may be charged again.')
+    await userEvent.click(button)
+    expect(onaction).toHaveBeenCalledWith('retry-unknown', 'r1')
+  })
+
+  it('shows an error of its own only while the drawer, which shows it by the buttons, is shut', () => {
+    const { unmount } = render(ActivityPanel, { runs: [], onaction: vi.fn(), error: 'Could not pause', open: false })
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not pause')
+    unmount()
+    render(ActivityPanel, { runs: [], onaction: vi.fn(), error: 'Could not pause', open: true })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('shows what is left to do when a run has failed, until the author deals with it', () => {
     render(ActivityPanel, { runs: [{ ...run, state: 'failed', error: 'No key' }], onaction: vi.fn() })
     expect(screen.getByText('Illustrations')).toBeInTheDocument()
@@ -62,7 +87,7 @@ describe('ActivityPanel', () => {
 
   it('names the drawer button for what it will do, and says whether the drawer is open', () => {
     const { unmount } = render(ActivityPanel, { runs: [], onaction: vi.fn(), open: false })
-    expect(screen.getByRole('button', { name: 'Show all activity' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('button', { name: 'Show activity' })).toHaveAttribute('aria-expanded', 'false')
     unmount()
     render(ActivityPanel, { runs: [], onaction: vi.fn(), open: true })
     expect(screen.getByRole('button', { name: 'Hide activity' })).toHaveAttribute('aria-expanded', 'true')
@@ -99,7 +124,41 @@ describe('ActivityPanel notice and drawer button', () => {
     expect(screen.getByTestId('activity-notice')).toHaveTextContent('Illustrations finished')
     expect(screen.queryByText('Designs for Max')).not.toBeInTheDocument() // for the moment of the notice
     expect(screen.queryByText('1 of 3 done')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument() // what can be done stays
+    // the buttons would act on the run that is not named for the moment: they wait for the notice
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show activity' })).toBeInTheDocument()
+  })
+
+  it('gives the buttons back, for the run that is named, when the notice is over', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const other: JobRun = { ...run, run_id: 'next', label: 'Designs for Max', done: 1, total: 3 }
+    const { rerender } = render(ActivityPanel, { runs: [run], onaction: vi.fn() })
+    await rerender({ runs: [{ ...run, state: 'complete', done: 12 }, other], onaction: vi.fn() })
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(screen.getByText('Designs for Max')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+  })
+
+  it('keeps the notice region in the page while it is empty, so that a screen reader has it when text arrives', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/components/ActivityPanel.svelte'), 'utf8')
+    render(ActivityPanel, { runs: [], onaction: vi.fn() })
+    const region = screen.getByTestId('activity-notice')
+    expect(region).toHaveAttribute('aria-live', 'polite')
+    const empty = /\.notice:empty[^{]*{([^}]*)}/.exec(css)?.[1] ?? ''
+    expect(empty).not.toMatch(/display:\s*none/)
+    expect(empty).toMatch(/position:\s*absolute/) // out of the line, still in the page
+  })
+
+  it('hands the notice on, for the drawer to show when it covers the bar', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const onnotice = vi.fn()
+    const { rerender } = render(ActivityPanel, { runs: [run], onaction: vi.fn(), onnotice })
+    await rerender({ runs: [{ ...run, state: 'complete', done: 12 }], onaction: vi.fn(), onnotice })
+    expect(onnotice).toHaveBeenLastCalledWith('Illustrations finished')
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(onnotice).toHaveBeenLastCalledWith(null)
   })
 
   it('gives every part of the line room to end in an ellipsis, and drops the error when it would be a stump', () => {
@@ -125,10 +184,10 @@ describe('ActivityPanel notice and drawer button', () => {
     expect(screen.getByTestId('activity-notice')).toHaveTextContent('Illustrations failed')
   })
 
-  it('"Show all activity" asks for the drawer', async () => {
+  it('"Show activity" asks for the drawer', async () => {
     const ontoggle = vi.fn()
     render(ActivityPanel, { runs: [], onaction: vi.fn(), ontoggle })
-    await userEvent.click(screen.getByRole('button', { name: 'Show all activity' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Show activity' }))
     expect(ontoggle).toHaveBeenCalled()
   })
 

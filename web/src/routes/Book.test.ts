@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { render, screen, waitFor } from '@testing-library/svelte'
+import { render, screen, waitFor, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { JobRun } from '../lib/types'
@@ -318,11 +318,13 @@ describe('Book, answers that steps hand up', () => {
       expect(await screen.findByRole('button', { name: 'Activity' })).toBeInTheDocument()
     })
 
-    it('the bar\'s "Show all activity" opens the same drawer', async () => {
+    it('the bar\'s "Show activity" opens the same drawer, on All', async () => {
       serve()
+      showRuns([live, { ...live, run_id: 'r2', state: 'complete' }])
       render(Book, { id: 'moon-rabbit', step: 'settings' })
-      await userEvent.click(await screen.findByRole('button', { name: 'Show all activity' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Show activity' }))
       expect(screen.getByRole('complementary', { name: 'Activity' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'true') // not the Running list
       expect(screen.getByRole('button', { name: 'Hide activity' })).toHaveAttribute('aria-expanded', 'true')
       await userEvent.click(screen.getByRole('button', { name: 'Hide activity' }))
       expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
@@ -359,6 +361,29 @@ describe('Book, answers that steps hand up', () => {
         expect(isInert(screen.getByRole('complementary', { name: 'Activity' }).parentElement)).toBe(false)
         await userEvent.click(screen.getByRole('button', { name: 'Close activity' }))
         for (const region of covered()) expect(isInert(region)).toBe(false)
+      })
+
+      it('shows an action error in the drawer, where the buttons that were clicked are, and the notice there too', async () => {
+        asNarrow(true)
+        serve()
+        showRuns([live])
+        vi.mocked(api.post).mockRejectedValue(new Error('Read-only'))
+        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        await userEvent.click(await screen.findByRole('button', { name: 'Activity, 1 running or needing you' }))
+        const drawer = screen.getByRole('complementary', { name: 'Activity' })
+        await userEvent.click(within(drawer).getByRole('button', { name: 'Pause' }))
+        expect(await within(drawer).findByRole('alert')).toBeInTheDocument()
+        expect(within(drawer).getByTestId('activity-notice')).toBeInTheDocument()
+        expect(screen.getAllByRole('alert')).toHaveLength(1) // not twice: the bar behind it is quiet
+      })
+
+      it('leaves the notice to the bar when the drawer sits beside the step', async () => {
+        asNarrow(false)
+        serve()
+        showRuns([live])
+        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        await userEvent.click(await screen.findByRole('button', { name: 'Activity, 1 running or needing you' }))
+        expect(screen.getAllByTestId('activity-notice')).toHaveLength(1)
       })
 
       it('leaves the page alone when the drawer sits beside it', async () => {

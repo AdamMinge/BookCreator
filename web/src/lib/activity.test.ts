@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { attentionCount, countRuns, durationOf, endNotice, firstFilter, formatDuration, formatTime, groupOf, openHref, readOpen, writeOpen } from './activity'
+import { attentionCount, countRuns, durationOf, endNotice, firstFilter, formatDuration, formatTime, groupOf, openHref, readOpen, runTone, runWord, unclearNote, writeOpen } from './activity'
 import type { JobRun } from './types'
 
 const run = (over: Partial<JobRun>): JobRun => ({ run_id: 'r', label: 'L', state: 'running', done: 0, total: 1, current: null, error: null, ...over })
@@ -67,5 +67,27 @@ describe('activity helpers', () => {
     writeOpen(true)
     expect(window.localStorage.getItem('bookcreator.activity.open')).toBe('true')
     expect(readOpen()).toBe(true)
+  })
+
+  it('calls a run by one word, wherever it is shown: items that may not have been made need review', () => {
+    expect(runWord(run({ state: 'running' }))).toBe('Running')
+    expect(runWord(run({ state: 'complete' }))).toBe('Finished')
+    expect(runWord(run({ state: 'complete', unknown: 2 }))).toBe('Needs your review')
+    expect(runWord(run({ state: 'cancelled', unknown: 1 }))).toBe('Needs your review')
+    expect(runWord(run({ state: 'unknown' }))).toBe('Needs your review')
+    expect(runWord(run({ state: 'running', unknown: 1 }))).toBe('Running') // not over: nothing to decide yet
+    expect(runWord(run({ state: 'failed' }))).toBe('Failed')
+  })
+
+  it('tones a run: attention for what the author must look at, done for what finished well', () => {
+    expect(runTone(run({ state: 'failed' }))).toBe('attention')
+    expect(runTone(run({ state: 'unknown' }))).toBe('attention')
+    expect(runTone(run({ state: 'cancelled', unknown: 1 }))).toBe('attention')
+    expect(runTone(run({ state: 'complete' }))).toBe('done')
+    expect(runTone(run({ state: 'running' }))).toBe('')
+  })
+
+  it('warns that trying again may be paid again, with the number that may not have been made', () => {
+    expect(unclearNote(run({ state: 'complete', unknown: 3 }))).toBe('3 may or may not have been made. Trying again may be charged again.')
   })
 })

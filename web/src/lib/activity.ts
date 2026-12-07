@@ -114,6 +114,18 @@ export const RUN_WORDS: Record<JobRun['state'], string> = {
   unknown: 'Needs your review',
 }
 
+/** The one word for a run's state, in the bar and in the drawer: a run with items that may not have
+ * been made needs review, whether it finished or was cancelled. */
+export const runWord = (run: JobRun): string =>
+  hasUnclear(run) && run.state !== 'unknown' ? RUN_WORDS.unknown : (RUN_WORDS[run.state] ?? run.state)
+
+/** How a run's word is coloured: for the author's attention, done, or plain. */
+export const runTone = (run: JobRun): 'attention' | 'done' | '' => (needsYou(run) ? 'attention' : run.state === 'complete' ? 'done' : '')
+
+/** What the author should know before trying again: it may be paid for again. */
+export const unclearNote = (run: JobRun): string =>
+  `${run.unknown ?? 0} may or may not have been made. Trying again may be charged again.`
+
 /** What the bar says for a moment when a run that was going ends. */
 export function endNotice(run: JobRun): string | null {
   switch (run.state) {
