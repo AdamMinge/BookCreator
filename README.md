@@ -94,16 +94,27 @@ but a description is enough.
 - **Reference budget.** An engine takes only so many reference images in one picture, and the app
   never drops one quietly: a picture that needs more is refused with words, naming the picture,
   and nothing is started. Each character brings several images (3 with OpenAI, 2 with the local
-  engine) and each place or thing one. The local engine takes 6 at Fast and Balanced (512 px or
-  384 px references) and 4 when the reference size is 768. The picture's editor shows how many it
-  needs and how many the engine takes; for a picture over the limit you can choose "Use one image
-  per character for this picture" (lighter mode: a little less faithful characters, but three
-  characters and a place fit on the local engine). Otherwise take a character or a place out of
-  the picture.
-- **Checked on the local GPU.** `scripts/check_places_local.py` is a manual script that makes
-  looks and four pictures on the local engine and records the time, the memory and the budget
-  (it needs the `local` extra and the model, and makes no paid request). The results are in the
-  task report of the branch.
+  engine) and each place or thing one. The local engine takes 6 at 512 px or less (Fast, Balanced
+  and Best all use 512 px or less) and 4 at 768 px; 768 px only comes from a custom reference
+  size. The picture's editor shows how many it needs and how many the engine takes; for a picture
+  over the limit you can choose "Use one image per character for this picture" (lighter mode: a
+  little less faithful characters, but three characters and a place fit on the local engine).
+  Otherwise take a character or a place out of the picture.
+- **Checked on the local GPU.** `scripts/check_places_local.py` is a manual script (pytest does not
+  collect it; it needs the `local` extra and the model, and makes no paid request). It makes the
+  looks of three characters, a cottage and a toy sailboat on the local engine, then three
+  pictures and one refusal, through the app's own prompt builder and services. Measured on an
+  RTX 4060 Laptop (8 GB), klein-4B NF4, Balanced (1024 px, 4 steps, 512 px references, limit 6;
+  time includes loading the model; memory is the whole board, peak sampled with nvidia-smi):
+
+  | Picture | Needed / limit | Time | Peak memory |
+  |---|---|---|---|
+  | 2 characters + a place | 5 / 6 | 28.6 s | 5008 MiB |
+  | 1 character + a place + a thing | 4 / 6 | 17.3 s | 3904 MiB |
+  | 3 characters + a place, lighter mode | 4 / 6 | 16.7 s | 3924 MiB |
+  | 3 characters + a place, full | 7 / 6 | refused with words, no picture made | none |
+
+  The place never took over the picture or was pasted in; the characters stayed distinct.
 
 ## Limits
 
