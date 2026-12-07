@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import type { BookPayload, Character, IllustrationInfo, IllustrationsView, JobRun } from '../lib/types'
   import IllustrationDetail from './IllustrationDetail.svelte'
@@ -57,23 +57,51 @@
     if (!(await flush())) return // an edit that could not be saved stays in view, with its reason
     notice = null
     openId = items[to].id
+    // The picture shown is made anew: what had the focus in it is gone. The keys stay with the drawer.
+    await tick()
+    if (!drawer.contains(document.activeElement)) drawer.focus()
   }
 
-  /** "Choose & next": once this picture has a version chosen, on to the next that needs one. */
+  /** "Choose & next": on to the next picture that needs a choice. Only a real choice or an accept
+   *  deals with a picture: an out-of-date one passed over stays out of date, and comes round again. */
   async function chooseAndNext(): Promise<void> {
     if (!current) return
-    if (!detail?.chosen() && current.status === 'missing') {
-      notice = 'Choose a version first: click it, or press its number.'
-      return
+    if (current.status === 'missing' && !handled.has(current.id)) {
+      if (!detail?.chosen()) {
+        notice = 'Choose a version first: click it, or press its number.'
+        return
+      }
+      handled.add(current.id) // a version is chosen: the list has not caught up yet
     }
-    handled.add(current.id)
     const after = [...items.slice(index + 1), ...items.slice(0, index)]
     const next = after.find(needsChoice)
-    if (!next) {
-      notice = 'Every picture has a version chosen.'
+    if (next) {
+      await go(items.indexOf(next))
       return
     }
-    await go(items.indexOf(next))
+    notice = needsChoice(current)
+      ? 'This picture is still out of date: make new versions, or accept it as it is.'
+      : 'Every picture has a version chosen.'
+  }
+
+  /** Tab goes round the drawer's own controls: the step behind it is out of reach while it is open. */
+  function trapTab(event: KeyboardEvent): void {
+    const items = [
+      ...drawer.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href]',
+      ),
+    ]
+    if (items.length === 0) return
+    const first = items[0]
+    const last = items[items.length - 1]
+    const inside = drawer.contains(document.activeElement) && document.activeElement !== drawer
+    if (event.shiftKey && (!inside || document.activeElement === first)) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (!inside || document.activeElement === last)) {
+      event.preventDefault()
+      first.focus()
+    }
   }
 
   const typing = (target: EventTarget | null) =>
@@ -84,6 +112,10 @@
     if (event.key === 'Escape') {
       event.preventDefault()
       onclose()
+      return
+    }
+    if (event.key === 'Tab') {
+      trapTab(event)
       return
     }
     if (typing(event.target) || event.ctrlKey || event.metaKey || event.altKey) return
@@ -155,9 +187,9 @@
         {onchanged}
         {onmore}
         {onclose}
-        onhandled={(done) => {
-          if (done) handled.add(current.id)
-          else handled.delete(current.id)
+        onhandled={(id, done) => {
+          if (done) handled.add(id)
+          else handled.delete(id)
         }}
       />
     {/key}

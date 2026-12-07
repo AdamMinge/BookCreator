@@ -44,9 +44,14 @@
     /** The author wants more versions: the screen asks about the cost first. */
     onmore: (id: string) => void
     onclose: () => void
-    /** A version was chosen or the picture accepted as is (true), or the choice undone (false). */
-    onhandled?: (done: boolean) => void
+    /** A version of picture `id` was chosen or it was accepted as is (true), or the choice undone
+     *  (false). The id is this picture's, also when the answer comes after the author moved on. */
+    onhandled?: (id: string, done: boolean) => void
   } = $props()
+
+  // This card shows one picture for its whole life (the review is keyed by the picture).
+  // svelte-ignore state_referenced_locally
+  const pictureId = info.id
 
   const target = $derived(`illustration/${info.id}`)
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
@@ -139,7 +144,7 @@
       onbook(payload)
       notice = `Chose version ${(list?.candidates.findIndex((c) => c.id === id) ?? 0) + 1}.`
       undoable = true
-      onhandled?.(true)
+      onhandled?.(pictureId, true)
       onchanged()
     })
 
@@ -163,7 +168,7 @@
       versions.answered() // a refresh that started before the undo is out of date
       notice = 'Choice undone.'
       undoable = false
-      onhandled?.(false)
+      onhandled?.(pictureId, false)
       await versions.load()
       onchanged()
     })
@@ -174,7 +179,7 @@
       onbook(await api.post<BookPayload>(`${base}/accept-stale`, { target }))
       notice = 'Kept as it is. Making new versions ends this.'
       undoable = false
-      onhandled?.(true)
+      onhandled?.(pictureId, true)
       onchanged()
     })
 

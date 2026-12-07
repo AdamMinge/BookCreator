@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte'
+  import { onDestroy } from 'svelte'
   import BatchConfirm from '../../components/BatchConfirm.svelte'
   import ContinuityView from '../../components/ContinuityView.svelte'
   import IllustrationCard from '../../components/IllustrationCard.svelte'
@@ -10,7 +10,6 @@
   import { api, ApiError } from '../../lib/api'
   import { createAction } from '../../lib/action.svelte'
   import { message } from '../../lib/errors'
-  import { focusTarget } from '../../lib/focus'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
   import { createViewSync, settleLater } from '../../lib/viewSync'
@@ -79,8 +78,7 @@
     const id = focus.startsWith('illustration/') ? focus.slice('illustration/'.length) : null
     focused = focus
     if (id && view.illustrations.some((i) => i.id === id)) {
-      openId = id
-      void tick().then(() => focusTarget(focus))
+      openId = id // the review takes the focus itself, and gives it back when it closes
     }
   })
 
@@ -154,6 +152,9 @@
   const pilotMade = $derived((view?.pilot.ids.length ?? 0) > 0)
   const pilotOk = $derived(view?.pilot.ok ?? false)
   const left = $derived(view?.remaining.length ?? 0)
+  // Once every picture has a version, the pilot is behind the book (for this plan): going back to a
+  // character later marks pictures out of date, and the banner deals with those, not the pilot.
+  const pilotOver = $derived(scenes.length > 0 && (view?.illustrations ?? []).every((i) => i.candidate_count > 0))
   const locked = $derived(readOnly || act.working || batching)
   const progress = $derived(batch.reduce((n, r) => n + r.done, 0))
   const total = $derived(batch.reduce((n, r) => n + r.total, 0))
@@ -182,6 +183,7 @@
     const allButton = { label: 'Generate all', onclick: () => ask('remaining'), disabled: locked || !pilotOk || left === 0 }
     const skipButton = { label: 'Skip the pilot…', onclick: () => ask('remaining', undefined, true), disabled: locked || left === 0 }
     if (all.length > 0 && chosenCount === all.length) return { primary: continueTo(bookId, 'illustrations'), secondary: [] }
+    if (pilotOver) return { primary: review(needing), secondary: [] }
     if (!pilotMade) return { primary: pilotButton, secondary: [skipButton, allButton] }
     if (!pilotOk && pilotNeeding.length > 0) return { primary: review(pilotNeeding), secondary: [okButton, pilotButton, skipButton, allButton] }
     if (!pilotOk) return { primary: okButton, secondary: [pilotButton, skipButton, allButton] }
@@ -235,7 +237,7 @@
       <p class="muted hint">
         Start with a pilot: a few pictures that show the characters in different scenes. Check that they look right before the whole book is made.
       </p>
-    {:else if !pilotOk && chosenCount < all.length}
+    {:else if !pilotOk && !pilotOver}
       <p class="muted hint">Choose the picture you like for each pilot scene, then mark the pilot OK to make the rest.</p>
     {/if}
     {#if batching}

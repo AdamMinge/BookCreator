@@ -131,7 +131,7 @@ function serve(current: IllustrationsView, lists: Record<string, CandidateList> 
   })
 }
 
-function show(options: { view?: IllustrationsView; runs?: JobRun[]; readOnly?: boolean; lists?: Record<string, CandidateList> } = {}) {
+function show(options: { view?: IllustrationsView; runs?: JobRun[]; readOnly?: boolean; lists?: Record<string, CandidateList>; focus?: string } = {}) {
   const current = options.view ?? view()
   serve(current, options.lists)
   const onbook = vi.fn()
@@ -140,6 +140,7 @@ function show(options: { view?: IllustrationsView; runs?: JobRun[]; readOnly?: b
     book: book(options.readOnly, current.image_provider),
     runs: options.runs ?? [],
     onbook,
+    focus: options.focus ?? null,
   })
   return { onbook, ...result }
 }
@@ -440,7 +441,10 @@ describe('Read-only books', () => {
       readOnly: true,
       view: view({
         pilot: { ids: ['ill-1-1'], ok: false, count: 3 },
-        illustrations: [ill('ill-1-1', 'Page 1', { status: 'stale', selected: chosen('a'), candidate_count: 2, stale_reason: 'The scene description changed after this picture was made.' })],
+        illustrations: [
+          ill('ill-1-1', 'Page 1', { status: 'stale', selected: chosen('a'), candidate_count: 2, stale_reason: 'The scene description changed after this picture was made.' }),
+          ill('ill-2-1', 'Page 2'), // not made yet: the pilot is still under way
+        ],
       }),
       lists: { 'illustration/ill-1-1': candidates('illustration/ill-1-1', ['a', 'b'], 'a') },
     })
@@ -565,6 +569,14 @@ describe('A picture in detail', () => {
     expect(grid()).toBe(before + 1) // and only once
   })
 
+  it('an issue link opens the picture in the review, with the focus in it', async () => {
+    show({ view: stale(), lists: lists(), focus: 'illustration/ill-1-1' })
+    const drawer = await screen.findByRole('dialog', { name: 'Review pictures' })
+    await within(drawer).findByRole('region', { name: 'Page 1 in detail' })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(drawer.contains(document.activeElement)).toBe(true)
+  })
+
   it('shows that more versions are being made for this picture', async () => {
     show({ view: stale(), lists: lists(), runs: [run({ target: 'illustration:ill-1-1', total: 3, done: 1 })] })
     await userEvent.click(await screen.findByRole('button', { name: 'Open Page 1' }))
@@ -676,6 +688,18 @@ describe('Going back: the pictures a new look made out of date', () => {
       remaining: [],
       stale_by: staleBy,
     })
+
+  it('after going back there is no pilot: the banner has the actions, the footer one primary', async () => {
+    show({ view: { ...staleView({ max: ['ill-1-1', 'ill-3-1'] }), pilot: { ids: ['ill-1-1'], ok: false, count: 3 } } })
+    await screen.findByRole('region', { name: 'Out of date pictures' })
+    const footer = screen.getByRole('region', { name: 'Step actions' })
+    for (const name of ['The pilot looks right', 'Generate pilot', 'Skip the pilot…', 'Generate all']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
+    expect(screen.queryByText(/pilot/i, { selector: '.hint' })).not.toBeInTheDocument()
+    expect(within(footer).getAllByRole('button')).toHaveLength(1)
+    expect(within(footer).getByRole('button', { name: 'Review pictures →' })).toHaveClass('primary')
+  })
 
   it('banner offers redraw, keep all and review for stale pictures', async () => {
     show({ view: staleView({ max: ['ill-1-1', 'ill-3-1'] }), lists: { 'illustration/ill-1-1': candidates('illustration/ill-1-1', ['a', 'b'], 'a') } })

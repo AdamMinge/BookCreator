@@ -48,12 +48,15 @@ const items = [
   ill('ill-4', 'Page 4', { candidate_count: 2, text: 'The kite flies to the moon.' }),
 ]
 
-function show(openId = 'ill-1') {
+function show(openId = 'ill-1', shownItems: IllustrationInfo[] = items) {
   const lists: Record<string, CandidateList> = {
     'illustration/ill-1': list('illustration/ill-1', ['a', 'b', 'c'], null),
     'illustration/ill-2': list('illustration/ill-2', ['p2'], 'p2'),
     'illustration/ill-3': list('illustration/ill-3', ['p3', 'q3'], 'p3'),
     'illustration/ill-4': list('illustration/ill-4', ['d', 'e'], null),
+    'illustration/s-1': list('illustration/s-1', ['s1a', 's1b'], 's1a'),
+    'illustration/s-2': list('illustration/s-2', ['s2a', 's2b'], 's2a'),
+    'illustration/s-3': list('illustration/s-3', ['s3a', 's3b'], 's3a'),
   }
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     const target = decodeURIComponent(path.split('target=')[1] ?? '')
@@ -66,9 +69,9 @@ function show(openId = 'ill-1') {
   })
   const onclose = vi.fn()
   const onchanged = vi.fn()
-  render(ReviewDrawer, {
+  const result = render(ReviewDrawer, {
     bookId: 'moon-rabbit',
-    items,
+    items: shownItems,
     openId,
     characters: [],
     readOnly: false,
@@ -79,7 +82,7 @@ function show(openId = 'ill-1') {
     onmore: vi.fn(),
     onclose,
   })
-  return { onclose, onchanged }
+  return { onclose, onchanged, ...result }
 }
 
 const shown = (name: string) => within(screen.getByRole('dialog', { name: 'Review pictures' })).findByRole('region', { name: `${name} in detail` })
@@ -144,5 +147,79 @@ describe('ReviewDrawer', () => {
     await shown('Page 1')
     await userEvent.keyboard('{Escape}')
     expect(onclose).toHaveBeenCalled()
+  })
+
+  it('keeps its keys when the picture changes under a focused version button', async () => {
+    const { onclose } = show()
+    const drawer = screen.getByRole('dialog', { name: 'Review pictures' })
+    await userEvent.click(await within(drawer).findByRole('button', { name: 'Choose version 2' }))
+    await waitFor(() => expect(within(drawer).getByRole('button', { name: 'Choose version 2' })).toHaveAttribute('aria-pressed', 'true'))
+    await userEvent.keyboard('{ArrowRight}')
+    await shown('Page 2')
+    expect(drawer.contains(document.activeElement)).toBe(true)
+    await userEvent.keyboard('{Escape}')
+    expect(onclose).toHaveBeenCalled()
+  })
+
+  it('keeps Tab inside the drawer', async () => {
+    show()
+    const drawer = screen.getByRole('dialog', { name: 'Review pictures' })
+    await within(drawer).findByRole('button', { name: 'Choose version 3' })
+    for (let i = 0; i < 40; i++) {
+      await userEvent.tab()
+      expect(drawer.contains(document.activeElement)).toBe(true)
+    }
+    for (let i = 0; i < 5; i++) {
+      await userEvent.tab({ shift: true })
+      expect(drawer.contains(document.activeElement)).toBe(true)
+    }
+  })
+
+  it('gives the focus back to what opened it', async () => {
+    const opener = document.createElement('button')
+    opener.textContent = 'Open Page 1'
+    document.body.append(opener)
+    opener.focus()
+    const { unmount } = show()
+    await shown('Page 1')
+    expect(document.activeElement).not.toBe(opener)
+    unmount()
+    expect(document.activeElement).toBe(opener)
+    opener.remove()
+  })
+
+  it('Enter moves past out-of-date pictures without counting them as dealt with', async () => {
+    const stale = (id: string, name: string, chosen: string) =>
+      ill(id, name, { status: 'stale', selected: picked(chosen), candidate_count: 2, stale_reason: 'The look of Max changed after this picture was made.' })
+    show('s-1', [stale('s-1', 'Stale 1', 's1a'), stale('s-2', 'Stale 2', 's2a'), stale('s-3', 'Stale 3', 's3a')])
+    const drawer = screen.getByRole('dialog', { name: 'Review pictures' })
+    await shown('Stale 1')
+    await userEvent.keyboard('{Enter}')
+    await shown('Stale 2')
+    await userEvent.keyboard('{Enter}')
+    await shown('Stale 3')
+    await userEvent.keyboard('{Enter}')
+    await shown('Stale 1') // round again: none of them was dealt with
+    expect(within(drawer).queryByText('Every picture has a version chosen.')).not.toBeInTheDocument()
+    expect(api.post).not.toHaveBeenCalled()
+  })
+
+  it('a choice that answers after moving on counts for its own picture', async () => {
+    show()
+    const drawer = screen.getByRole('dialog', { name: 'Review pictures' })
+    await within(drawer).findByRole('button', { name: 'Choose version 3' })
+    let answer!: () => void
+    vi.mocked(api.post).mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(makePayload()))))
+    await userEvent.keyboard('2') // page 1, version 2: on its way
+    await userEvent.keyboard('{ArrowRight}')
+    await shown('Page 2')
+    answer()
+    await new Promise((r) => setTimeout(r, 20))
+    await userEvent.keyboard('{Enter}')
+    await shown('Page 4')
+    await userEvent.click(await within(drawer).findByRole('button', { name: 'Choose version 1' }))
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Choose & next' }))
+    // page 1 got its version (late): nothing is left, and page 2 was never touched
+    expect(await within(drawer).findByText('Every picture has a version chosen.')).toBeInTheDocument()
   })
 })
