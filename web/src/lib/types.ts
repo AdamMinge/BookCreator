@@ -1,6 +1,6 @@
 // The parts of the API's answers the UI reads. The server owns the full shapes.
 
-export type Step = 'settings' | 'characters' | 'story' | 'pages' | 'illustrations' | 'layout' | 'export'
+export type Step = 'settings' | 'characters' | 'places' | 'story' | 'pages' | 'illustrations' | 'layout' | 'export'
 export type ItemStatus = 'missing' | 'fresh' | 'stale' | 'accepted'
 
 export interface Typography {
@@ -89,6 +89,18 @@ export interface Character {
   use_photos_with_openai: boolean
 }
 
+export type PlaceKind = 'place' | 'thing'
+
+/** A place or a thing (a garden, a favourite toy) that looks the same on every page. */
+export interface Place {
+  id: string
+  name: string
+  kind: PlaceKind
+  description: string
+  photos: string[]
+  use_photos_with_openai: boolean
+}
+
 export interface StoryInputs {
   premise: string
   tone: string
@@ -110,6 +122,7 @@ export interface BookSpec {
   end_text: string
   story: StoryInputs
   characters: Character[]
+  places: Place[]
   style: StyleSnapshot
   format: FormatSnapshot
   generation: GenerationSettings
@@ -450,6 +463,14 @@ export interface IllustrationInfo {
   making?: boolean
   /** The words printed with the picture (the narration and lines of its panels; the title on the cover). */
   text?: string
+  /** The ids of the places and things in the picture, in order. */
+  places?: string[]
+  /** "light" sends one reference image per character, so that a crowded picture fits the engine. */
+  reference_detail?: 'full' | 'light'
+  /** How many reference images the picture would carry. */
+  needed?: number
+  /** How many the picture engine takes; null when the engine cannot be read. */
+  limit?: number | null
 }
 
 export interface ApprovalsNeeded {
@@ -492,6 +513,8 @@ export interface BatchEstimate {
   /** The story and plan revisions the count was worked out from; a start sends them back. */
   story_revision: string | null
   plan_revision: string | null
+  /** Pictures that need more reference images than the engine takes (only when the engine can be read). */
+  over_budget?: string[]
 }
 
 export type BatchScope = 'ids' | 'pilot' | 'remaining'

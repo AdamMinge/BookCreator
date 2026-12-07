@@ -32,6 +32,14 @@ describe('api.text', () => {
   })
 })
 
+describe('api errors', () => {
+  it('keeps where a subject is used when it cannot be removed', async () => {
+    respond(409, { code: 'in_use', message: 'Garden is used in picture ill-2.', usages: ['picture ill-2', 'beat b3'] })
+    const error = await failure(api.del('/books/a/places/garden'))
+    expect(error).toMatchObject({ status: 409, code: 'in_use', usages: ['picture ill-2', 'beat b3'] })
+  })
+})
+
 describe('api', () => {
   it('sends JSON to /api and returns the parsed answer', async () => {
     const fetchSpy = respond(200, { ok: true })

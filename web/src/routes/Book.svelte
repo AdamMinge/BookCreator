@@ -13,6 +13,7 @@
   import Export from './steps/Export.svelte'
   import Illustrations from './steps/Illustrations.svelte'
   import Layout from './steps/Layout.svelte'
+  import Places from './steps/Places.svelte'
   import Pages from './steps/Pages.svelte'
   import Story from './steps/Story.svelte'
 
@@ -149,6 +150,13 @@
         />
       {:else if current === 'characters'}
         <Characters
+          bookId={id}
+          {book}
+          {runs}
+          onbook={adoptBook}
+        />
+      {:else if current === 'places'}
+        <Places
           bookId={id}
           {book}
           {runs}

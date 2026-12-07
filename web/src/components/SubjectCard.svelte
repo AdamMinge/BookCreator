@@ -8,7 +8,7 @@
   import PhotoInput from './PhotoInput.svelte'
   import SaveState from './SaveState.svelte'
 
-  // The card of one subject (a character; later a place or a thing): its name and kind, where its
+  // The card of one subject (a character, a place or a thing): its name and kind, where its
   // look stands, its photos with the consent to use them, and Remove. Approved, it folds to one row
   // (name, the approved look, "in 4 pictures", Edit); otherwise it is open. What it is described by
   // (`fields`) and how its look is made (`extra`) come from the kind of subject.
@@ -26,6 +26,7 @@
     photos,
     useWithOpenai,
     imageProvider,
+    photoOf = 'character',
     onaddphotos,
     onremovephoto,
     ontogglephotos,
@@ -33,6 +34,7 @@
     onexport,
     onremove,
     note = null,
+    problem = null,
     fields,
     extra,
   }: {
@@ -53,6 +55,8 @@
     photos: string[]
     useWithOpenai: boolean
     imageProvider: 'openai' | 'local'
+    /** What its photos show ("character", "place", "thing"), for what the photo switch says. */
+    photoOf?: string
     onaddphotos: (files: File[]) => void
     onremovephoto: (path: string) => void
     ontogglephotos: (value: boolean) => void
@@ -62,6 +66,8 @@
     onremove: () => void
     /** A short note from the last thing done here ("Saved to …"). */
     note?: string | null
+    /** Why something the author asked for here could not be done, and what to do (it cannot be removed yet). */
+    problem?: string | null
     fields: Snippet
     extra: Snippet
   } = $props()
@@ -126,6 +132,7 @@
         {photos}
         {useWithOpenai}
         {imageProvider}
+        what={photoOf}
         disabled={readOnly}
         onadd={onaddphotos}
         onremove={onremovephoto}
@@ -134,6 +141,8 @@
     </div>
 
     {@render extra()}
+
+    {#if problem}<p class="banner warning problem" role="alert">{problem}</p>{/if}
 
     <footer>
       {#if onexport}<button type="button" class="btn small" disabled={!canExport} onclick={onexport}>Export…</button>{/if}
@@ -199,7 +208,8 @@
   .uses {
     font-size: 0.9rem;
   }
-  .reason {
+  .reason,
+  .problem {
     margin: 0;
   }
   .photos {

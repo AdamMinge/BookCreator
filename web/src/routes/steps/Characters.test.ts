@@ -331,6 +331,18 @@ describe('Characters', () => {
     expect(api.del).toHaveBeenCalledWith('/books/moon-rabbit/characters/max')
   })
 
+  it('says where a character is used when it cannot be removed', async () => {
+    vi.mocked(api.del).mockRejectedValue(
+      new ApiError(409, 'Max is used in picture ill-1, picture ill-2, panel pn1.', { code: 'in_use', usages: ['picture ill-1', 'picture ill-2', 'panel pn1'] }),
+    )
+    show(bookWith())
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Max is in 2 pictures and 1 comic panel where Max speaks, so it cannot be removed yet.')
+    expect(alert).toHaveTextContent('Take it out of those pictures in Illustrations.')
+  })
+
   it('exports with the desktop folder picker when there is one', async () => {
     ;(window as any).pywebview = { api: { choose_folder: vi.fn().mockResolvedValue('/picked') } }
     vi.mocked(api.post).mockResolvedValue({ path: '/picked/max.bookcreator-character.zip' })
@@ -663,11 +675,11 @@ describe('Character cards stay short', () => {
     expect(primaries).toEqual(['Approve references']) // Max's next step; Zoe waits her turn
   })
 
-  it('goes on to the story once every character is approved', async () => {
+  it('goes on to Places & things (an optional step) once every character is approved', async () => {
     window.location.hash = '#/book/moon-rabbit/characters'
     show(approvedBook())
-    await userEvent.click(screen.getByRole('button', { name: 'Continue to Story →' }))
-    expect(window.location.hash).toBe('#/book/moon-rabbit/story')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to Places & things →' }))
+    expect(window.location.hash).toBe('#/book/moon-rabbit/places')
   })
 })
 

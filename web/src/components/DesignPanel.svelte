@@ -51,6 +51,10 @@
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
   const mine = $derived(subjectPath(bookId, subject))
   const target = $derived(`design/${subjectId}`)
+  // A character is designed, then approved with its views; a place or a thing has one look.
+  const noun = $derived(subject.type === 'place' ? 'look' : 'design')
+  const heading = $derived(subject.type === 'place' ? 'Look' : 'Design')
+  const approveWord = $derived(subject.type === 'place' ? 'Approve look' : 'Approve references')
 
   // svelte-ignore state_referenced_locally
   let designs = $state<CandidateList>({ target: `design/${subjectId}`, selected: null, candidates: [] })
@@ -84,7 +88,7 @@
         selected: id,
       }))
       onbook(payload)
-      notice = `Chose design ${designs.candidates.findIndex((c) => c.id === id) + 1}.`
+      notice = `Chose ${noun} ${designs.candidates.findIndex((c) => c.id === id) + 1}.`
       undoable = true
     })
 
@@ -103,7 +107,7 @@
     act.run(async () => {
       await flush()
       await api.post(`${mine}/designs`, {})
-      notice = 'Making designs. They appear here as they are done.'
+      notice = `Making ${noun}s. They appear here as they are done.`
       undoable = false
     })
 
@@ -153,13 +157,13 @@
 
   <div class="block">
     <div class="row">
-      <h4>1. Design</h4>
+      <h4>1. {heading}</h4>
       <button
         type="button"
         class="btn small"
         class:primary={lead && designs.candidates.length === 0}
         disabled={disabled || making}
-        onclick={makeDesigns}>Generate designs</button
+        onclick={makeDesigns}>Generate {noun}s</button
       >
       {#if making}<span class="muted" role="status">Making pictures…</span>{/if}
     </div>
@@ -167,7 +171,7 @@
       {bookId}
       candidates={designs.candidates}
       selectedId={designs.selected}
-      label="design"
+      label={noun}
       {disabled}
       staleBadges={status !== 'stale'}
       onselect={choose}
@@ -184,7 +188,7 @@
         class="btn small"
         class:primary={lead && !approved && canApprove}
         disabled={!canApprove}
-        onclick={approve}>{approved ? 'Approve again' : 'Approve references'}</button
+        onclick={approve}>{approved ? 'Approve again' : approveWord}</button
       >
       {#if status === 'stale'}
         <button type="button" class="btn small" disabled={disabled || making} onclick={keepOldLook}>Keep the old look</button>
@@ -195,7 +199,7 @@
     {/if}
     {#if usage}<p class="muted">{usage}</p>{/if}
     {#if designs.selected === null}
-      <p class="muted">{views ? notReady ?? 'Choose a design first.' : 'Choose a design to approve it.'}</p>
+      <p class="muted">{views ? notReady ?? 'Choose a design first.' : `Choose a ${noun} to approve it.`}</p>
     {:else if notReady}
       <p class="muted">{notReady}</p>
     {/if}

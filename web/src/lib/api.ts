@@ -11,6 +11,8 @@ export interface ApiErrorExtra {
   code?: string
   fields?: Record<string, string>
   detail?: ApiDetail[]
+  /** Where a subject that cannot be removed is used ("picture ill-2", "beat b3"). */
+  usages?: string[]
 }
 
 export class ApiError extends Error {
@@ -20,6 +22,8 @@ export class ApiError extends Error {
   readonly fields?: Record<string, string>
   /** Every item of a 422, not only the first per field (a plan can have several per page). */
   readonly detail?: ApiDetail[]
+  /** Where a subject that cannot be removed is used (409 `in_use`): "picture ill-2", "panel pn1", "beat b3". */
+  readonly usages?: string[]
 
   constructor(status: number, message: string, extra: ApiErrorExtra = {}) {
     super(message)
@@ -28,6 +32,7 @@ export class ApiError extends Error {
     this.code = extra.code
     this.fields = extra.fields
     this.detail = extra.detail
+    this.usages = extra.usages
   }
 }
 
@@ -70,7 +75,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     // an empty or non-JSON body: handled below by status
   }
   if (response.ok) return data as T
-  const payload = (data ?? {}) as { code?: string; message?: string; detail?: unknown }
+  const payload = (data ?? {}) as { code?: string; message?: string; detail?: unknown; usages?: unknown }
   if (response.status === 422) {
     const fields = fieldsFrom(payload.detail)
     const detail = Array.isArray(payload.detail) ? (payload.detail as ApiDetail[]) : undefined
@@ -78,6 +83,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   throw new ApiError(response.status, payload.message || `The request failed (${response.status}).`, {
     code: payload.code,
+    usages: Array.isArray(payload.usages) ? payload.usages.map(String) : undefined,
   })
 }
 

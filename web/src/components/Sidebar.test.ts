@@ -9,7 +9,7 @@ import Sidebar from './Sidebar.svelte'
 describe('Sidebar', () => {
   it('lists every step as a link and marks the current one', () => {
     render(Sidebar, { bookId: 'moon-rabbit', step: 'story', book: makePayload() })
-    const steps = ['Book settings', 'Characters', 'Story', 'Pages', 'Illustrations', 'Layout', 'Export']
+    const steps = ['Book settings', 'Characters', 'Places & things', 'Story', 'Pages', 'Illustrations', 'Layout', 'Export']
     for (const name of steps) expect(screen.getByRole('link', { name: new RegExp(name) })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Story/ })).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('link', { name: /Pages/ })).toHaveAttribute('href', '#/book/moon-rabbit/pages')
@@ -75,10 +75,10 @@ describe('Sidebar', () => {
     const book = makePayload({ state: { current: { story: 'r1' }, step_approvals: { story: 'r1' } } })
     render(Sidebar, { bookId: 'x', step: 'settings', book })
     const story = screen.getByRole('link', { name: /Story/ })
-    expect(story.querySelector('.icon')).toHaveTextContent('3') // the number stays, it is not replaced by a tick
+    expect(story.querySelector('.icon')).toHaveTextContent('4') // the number stays, it is not replaced by a tick
     expect(story.querySelector('.tick')).not.toBeNull()
     const pages = screen.getByRole('link', { name: /Pages/ })
-    expect(pages.querySelector('.icon')).toHaveTextContent('4')
+    expect(pages.querySelector('.icon')).toHaveTextContent('5')
     expect(pages.querySelector('.tick')).toBeNull()
   })
 

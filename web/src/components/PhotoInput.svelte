@@ -6,6 +6,7 @@
     photos,
     useWithOpenai,
     imageProvider,
+    what = 'character',
     disabled = false,
     onadd,
     onremove,
@@ -15,6 +16,8 @@
     photos: string[]
     useWithOpenai: boolean
     imageProvider: 'openai' | 'local'
+    /** What the photos show: "character", "place" or "thing". */
+    what?: string
     disabled?: boolean
     onadd: (files: File[]) => void
     onremove: (path: string) => void
@@ -52,7 +55,7 @@
     </label>
     <p class="muted note">
       {#if useWithOpenai}
-        The photos of this character are sent to OpenAI to draw a likeness.
+        The photos of this {what} are sent to OpenAI to draw a likeness.
       {:else}
         The photos stay on this computer. Designs are drawn from the description only.
       {/if}

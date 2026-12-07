@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { api } from '../lib/api'
+  import { api, ApiError } from '../lib/api'
   import { canChooseFolder, chooseFolder } from '../lib/desktop'
   import { message as errorMessage } from '../lib/errors'
-  import type { SaveState as SaveStateName } from '../lib/autosave'
+  import { CardSaves } from '../lib/cardSaves.svelte'
+  import { inUseNote } from '../lib/subjects'
   import type { BookPayload, Character, CharacterKind, ItemStatus, JobRun } from '../lib/types'
   import DesignPanel from './DesignPanel.svelte'
   import SubjectCard from './SubjectCard.svelte'
@@ -57,91 +58,14 @@
   let nameError = $state<string | null>(null)
   let outfitError = $state<string | null>(null)
 
-  let saveState = $state<SaveStateName>('saved')
-  let saveError = $state<string | null>(null)
   let message = $state<string | null>(null)
 
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
   const mine = $derived(`${base}/characters/${encodeURIComponent(character.id)}`)
 
-  // Every save of the card goes through one chain, one after another: a save never overtakes an
-  // earlier one, and `flush` can wait for all of them.
-  let chain: Promise<unknown> = Promise.resolve()
-
-  function queue<T>(work: () => Promise<T>): Promise<T | undefined> {
-    const next = chain.then(async () => {
-      saveState = 'saving'
-      saveError = null
-      try {
-        const result = await work()
-        saveState = 'saved'
-        return result
-      } catch (e) {
-        saveState = 'error'
-        saveError = errorMessage(e)
-        return undefined
-      }
-    })
-    chain = next
-    return next
-  }
-
-  // Field edits whose save failed, with the value the author typed. A later save of another field
-  // does not make them saved: they stay here, and the card reads "Could not save", until that field
-  // saves. `flush` sends them again before anything is made from the card.
-  let failed = $state<Record<string, unknown>>({})
-  let failedWhy = $state<string | null>(null)
-  const unsavedFields = $derived(Object.keys(failed).length > 0)
-  const shownState = $derived<SaveStateName>(saveState === 'saving' || !unsavedFields ? saveState : 'error')
-  const shownError = $derived(saveState === 'error' ? saveError : unsavedFields ? failedWhy : null)
-
-  async function settled(): Promise<void> {
-    let tail: Promise<unknown>
-    do {
-      tail = chain
-      await tail
-    } while (tail !== chain) // a save queued meanwhile is waited for too
-  }
-
-  /** Wait until every save of the card has landed, sending failed field edits again. Throws, with
-  the reason, if one still fails: nothing is made or approved from an edit the server does not have. */
-  async function flush(): Promise<void> {
-    await settled()
-    if (unsavedFields) {
-      await save({ ...failed })
-      await settled()
-    }
-    if (unsavedFields) throw new Error(`Your last edit could not be saved: ${failedWhy ?? 'unknown problem'}`)
-  }
-
-  /** Send `request`; its answer is the book as the server now has it. */
-  const send = (request: () => Promise<BookPayload>) =>
-    queue(async () => {
-      const payload = await request()
-      onbook(payload)
-      return payload
-    })
-
-  /** Save some fields of the card. A field that fails is remembered until it saves. */
-  const save = (fields: Record<string, unknown>) =>
-    queue(async () => {
-      try {
-        const payload = await api.put<BookPayload>(mine, fields)
-        onbook(payload)
-        failed = Object.fromEntries(Object.entries(failed).filter(([key]) => !(key in fields)))
-        return payload
-      } catch (e) {
-        failed = { ...failed, ...fields }
-        failedWhy = errorMessage(e)
-        throw e
-      }
-    })
-
-  /** An edit the card refuses itself is not saved; an earlier failed edit of the same fields is
-  then forgotten too, so that `flush` never sends a value the author has since changed. */
-  function refused(keys: string[]): void {
-    failed = Object.fromEntries(Object.entries(failed).filter(([key]) => !keys.includes(key)))
-  }
+  // The card's saves go one after another; `flush` waits for them and sends failed edits again.
+  const saves = new CardSaves(() => mine, (payload) => onbook(payload))
+  const { flush, send, save, refused } = saves
 
   function saveName(): void {
     if (!name.trim()) {
@@ -215,7 +139,14 @@
     }
   }
 
-  const remove = () => send(() => api.del<BookPayload>(mine))
+  // A character a picture, a speaker line or a story beat uses is not removed: say where, and what to do.
+  let problem = $state<string | null>(null)
+  async function remove(): Promise<void> {
+    problem = null
+    if (await send(() => api.del<BookPayload>(mine))) return
+    const why = saves.lastFailure
+    if (why instanceof ApiError && why.code === 'in_use') problem = inUseNote(character.name, 'character', why.usages ?? []) ?? why.message
+  }
 
   const uid = $derived(`char-${character.id}`)
 </script>
@@ -227,8 +158,8 @@
   {status}
   {reason}
   {readOnly}
-  saveState={shownState}
-  saveError={shownError}
+  saveState={saves.state}
+  saveError={saves.error}
   {look}
   {usedIn}
   photos={character.photos}
@@ -241,6 +172,7 @@
   onexport={exportPackage}
   onremove={remove}
   note={message}
+  {problem}
 >
   {#snippet fields()}
     <div class="fields">

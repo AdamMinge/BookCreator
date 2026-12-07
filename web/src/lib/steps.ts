@@ -4,7 +4,7 @@ import { STEPS, navigate } from './stores'
 /**
  * `done` means finished and checked (approved, for Story and Pages), `draft` means there is
  * something but it is not approved, `attention` means something needs the author, `todo` is not
- * started and `optional` is a step that may be skipped (no step uses it yet).
+ * started and `optional` is a step that may be skipped and has nothing in it yet (Places & things).
  */
 export type StepStatus = 'done' | 'draft' | 'attention' | 'todo' | 'optional'
 
@@ -21,6 +21,14 @@ function summarize(statuses: Record<string, ItemStatus>): StepInfo {
   if (stale > 0) return { status: 'attention', stale }
   const ready = values.length > 0 && values.every((s) => USABLE.includes(s))
   return { status: ready ? 'done' : 'todo', stale: 0 }
+}
+
+/** The statuses of the places and things (`places`), or of the characters (the rest): they share one id space. */
+function referencesOf(book: BookPayload, places: boolean): Record<string, ItemStatus> {
+  const own = book.spec.places ?? []
+  if (places) return Object.fromEntries(own.map((p) => [p.id, book.statuses.references[p.id] ?? 'missing']))
+  const ids = new Set(own.map((p) => p.id))
+  return Object.fromEntries(Object.entries(book.statuses.references).filter(([id]) => !ids.has(id)))
 }
 
 /** Done only while the current revision is the approved one; a draft that was never approved, or was changed since, is a draft. */
@@ -40,7 +48,14 @@ export function stepInfo(book: BookPayload, step: Step, stepStatus: ServerStepSt
     case 'settings':
       return { status: 'done', stale: 0 }
     case 'characters':
-      return summarize(book.statuses.references)
+      return summarize(referencesOf(book, false))
+    case 'places': {
+      // optional: nothing in it is not "not started", and never blocks the way on
+      const places = referencesOf(book, true)
+      if (Object.keys(places).length === 0) return { status: 'optional', stale: 0 }
+      const info = summarize(places)
+      return info.status === 'todo' ? { status: 'draft', stale: 0 } : info
+    }
     case 'story':
       return { status: approval(book, 'story'), stale: 0 }
     case 'pages':

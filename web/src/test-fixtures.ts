@@ -15,6 +15,7 @@ export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
     end_text: 'The end',
     story: { premise: '', tone: '', themes: [], must_include: [], avoid: [] },
     characters: [],
+    places: [],
     style: { id: 'storybook', name: 'Storybook', description: '', prompt: '', avoid: '', palette: [] },
     format: {
       id: 'square-picture-book',
