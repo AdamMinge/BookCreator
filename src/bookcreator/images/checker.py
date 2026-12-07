@@ -8,10 +8,12 @@ picture's cast by fixed rules (`judge`, spec section 4); there is no judgment in
 - people: as many as the human characters (an animal character drawn like a person is that
   animal, not a person);
 - each animal character: an animal of its species is there; a second one is a duplicate; for a
-  real animal, it wears no clothes, has no human face and, for a four-legged kind, is on four legs;
+  real animal, it wears no clothes and has no human face (whether it is on four legs is asked
+  but not judged: the model reads a sitting dog as not on four legs);
 - other animals (a robin, deer in the background) are allowed; "other" figures and "other"
   characters (a robot, a dragon) are counted only;
-- an unreadable answer is "unsure" (counted as passed, with a note).
+- an unreadable answer is "unsure" (counted as passed, with a note); a cut-off one is judged on
+  the figures it wrote whole.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from PIL import Image
 
 from bookcreator.core.models import BookSpec, Character, Illustration
 from bookcreator.images.base import GenerationError
-from bookcreator.images.prompts import four_legged, known_species, what_it_is
+from bookcreator.images.prompts import known_species, what_it_is
 
 if TYPE_CHECKING:
     from bookcreator.engine.runtime import LocalEngine
@@ -104,6 +106,8 @@ MAX_PIXELS = 1024 * 1024  # a larger picture is made smaller first (as in the sp
 # The longest answer (the spike's max_new_tokens): a model that loops (the same tree listed over
 # and over) stops there, and its cut-off answer is "unsure", instead of taking half a minute.
 MAX_ANSWER_TOKENS = 600
+# Ollama's repeat penalty (1.0 is none); see the spike notes, Task 7, for the measured values.
+REPEAT_PENALTY = 1.0
 KEEP_ALIVE = "5m"  # the checker stays loaded between the checks of a batch
 CHECK_TIMEOUT = 300.0  # seconds for one check: a cold first load took 48 s, an answer up to ~20 s
 UNREADABLE = "The checker's answer could not be read"
@@ -123,14 +127,12 @@ class Figure:
 @dataclass(frozen=True)
 class CastEntry:
     """A character of the picture, as the rules need it. `species` is what it is, without the
-    article ("golden retriever dog", "girl"); `four_legged` is True for a real animal that must
-    be on four legs (`prompts.four_legged`)."""
+    article ("golden retriever dog", "girl")."""
 
     name: str
     kind: str  # "human" | "animal" | "other"
     animal_body: str  # "real" | "storybook"
     species: str
-    four_legged: bool
 
 
 @dataclass(frozen=True)
@@ -179,7 +181,6 @@ def _entry(character: Character) -> CastEntry:
         kind=character.kind,
         animal_body=character.animal_body,
         species=what.partition(" ")[2] or what,
-        four_legged=four_legged(character),
     )
 
 
@@ -270,47 +271,76 @@ def _flag(value: object) -> bool | None:
     return None
 
 
+def _figure(f: dict[str, Any]) -> Figure:
+    return Figure(
+        type=f["type"],
+        species=str(f.get("species") or "").strip().lower(),
+        on_four_legs=_flag(f.get("on_four_legs")),
+        wears_clothes=_flag(f.get("wears_clothes")),
+        human_face=_flag(f.get("human_face")),
+    )
+
+
+def _whole_figures(text: str) -> list[dict[str, Any]]:
+    """The figure objects written whole in a cut-off answer: those of its list of figures, read
+    one after another until one breaks off."""
+    key = re.search(r'"figures"\s*:\s*\[', text)
+    if key:
+        at = key.end()
+    else:
+        stripped = text.find("[")
+        if stripped < 0:
+            return []
+        at = stripped + 1
+    decoder = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    while True:
+        while at < len(text) and text[at] in " \t\r\n,":
+            at += 1
+        try:
+            value, at = decoder.raw_decode(text, at)
+        except ValueError:
+            return found
+        if not isinstance(value, dict):
+            return found
+        found.append(value)
+
+
 def parse_answer(text: str) -> list[Figure] | None:
     """The figures of the checker's answer, or None when it cannot be read.
 
     Reads the text from the first "{" or "[" to the last "}" or "]" (code fences and words around
     the JSON are ignored), as `{"figures": [...]}` or a bare list, keeping the figures of a known
     type. The species is lower-cased; a flag may be true/false or "yes"/"no", else it is None.
+
+    An answer that does not load (a model that loops is cut off at `MAX_ANSWER_TOKENS`) gives the
+    figures written whole before the break; with none, it cannot be read.
     """
     start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=-1)
     end = max(text.rfind("}"), text.rfind("]"))
-    if start < 0 or end < start:
+    if start < 0:
         return None
     try:
+        if end < start:
+            raise ValueError("no end")
         data = json.loads(text[start : end + 1])
     except ValueError:
-        return None
+        whole = [_figure(f) for f in _whole_figures(text[start:]) if f.get("type") in FIGURE_TYPES]
+        return whole or None
     figures = data.get("figures") if isinstance(data, dict) else data
     if not isinstance(figures, list):
         return None
-    return [
-        Figure(
-            type=f["type"],
-            species=str(f.get("species") or "").strip().lower(),
-            on_four_legs=_flag(f.get("on_four_legs")),
-            wears_clothes=_flag(f.get("wears_clothes")),
-            human_face=_flag(f.get("human_face")),
-        )
-        for f in figures
-        if isinstance(f, dict) and f.get("type") in FIGURE_TYPES
-    ]
+    return [_figure(f) for f in figures if isinstance(f, dict) and f.get("type") in FIGURE_TYPES]
 
 
 # ------------------------------------------------------------------ the rules
 
 
-def _looks_like_a_person(figure: Figure, four_legs: bool) -> bool:
-    return (
-        figure.type == "person"
-        or figure.wears_clothes is True
-        or figure.human_face is True
-        or (four_legs and figure.on_four_legs is False)
-    )
+def _looks_like_a_person(figure: Figure) -> bool:
+    """A real animal drawn like a person: typed a person, in clothes, or with a human face.
+    `on_four_legs` is asked (it makes the model look at the body) but not judged: the model
+    reads a sitting or lying dog as not on four legs."""
+    return figure.type == "person" or figure.wears_clothes is True or figure.human_face is True
 
 
 def judge(figures: list[Figure] | None, cast: list[CastEntry]) -> CheckResult:
@@ -384,8 +414,7 @@ def _group_problems(kind: str, members: list[CastEntry], found: list[Figure]) ->
     # A real animal must look like one; with storybook ones of the same kind, the figures cannot
     # be told apart, so only an all-real group is held to it.
     if all(m.animal_body == "real" for m in members):
-        four_legs = any(m.four_legged for m in members)
-        if any(_looks_like_a_person(f, four_legs) for f in found):
+        if any(_looks_like_a_person(f) for f in found):
             problems.append(
                 f"{names[0]} looks like a person"
                 if len(members) == 1
@@ -419,10 +448,17 @@ class PictureChecker:
     needed). It keeps the model loaded between checks for `KEEP_ALIVE`; `release` lets go of it
     at once, so the picture model can have the graphics card."""
 
-    def __init__(self, engine: LocalEngine, *, timeout: float = CHECK_TIMEOUT) -> None:
+    def __init__(
+        self,
+        engine: LocalEngine,
+        *,
+        timeout: float = CHECK_TIMEOUT,
+        repeat_penalty: float = REPEAT_PENALTY,
+    ) -> None:
         from bookcreator.engine.models import MODELS
 
         self._engine = engine
+        self.repeat_penalty = repeat_penalty
         self.model = MODELS["checker"].tag
         self.timeout = timeout
 
@@ -444,7 +480,11 @@ class PictureChecker:
             "messages": [{"role": "user", "content": CHECK_PROMPT, "images": [image]}],
             "format": ANSWER_SCHEMA,
             "stream": False,
-            "options": {"temperature": 0, "num_predict": MAX_ANSWER_TOKENS},
+            "options": {
+                "temperature": 0,
+                "num_predict": MAX_ANSWER_TOKENS,
+                "repeat_penalty": self.repeat_penalty,
+            },
             "keep_alive": KEEP_ALIVE,
         }
         try:

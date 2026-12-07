@@ -191,8 +191,8 @@ def test_checker_judges_two_spike_pictures():
     if not (good.is_file() and bad.is_file()):
         pytest.skip(f"the spike's pictures are not in {CHECKER_PICTURES}")
     cast = [
-        CastEntry(name="Wika", kind="human", animal_body="real", species="girl", four_legged=False),
-        CastEntry(name="Ruby", kind="animal", animal_body="real", species="golden retriever dog", four_legged=True),
+        CastEntry(name="Wika", kind="human", animal_body="real", species="girl"),
+        CastEntry(name="Ruby", kind="animal", animal_body="real", species="golden retriever dog"),
     ]
     checker = PictureChecker(engine)
     try:

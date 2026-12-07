@@ -26,6 +26,7 @@ from bookcreator.images.base import GenerationError
 from bookcreator.images.checker import (
     CHECK_PROMPT,
     MAX_PIXELS,
+    REPEAT_PENALTY,
     CastEntry,
     CheckResult,
     Figure,
@@ -38,10 +39,8 @@ from bookcreator.images.checker import (
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.testing.fake_providers import CHECK_ANSWERS_FILE, fake_checker
 
-WIKA = CastEntry(name="Wika", kind="human", animal_body="real", species="girl", four_legged=False)
-RUBY = CastEntry(
-    name="Ruby", kind="animal", animal_body="real", species="golden retriever dog", four_legged=True
-)
+WIKA = CastEntry(name="Wika", kind="human", animal_body="real", species="girl")
+RUBY = CastEntry(name="Ruby", kind="animal", animal_body="real", species="golden retriever dog")
 CAST = [WIKA, RUBY]
 
 
@@ -73,10 +72,15 @@ def test_more_extra_people_are_counted():
 
 @pytest.mark.parametrize(
     "flags",
-    [{"wears_clothes": True}, {"on_four_legs": False}, {"human_face": True}],
+    [{"wears_clothes": True}, {"human_face": True}, {"on_four_legs": False, "wears_clothes": True}],
 )
 def test_a_real_animal_drawn_like_a_person_fails(flags):
     assert judge([person(), animal(**flags)], CAST) == CheckResult("failed", ["Ruby looks like a person"])
+
+
+def test_not_on_four_legs_alone_never_fails():
+    """The model reads a sitting or lying dog as not on four legs: the flag is asked, not judged."""
+    assert judge([person(), animal(on_four_legs=False)], CAST) == CheckResult("passed", [])
 
 
 def test_a_missing_animal_and_a_missing_person():
@@ -96,7 +100,7 @@ def test_other_animals_are_allowed():
 
 def test_a_storybook_animal_standing_in_clothes_passes_and_is_not_a_person():
     ruby = CastEntry(name="Ruby", kind="animal", animal_body="storybook",
-                     species="golden retriever dog", four_legged=False)  # fmt: skip
+                     species="golden retriever dog")  # fmt: skip
     upright = Figure(type="animal", species="dog", on_four_legs=False, wears_clothes=True, human_face=False)
     typed_person = Figure(type="person", species="dog", on_four_legs=False, wears_clothes=True, human_face=True)
     assert judge([person(), upright], [WIKA, ruby]) == CheckResult("passed", [])
@@ -117,8 +121,8 @@ def test_an_unreadable_answer_is_unsure():
     assert judge(None, CAST) == CheckResult("unsure", ["The checker's answer could not be read"])
 
 
-def test_on_four_legs_counts_only_for_a_four_legged_real_animal():
-    robin = CastEntry(name="Pip", kind="animal", animal_body="real", species="robin", four_legged=False)
+def test_a_real_bird_is_judged_by_clothes_and_face():
+    robin = CastEntry(name="Pip", kind="animal", animal_body="real", species="robin")
     flying = animal("robin", on_four_legs=False)
     assert judge([flying], [robin]) == CheckResult("passed", [])
     assert judge([animal("bird", on_four_legs=False, wears_clothes=True)], [robin]) == CheckResult(
@@ -136,13 +140,13 @@ def test_unknown_flags_are_not_held_against_it():
 
 def test_other_figures_are_counted_only():
     robot = Figure(type="other", species="robot", on_four_legs=None, wears_clothes=None, human_face=None)
-    bolt = CastEntry(name="Bolt", kind="other", animal_body="real", species="robot", four_legged=False)
+    bolt = CastEntry(name="Bolt", kind="other", animal_body="real", species="robot")
     assert judge([person(), animal(), robot], [*CAST, bolt]) == CheckResult("passed", [])
     assert judge([person(), animal()], [*CAST, bolt]) == CheckResult("passed", [])
 
 
 def test_two_people_in_the_cast():
-    tom = CastEntry(name="Tom", kind="human", animal_body="real", species="boy", four_legged=False)
+    tom = CastEntry(name="Tom", kind="human", animal_body="real", species="boy")
     assert judge([person(), person(), animal()], [WIKA, tom, RUBY]) == CheckResult("passed", [])
     assert judge([animal()], [WIKA, tom, RUBY]) == CheckResult("failed", ["Wika is missing", "Tom is missing"])
     assert judge([person(), animal()], [WIKA, tom, RUBY]) == CheckResult(
@@ -151,7 +155,7 @@ def test_two_people_in_the_cast():
 
 
 def test_an_animal_of_unknown_species_needs_only_some_animal():
-    blob = CastEntry(name="Blob", kind="animal", animal_body="storybook", species="animal", four_legged=False)
+    blob = CastEntry(name="Blob", kind="animal", animal_body="storybook", species="animal")
     assert judge([animal("creature")], [blob]) == CheckResult("passed", [])
     assert judge([person()], [blob]) == CheckResult("failed", ["1 extra person", "Blob is missing"])
 
@@ -184,6 +188,24 @@ def test_parse_answer_reads_the_figures_and_ignores_the_rest():
     assert parse_answer('{"figures": [') is None
 
 
+def test_a_cut_off_answer_keeps_its_complete_figures():
+    """A model that loops is cut off mid-answer: the figures written whole before that count."""
+    girl = '{"looks": "girl", "where": "left", "type": "person", "species": "human", ' \
+           '"on_four_legs": false, "wears_clothes": true, "human_face": true}'
+    dog = '{"looks": "dog with a human body", "where": "right", "type": "animal", "species": "dog", ' \
+          '"on_four_legs": false, "wears_clothes": true, "human_face": true}'
+    cut = f'{{"figures": [{girl}, {dog}, {{"looks": "pine tree", "where": "back'
+    figures = parse_answer(cut)
+    assert figures == [
+        Figure(type="person", species="human", on_four_legs=False, wears_clothes=True, human_face=True),
+        Figure(type="animal", species="dog", on_four_legs=False, wears_clothes=True, human_face=True),
+    ]
+    assert judge(figures, CAST) == CheckResult("failed", ["Ruby looks like a person"])
+    assert parse_answer(f'```json\n{{"figures": [\n  {girl},\n  {{"looks"') == figures[:1]  # fences, new lines
+    assert parse_answer('{"figures": [{"looks": "pine tree", "where": "back') is None  # nothing whole: unsure
+    assert parse_answer('{"figures": [') is None
+
+
 # ------------------------------------------------------------------ the cast of a picture
 
 
@@ -210,11 +232,11 @@ def test_cast_entries_follow_the_illustration_cast(tmp_path):
         cast=[CastMember(character_id=cid, outfit="everyday") for cid in ("ruby", "wika", "pip", "ruby", "leo", "gone")],
     )  # fmt: skip
     assert cast_entries(spec, illustration) == [
-        CastEntry(name="Ruby", kind="animal", animal_body="real", species="golden retriever dog", four_legged=True),
-        CastEntry(name="Wika", kind="human", animal_body="real", species="girl", four_legged=False),
-        CastEntry(name="Pip", kind="animal", animal_body="storybook", species="robin", four_legged=False),
+        CastEntry(name="Ruby", kind="animal", animal_body="real", species="golden retriever dog"),
+        CastEntry(name="Wika", kind="human", animal_body="real", species="girl"),
+        CastEntry(name="Pip", kind="animal", animal_body="storybook", species="robin"),
         # no `looks`: what it is comes from the description
-        CastEntry(name="Leo", kind="animal", animal_body="real", species="yellow dog", four_legged=True),
+        CastEntry(name="Leo", kind="animal", animal_body="real", species="yellow dog"),
     ]
 
 
@@ -301,6 +323,7 @@ def test_check_posts_the_picture_the_prompt_and_the_schema(ollama, tmp_path):
     assert body["stream"] is False
     assert body["options"]["temperature"] == 0
     assert body["options"]["num_predict"] == 600
+    assert body["options"]["repeat_penalty"] == REPEAT_PENALTY
     assert body["keep_alive"] == "5m"
     (message,) = body["messages"]
     assert message["role"] == "user" and message["content"] == CHECK_PROMPT

@@ -432,3 +432,43 @@ was read or written.
   - fits the card alone: yes, 4.4 GB
   - **Result: worse than the spike on accuracy**, because of the `on_four_legs` reading. The
     small good set (7 pictures) makes the false-alarm rate a rough figure.
+
+### After the rulings: `on_four_legs` not judged, cut-off answers salvaged, repeat penalty measured
+
+The rulings on the two concerns above changed two things:
+
+- **`on_four_legs` is still asked but no longer judged.** A real animal "looks like a person"
+  only when it is typed a person, wears clothes or has a human face.
+- **A cut-off answer is salvaged.** When an answer does not load, every figure object written
+  whole before the break is judged. With none, the check stays "unsure".
+
+The request also carries `repeat_penalty`.
+
+The missed picture (`ill-11-2 cf3e45886a86b`) was measured first:
+
+| `repeat_penalty` | Answer | Figures read | Verdict | Time |
+|---|---|---|---|---|
+| 1.0 | cut off at 600 tokens | 8 (the "dog with a human body" among them) | failed: Ruby looks like a person | 11.0 s |
+| 1.1 | whole JSON, no loop | 5 | failed: Ruby looks like a person | 7.9 s |
+| 1.2 | cut off | 8 (the last 3 with no species) | failed: Ruby looks like a person | 11.4 s |
+
+Then the whole labelled set was run once per value, with the same setup as above:
+
+| Run | Misses (scene+cover / controls) | Must-catch missed | False alarms (scene+cover / controls) | Unsure | Cut-off answers | s/picture after the first (scene / controls) | p90 / max | First check (with load) | Peak, whole card |
+|---|---|---|---|---|---|---|---|---|---|
+| Spike: transformers NF4, v2 | 0 of 62 / 0 of 9 | 0 of 45 | 0 of 7 / 0 of 9 | 0 | | 7.2 (8.1 / 3.4) | 11.8 / 18.5 s | | 3,418 MiB |
+| Task 7 first run (posture judged, no salvage) | 1 of 62 / 0 of 9 | 1 of 45 | 2 of 7 / 0 of 9 | 1 | 1 | 3.5 (3.9 / 2.3) | 4.9 / 8.8 s | 6.7 s | 4,472 MiB |
+| **Salvage, `repeat_penalty` 1.0 (chosen)** | **0 of 62 / 0 of 9** | **0 of 45** | **0 of 7 / 0 of 9** | 0 | 1 (salvaged) | **3.5 (3.9 / 2.3)** | 4.9 / 8.8 s | 6.7 s | 4,472 MiB |
+| Salvage, `repeat_penalty` 1.1 | 0 of 62 / 0 of 9 | 0 of 45 | 0 of 7 / 0 of 9 | 0 | 1 (an ambiguous picture) | 4.2 (4.5 / 2.9) | 5.8 / 9.3 s | 8.6 s | 4,472 MiB |
+| Salvage, `repeat_penalty` 1.2 | 0 of 62 / 0 of 9 | 0 of 45 | 0 of 7 / 0 of 9 | 0 | 1 (salvaged) | 4.3 (4.7 / 3.0) | 6.0 / 10.4 s | 9.3 s | 4,572 MiB |
+
+- All three settings reach 0 misses and 0 false alarms. **`repeat_penalty` 1.0, which is no
+  penalty, is kept.** It is the fastest, about 20% faster than 1.1 or 1.2. A penalty does not
+  stop every loop: at 1.1 one ambiguous picture was cut off, and at 1.2 the missed picture
+  still looped. The salvage is what makes the difference.
+- The option stays in the request (`REPEAT_PENALTY` in `images/checker.py`), so it can be
+  changed in one place.
+- Ambiguous pictures (excluded from the scores): `ill-11-1 c94293f64beef`, the upright
+  dog-squirrel mix, failed with every setting. `ill-10-2 c55bf1c692fb5`, where only the dog's
+  head shows, failed only at 1.1. The other 4 passed.
+- The engine was stopped after each run, and the card went back to 13 MiB each time.
