@@ -47,6 +47,18 @@ def list_jobs(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any
     return book.queue.snapshot() if book.queue is not None else _empty()
 
 
+@router.get("/books/{book_id}/jobs/{run_id}")
+def job_details(book_id: str, run_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
+    """One run with its history (a timeline with times) and its items, for the activity panel."""
+    book = get_book(ctx, book_id)
+    try:
+        if book.queue is None:
+            raise JobNotFound(f"No run {run_id!r} in this book.")
+        return book.queue.details(run_id)
+    except JobNotFound as exc:
+        raise ApiError(404, "not_found", str(exc)) from exc
+
+
 @router.post("/books/{book_id}/jobs/pause")
 def pause(
     book_id: str,

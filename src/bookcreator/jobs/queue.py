@@ -30,6 +30,7 @@ from typing import Any, Literal, Protocol
 from bookcreator.core.models import Target
 from bookcreator.core.store import BookError, BookStore, atomic_write
 from bookcreator.images.base import GenerationError, ImageProvider, ImageRequest, ImageResult
+from bookcreator.jobs.details import LIMIT_STOP, item_view, timeline
 from bookcreator.jobs.records import (
     FINAL_STATES,
     JOBS_DIR,
@@ -467,6 +468,22 @@ class JobQueue:
                 for item in run.items
             ]
 
+    def details(self, run_id: str) -> dict[str, Any]:
+        """One run with its history: what happened and when (`timeline`), and each item with its
+        outcome and where to open it (`items`). For the activity panel."""
+        with self._cond:
+            run = self._runs.get(run_id)
+            if run is None:
+                raise JobNotFound(f"No run {run_id!r} in this book.")
+            # read under the lock: every event is written under it, so the history and the
+            # summary are of the same moment
+            events = self._log.events(run_id)
+            return {
+                "run": run.summary(),
+                "timeline": timeline(events, run.kind, len(run.items), run.created_at),
+                "items": [item_view(run, item) for item in run.items],
+            }
+
     def _busy_locked(self) -> bool:
         return not self._stopping and any(r.state in LIVE_STATES for r in self._runs.values())
 
@@ -479,8 +496,8 @@ class JobQueue:
 
     # ------------------------------------------------------- state and events
 
-    def _record(self, run: Run, event: dict[str, Any]) -> None:
-        self._log.append(run.run_id, event)
+    def _record(self, run: Run, event: dict[str, Any]) -> str:
+        return self._log.append(run.run_id, event)
 
     def _changed(self, run: Run) -> None:
         run.seq += 1
@@ -493,7 +510,8 @@ class JobQueue:
         run.state = state
         if error is not _KEEP:
             run.error = error
-        self._record(run, {"event": "run", "state": state, "error": run.error})
+        at = self._record(run, {"event": "run", "state": state, "error": run.error})
+        run.ended_at = at if state in FINAL_STATES else None
         self._changed(run)
 
     def _set_item_locked(
@@ -675,7 +693,7 @@ class JobQueue:
         if run.requests >= run.limit:
             item.state = "pending"
             left = sum(i.state == "pending" and not i.retrying_unknown for i in run.items)
-            message = f"Stopped: this run reached its limit of {run.limit} requests."
+            message = f"{LIMIT_STOP} of {run.limit} requests."
             if left:
                 message += f" {left} not made; start them again as a new run if you want them."
             self._stop_run_locked(run, message)

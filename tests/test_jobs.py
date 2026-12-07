@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -1020,3 +1021,207 @@ def test_picture_runs_can_carry_a_target_and_one_live_run_per_target(store):
     finally:
         provider.proceed.set()
         queue.close()
+
+
+# ------------------------------------------------------------- activity: times, timeline, details
+
+
+def log_events(store, run_id) -> list[dict]:
+    path = store.root / "jobs" / f"{run_id}.jsonl"
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def labelled(store, iid: str, label: str) -> ImageWork:
+    item = work(store, iid)
+    item.label = label
+    return item
+
+
+def test_events_carry_at(store):
+    queue = queue_for(store, FakeImageProvider())
+    run_id = submit(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    queue.pause()  # a no-op on a finished run must not break the record
+    queue.close()
+    events = log_events(store, run_id)
+    assert {e["event"] for e in events} >= {"created", "request", "item", "run"}
+    for event in events:
+        assert datetime.fromisoformat(event["at"]).tzinfo is not None, event
+    run = run_of(queue, run_id)
+    assert run["created_at"] and run["ended_at"] == events[-1]["at"]
+
+
+def test_an_old_log_without_at_still_loads_and_its_timeline_has_at_null(store):
+    queue = queue_for(store, FakeImageProvider())
+    run_id = submit(queue, IDS[:2], store)
+    assert queue.wait_idle(WAIT)
+    queue.close()
+    path = store.root / "jobs" / f"{run_id}.jsonl"
+    lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    path.write_text("\n".join(json.dumps({k: v for k, v in e.items() if k != "at"}) for e in lines) + "\n")
+
+    again = queue_for(store, FakeImageProvider())
+    again.reconcile_now()
+    try:
+        run = run_of(again, run_id)
+        assert run["state"] == "complete" and run["ended_at"] is None
+        details = again.details(run_id)
+        assert [entry["kind"] for entry in details["timeline"]] == ["started", "finished"]
+        assert all(entry["at"] is None for entry in details["timeline"][1:])
+        assert details["timeline"][0]["at"] == run["created_at"]  # `created_at` was always kept
+        assert details["run"]["ended_at"] is None
+    finally:
+        again.close()
+
+
+def test_pause_and_resume_appear_in_the_timeline(store):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    run_id = submit(queue, IDS[:3], store)
+    assert provider.started.wait(WAIT)
+    queue.pause(run_id)
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    queue.resume(run_id)
+    assert queue.wait_idle(WAIT)
+    try:
+        timeline = queue.details(run_id)["timeline"]
+        assert [(e["kind"], e["text"]) for e in timeline] == [
+            ("started", "Started (3 pictures)"),
+            ("paused", "Paused by you"),
+            ("resumed", "Resumed"),
+            ("finished", "Finished"),
+        ]
+        assert all(e["at"] for e in timeline)
+        assert [e["at"] for e in timeline] == sorted(e["at"] for e in timeline)
+    finally:
+        queue.close()
+    # the same events replayed after a restart give the same timeline
+    again = queue_for(store, FakeImageProvider())
+    again.reconcile_now()
+    try:
+        assert again.details(run_id)["timeline"] == timeline
+    finally:
+        again.close()
+
+
+def test_the_timeline_says_cancelled_failed_and_the_limit_in_plain_words(store):
+    provider = GatedProvider(gate={1})
+    queue = queue_for(store, provider)
+    cancelled = submit(queue, IDS[:2], store, label="A")
+    assert provider.started.wait(WAIT)
+    queue.cancel(cancelled)
+    provider.proceed.set()
+    assert queue.wait_idle(WAIT)
+    limited = queue_for(store, FakeImageProvider(), limit=1)
+    stopped = submit(limited, IDS[:2], store, label="B")
+    assert limited.wait_idle(WAIT)
+    failing = queue_for(store, FakeImageProvider(fail={1: GenerationError("The key was refused", "auth")}))
+    broken = submit(failing, IDS[:1], store, label="C")
+    assert failing.wait_idle(WAIT)
+    try:
+        assert [e["text"] for e in queue.details(cancelled)["timeline"]][-1] == "Cancelled by you"
+        assert [e["text"] for e in limited.details(stopped)["timeline"]][-1] == "Stopped at the request limit"
+        last = failing.details(broken)["timeline"][-1]
+        assert (last["kind"], last["text"]) == ("failed", "Failed: The key was refused")
+    finally:
+        for q in (queue, limited, failing):
+            q.close()
+
+
+def test_details_lists_items_with_label_state_error_and_an_open_target_for_a_picture(store):
+    provider = FakeImageProvider(fail={2: GenerationError("The picture was refused", "rejected")})
+    queue = queue_for(store, provider)
+    run_id = asyncio.run(
+        queue.submit_images(
+            "Pictures",
+            [labelled(store, "ill-1", "Page 3: version 2 of 3"), labelled(store, "ill-2", "Cover: version 1 of 3")],
+            target="illustrations",
+        )
+    )
+    assert queue.wait_idle(WAIT)
+    try:
+        details = queue.details(run_id)
+        assert details["run"]["run_id"] == run_id and details["run"]["limit"] == 100
+        assert details["items"] == [
+            {"index": 0, "label": "Page 3, version 2", "state": "complete", "error": None,
+             "open": {"step": "illustrations", "id": "ill-1"}},
+            {"index": 1, "label": "Cover, version 1", "state": "failed",
+             "error": details["items"][1]["error"], "open": {"step": "illustrations", "id": "ill-2"}},
+        ]
+        assert "refused" in details["items"][1]["error"]
+    finally:
+        queue.close()
+
+
+def test_picture_labels_and_targets_for_characters_and_places(store):
+    queue = queue_for(store, FakeImageProvider())
+    request = ImageRequest("scene", "draw", "", [], 32, 32)
+
+    def pic(kind, subject, label, role=None):
+        return ImageWork(Target(kind=kind, id=subject, role=role), request, "f", label)
+
+    garden = asyncio.run(
+        queue.submit_images("Designs for Garden", [pic("design", "garden", "Garden: design 2 of 3")], target="place:garden")
+    )
+    max_ = asyncio.run(
+        queue.submit_images(
+            "Views of Max",
+            [pic("view", "max", "Max: face view", "face"), pic("view", "max", "Max: three quarter view", "three_quarter")],
+            target="character:max",
+        )
+    )
+    assert queue.wait_idle(WAIT)
+    try:
+        [look] = queue.details(garden)["items"]
+        assert (look["label"], look["open"]) == ("Look 2 of Garden", {"step": "places", "id": "garden"})
+        face, three = queue.details(max_)["items"]
+        assert (face["label"], face["open"]) == ("Face of Max", {"step": "characters", "id": "max"})
+        assert three["label"] == "Three-quarter view of Max"
+    finally:
+        queue.close()
+
+
+def test_details_of_text_work_have_no_open_target(store):
+    queue = queue_for(store, FakeImageProvider())
+    run_id = asyncio.run(queue.submit_text("Story", TextWork("story", lambda: 1, lambda r: None)))
+    assert queue.wait_idle(WAIT)
+    try:
+        [item] = queue.details(run_id)["items"]
+        assert item["open"] is None
+        assert queue.details(run_id)["timeline"][0]["text"] == "Started"
+    finally:
+        queue.close()
+
+
+def test_the_details_route_and_unknown_runs(api):
+    client, ctx, book_id, book = api
+    ctx.image_factory = lambda spec, secrets: FakeImageProvider()
+    run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, "ill-1")]))
+    assert book.queue.wait_idle(WAIT)
+    base = f"/api/books/{book_id}/jobs"
+    got = client.get(f"{base}/{run_id}")
+    assert got.status_code == 200
+    body = got.json()
+    assert set(body) == {"run", "timeline", "items"}
+    assert body["run"]["state"] == "complete" and body["run"]["ended_at"]
+    assert [e["kind"] for e in body["timeline"]] == ["started", "finished"]
+    missing = client.get(f"{base}/20260101-000000-abcdef")
+    assert missing.status_code == 404 and missing.json()["code"] == "not_found"
+    assert client.get(f"{base}/not-a-run").status_code == 404
+    assert client.get(f"/api/books/nope/jobs/{run_id}").status_code == 404
+
+
+def test_the_list_includes_created_at_and_ended_at(api):
+    client, ctx, book_id, book = api
+    provider = GatedProvider(gate={1})
+    ctx.image_factory = lambda spec, secrets: provider
+    run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, "ill-1")]))
+    assert provider.started.wait(WAIT)
+    base = f"/api/books/{book_id}/jobs"
+    [live] = client.get(base).json()["runs"]
+    assert live["created_at"] and live["ended_at"] is None
+    provider.proceed.set()
+    assert book.queue.wait_idle(WAIT)
+    [done] = client.get(base).json()["runs"]
+    assert done["run_id"] == run_id and done["created_at"] == live["created_at"] and done["ended_at"]

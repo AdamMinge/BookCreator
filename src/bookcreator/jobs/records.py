@@ -10,6 +10,10 @@ item's request snapshot, then records what happened, in order:
      "retrying_unknown": true}                         (only on an unknown item queued again)
     {"event": "run", "state": "...", "error": ...}
 
+Every event the app writes carries `"at"`, an ISO time in UTC (a log written before that has none:
+it still loads, and its history shows no times). A run is paused by `run` `"paused"` and resumed
+by `run` `"pending"` after it, so pause and resume are in the log and replay as before.
+
 Reference paths inside the book are stored relative to it (`"in_book": true`), so a moved book
 still resumes. Replaying the log rebuilds the run. An item left `running` (a request without an outcome) is
 one the app was interrupted during; the queue's reconcile decides what it became.
@@ -94,6 +98,9 @@ class Run:
     # or "character:<id>" for pictures. A target has one live run at a time. Each picture item
     # also carries its own target key (the candidate target it will be stored under).
     target: str | None = None
+    # When the run reached a final state (`FINAL_STATES`); None while it goes on, and for a log
+    # written before events had times.
+    ended_at: str | None = None
 
     def count(self, state: str) -> int:
         return sum(item.state == state for item in self.items)
@@ -116,6 +123,7 @@ class Run:
             "failed": self.count("failed"),
             "unknown": self.count("unknown"),
             "created_at": self.created_at,
+            "ended_at": self.ended_at,
             "seq": self.seq,
         }
 
@@ -149,16 +157,17 @@ class RunLog:
             raise ValueError(f"Invalid run id {run_id!r}")
         return self.folder / "staging" / run_id
 
-    def append(self, run_id: str, event: dict[str, Any]) -> None:
-        """Add one event. Each line is written whole and flushed to disk before returning."""
-        line = json.dumps(
-            {**event, "at": datetime.now(UTC).isoformat()}, ensure_ascii=False, sort_keys=True
-        )
+    def append(self, run_id: str, event: dict[str, Any]) -> str:
+        """Add one event, stamped with the time (returned). Each line is written whole and
+        flushed to disk before returning."""
+        at = datetime.now(UTC).isoformat()
+        line = json.dumps({**event, "at": at}, ensure_ascii=False, sort_keys=True)
         self.folder.mkdir(parents=True, exist_ok=True)
         with open(self.path(run_id), "a", encoding="utf-8") as f:
             f.write(line + "\n")
             f.flush()
             os.fsync(f.fileno())
+        return at
 
     def load_all(self) -> list[Run]:
         """Every readable run, oldest first. Damaged lines are skipped (a crash can cut the last)."""
@@ -175,6 +184,13 @@ class RunLog:
                 runs.append(run)
         runs.sort(key=lambda r: (r.created_at, r.run_id))
         return runs
+
+    def events(self, run_id: str) -> list[dict[str, Any]]:
+        """Every readable event of one run, in order (empty if it has no log)."""
+        try:
+            return self._events(self.path(run_id))
+        except OSError:
+            return []
 
     @staticmethod
     def _events(path: Path) -> list[dict[str, Any]]:
@@ -232,4 +248,6 @@ class RunLog:
             elif kind == "run":
                 run.state = event["state"]
                 run.error = event.get("error")
+                at = event.get("at")
+                run.ended_at = at if run.state in FINAL_STATES and isinstance(at, str) else None
         return run
