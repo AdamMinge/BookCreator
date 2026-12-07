@@ -1227,6 +1227,22 @@ def test_details_of_text_work_have_no_open_target(store):
         queue.close()
 
 
+def test_a_run_whose_log_was_deleted_has_no_details(api):
+    client, ctx, book_id, book = api
+    ctx.image_factory = lambda spec, secrets: FakeImageProvider()
+    run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, "ill-1")]))
+    assert book.queue.wait_idle(WAIT)
+    base = f"/api/books/{book_id}/jobs"
+    assert client.get(f"{base}/{run_id}").status_code == 200
+    (book.store.root / "jobs" / f"{run_id}.jsonl").unlink()
+    gone = client.get(f"{base}/{run_id}")
+    assert gone.status_code == 404 and gone.json()["code"] == "not_found"
+    from bookcreator.jobs.queue import JobNotFound
+
+    with pytest.raises(JobNotFound):
+        book.queue.details(run_id)
+
+
 def test_the_details_route_and_unknown_runs(api):
     client, ctx, book_id, book = api
     ctx.image_factory = lambda spec, secrets: FakeImageProvider()

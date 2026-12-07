@@ -477,6 +477,8 @@ class JobQueue:
                 raise JobNotFound(f"No run {run_id!r} in this book.")
             # read under the lock: every event is written under it, so the history and the
             # summary are of the same moment
+            if not self._log.path(run_id).exists():
+                raise JobNotFound(f"The record of run {run_id!r} is no longer there.")
             events = self._log.events(run_id)
             return {
                 "run": run.summary(),
