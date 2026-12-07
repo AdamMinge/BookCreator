@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import FormField from '../components/FormField.svelte'
+  import GenreSelect from '../components/GenreSelect.svelte'
   import LanguageSelect from '../components/LanguageSelect.svelte'
   import PresetPicker from '../components/PresetPicker.svelte'
   import { api, ApiError } from '../lib/api'
@@ -23,6 +24,7 @@
 
   let title = $state('')
   let audience = $state('')
+  let genre = $state('')
   let language = $state('')
   let pages = $state('12')
   let formatId = $state('')
@@ -54,6 +56,7 @@
     audience: 'Audience',
     language: 'Language',
     content_pages: 'Number of story pages',
+    genre: 'Genre',
   }
   const SHOWN = new Set(['title', 'language', 'content_pages', 'format_id', 'style_id'])
   // anything the server rejects that no field on this form displays must still be seen
@@ -88,6 +91,7 @@
         language: language.trim(),
         audience: audience.trim(),
         content_pages: count,
+        genre: genre.trim(),
       })
       navigate({ name: 'book', id: created.book_id, step: null })
     } catch (e) {
@@ -128,6 +132,11 @@
         <FormField label="Audience" id="nb-audience" hint="Who the book is for, in your own words.">
           {#snippet children({ id, describedby })}
             <input {id} class="input" bind:value={audience} aria-describedby={describedby} />
+          {/snippet}
+        </FormField>
+        <FormField label="Genre" id="nb-genre" hint="Sets the tone of the story; the audience decides how dark it may get.">
+          {#snippet children({ id, describedby })}
+            <GenreSelect {id} bind:value={genre} {describedby} />
           {/snippet}
         </FormField>
         <FormField label="Language" id="nb-language" error={errors.language} hint="The language the story is written in.">

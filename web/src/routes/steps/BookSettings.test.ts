@@ -9,7 +9,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
 }))
 
 import { api, ApiError } from '../../lib/api'
-import { makePayload } from '../../test-fixtures'
+import { makePayload, makeSpec } from '../../test-fixtures'
 import BookSettings from './BookSettings.svelte'
 
 function show(readOnly = false) {
@@ -322,5 +322,47 @@ describe('Book settings wording and layout', () => {
     await waitFor(() => expect(advanced).toHaveAttribute('open')) // still open: the author did not close it
     await userEvent.click(screen.getByText('Advanced'))
     await waitFor(() => expect(advanced).not.toHaveAttribute('open'))
+  })
+})
+
+describe('Genre', () => {
+  const GENRE_LABELS = [
+    'Bedtime story', 'Fairy tale', 'Adventure', 'Fantasy', 'Mystery', 'Comedy', 'Friendship & everyday life',
+    'Science fiction', 'Drama', 'Horror / spooky', 'Romance', 'Myth & legend', 'Other…',
+  ]
+
+  it('offers the genres of the design, in order, and saves the chosen one', async () => {
+    vi.mocked(api.put).mockImplementation(async () => makePayload())
+    show()
+    await userEvent.click(screen.getByRole('combobox', { name: 'Genre' }))
+    const options = within(screen.getByRole('listbox')).getAllByRole('option')
+    expect(options.map((o) => o.textContent?.trim())).toEqual(GENRE_LABELS)
+    await userEvent.keyboard('{Escape}')
+    await choose(document.body, 'Genre', 'Horror / spooky')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    expect(vi.mocked(api.put).mock.calls.at(-1)![1]).toEqual({ genre: 'horror' })
+  })
+
+  it('“Other…” shows a text box, and what is typed there is the genre', async () => {
+    vi.mocked(api.put).mockImplementation(async () => makePayload())
+    show()
+    expect(screen.queryByLabelText('Your genre')).not.toBeInTheDocument()
+    await choose(document.body, 'Genre', 'Other…')
+    await userEvent.type(screen.getByLabelText('Your genre'), 'Space western')
+    await waitFor(() => expect(vi.mocked(api.put).mock.calls.at(-1)?.[1]).toEqual({ genre: 'Space western' }), { timeout: 3000 })
+  })
+
+  it('a book with its own genre opens with “Other…” and its words', () => {
+    const spec = makeSpec({ story: { premise: '', tone: '', themes: [], must_include: [], avoid: [], genre: 'Space western' } })
+    render(BookSettings, { bookId: 'moon-rabbit', book: makePayload({ spec }), onsaved: vi.fn() })
+    expect(screen.getByRole('combobox', { name: 'Genre' })).toHaveTextContent('Other…')
+    expect(screen.getByLabelText('Your genre')).toHaveValue('Space western')
+  })
+
+  it('a book with a listed genre shows it by name', () => {
+    const spec = makeSpec({ story: { premise: '', tone: '', themes: [], must_include: [], avoid: [], genre: 'myth' } })
+    render(BookSettings, { bookId: 'moon-rabbit', book: makePayload({ spec }), onsaved: vi.fn() })
+    expect(screen.getByRole('combobox', { name: 'Genre' })).toHaveTextContent('Myth & legend')
+    expect(screen.queryByLabelText('Your genre')).not.toBeInTheDocument()
   })
 })

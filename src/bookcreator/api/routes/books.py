@@ -17,6 +17,7 @@ from bookcreator.api.deps import (
     writable_book,
 )
 from bookcreator.context import AppContext
+from bookcreator.core.models import StoryInputs
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.core.subjects import all_subjects, pictures_with
@@ -39,6 +40,7 @@ class NewBookBody(BaseModel):
     language: str | None = Field(default=None, min_length=1)
     audience: str | None = None
     content_pages: PositiveInt | None = None
+    genre: str | None = None  # a genre id of `story.genres.GENRES`, or the author's own words
 
 
 def book_payload(book: OpenBook) -> dict[str, Any]:
@@ -90,7 +92,7 @@ def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[s
         raise field_error("format_id", msg=f"No format preset {body.format_id!r}")
     if not any(s.id == body.style_id for s in list_styles(ctx.presets_dir)):
         raise field_error("style_id", msg=f"No style preset {body.style_id!r}")
-    overrides = {
+    overrides: dict[str, Any] = {
         k: v
         for k, v in (
             ("language", body.language),
@@ -99,6 +101,8 @@ def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[s
         )
         if v is not None
     }
+    if body.genre:
+        overrides["story"] = StoryInputs(genre=body.genre)
     with ctx.books_lock:
         book_id, folder = _free_id(ctx, body.title)
         try:
@@ -149,6 +153,7 @@ class SettingsBody(BaseModel):
     page_size: str | None = None
     dedication: str | None = None
     end_text: str | None = None
+    genre: str | None = None  # the story's genre (`spec.story.genre`)
     typography: dict[str, Any] | None = None  # merged into the book's text settings
     generation: dict[str, Any] | None = None  # merged into the book's generation settings
 

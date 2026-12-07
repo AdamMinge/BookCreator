@@ -3,6 +3,7 @@
   import { onDestroy, onMount } from 'svelte'
   import ConfirmDialog from '../../components/ConfirmDialog.svelte'
   import FormField from '../../components/FormField.svelte'
+  import GenreSelect from '../../components/GenreSelect.svelte'
   import LanguageSelect from '../../components/LanguageSelect.svelte'
   import Select from '../../components/Select.svelte'
   import SaveState from '../../components/SaveState.svelte'
@@ -302,6 +303,11 @@
       <FormField label="Audience" id="f-audience" hint="Who the book is for, in your own words.">
         {#snippet children({ id, describedby })}
           <input {id} name="audience" class="input" bind:value={draft.audience} aria-describedby={describedby} />
+        {/snippet}
+      </FormField>
+      <FormField label="Genre" id="f-genre" error={err('genre')} hint="Sets the tone of the story; the audience decides how dark it may get.">
+        {#snippet children({ id, describedby })}
+          <GenreSelect {id} name="genre" bind:value={draft.genre} {describedby} onchange={() => touched('genre')} />
         {/snippet}
       </FormField>
       <div class="ages">

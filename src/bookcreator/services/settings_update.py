@@ -25,10 +25,12 @@ SCALAR_FIELDS = (
     "dedication",
     "end_text",
 )
+# Fields kept in the story inputs (`spec.story`) that this form edits too.
+STORY_FIELDS = ("genre",)
 # Fields that are a group of settings: the keys given are merged into the saved group, the
 # others stay as they are. `typography` is the book's copy of the format's text settings.
 GROUP_FIELDS = ("typography", "generation")
-ALLOWED_FIELDS = (*SCALAR_FIELDS, *GROUP_FIELDS)
+ALLOWED_FIELDS = (*SCALAR_FIELDS, *STORY_FIELDS, *GROUP_FIELDS)
 
 
 @locked
@@ -49,6 +51,8 @@ def update_settings(book: OpenBook, fields: dict[str, Any]) -> BookSpec:
                 raise BookError(f"{key} must be a group of settings")
             group = data["format"]["typography"] if key == "typography" else data["generation"]
             group.update(value)
+        elif key in STORY_FIELDS:
+            data["story"][key] = value
         else:
             data[key] = value
     spec = BookSpec.model_validate(data)

@@ -223,7 +223,7 @@ def test_story_inputs_are_saved_in_the_book(client, ctx, book_id):
     }
     response = client.put(url(book_id, "story-inputs"), json=body)
     assert response.status_code == 200, response.text
-    assert response.json()["spec"]["story"] == body
+    assert response.json()["spec"]["story"] == {**body, "genre": ""}  # the genre is set in the settings
     assert store_of(ctx, book_id).spec.story.premise == "A rabbit visits the moon"
     assert client.put(url(book_id, "story-inputs"), json={"premise": 3, "colour": "red"}).status_code == 422
 

@@ -140,6 +140,8 @@ export interface StoryInputs {
   themes: string[]
   must_include: string[]
   avoid: string[]
+  /** A genre id of `lib/genres` ("horror"), or the author's own words for one; empty when not chosen. */
+  genre: string
 }
 
 export interface BookSpec {
@@ -172,6 +174,8 @@ export interface SettingsPatch {
   page_size?: string
   dedication?: string
   end_text?: string
+  /** The story's genre (`story.genre`). */
+  genre?: string
   typography?: Partial<Typography>
   generation?: Partial<GenerationSettings>
 }

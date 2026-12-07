@@ -219,9 +219,12 @@ async def generate_plan(book: OpenBook) -> str:
 
 @locked
 def update_story_inputs(book: OpenBook, inputs: StoryInputs) -> BookSpec:
-    """Save the premise, tone and the other inputs of the story, leaving the rest of the book as it is now."""
+    """Save the premise, tone and the other inputs of the story, leaving the rest of the book as it is now.
+    The genre is set in the book settings: inputs sent without it keep the book's genre."""
     book.store.require_writable()
     spec = book.store.spec.model_copy(deep=True)
+    if "genre" not in inputs.model_fields_set:
+        inputs = inputs.model_copy(update={"genre": spec.story.genre})
     spec.story = inputs
     book.store.save_spec(spec)
     return book.store.spec

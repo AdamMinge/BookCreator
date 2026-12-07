@@ -238,6 +238,23 @@ describe('Story', () => {
     expect(await screen.findByRole('textbox', { name: 'Narration, beat 1' })).toBeEnabled()
   })
 
+  it('leaves the genre to the book settings: nothing is sent unasked, and an edit sends no genre', async () => {
+    vi.mocked(api.get).mockResolvedValue(view())
+    vi.mocked(api.put).mockResolvedValue(book())
+    const spec = makeSpec({ characters: [max, zo], story: { premise: 'A dog', tone: '', themes: [], must_include: [], avoid: [], genre: 'mystery' } })
+    const shown = render(Story, { bookId: 'moon-rabbit', book: makePayload({ spec }), runs: [], onbook: vi.fn() })
+    await screen.findByRole('textbox', { name: 'Premise' })
+    shown.unmount() // leaving the step saves what waits: nothing was edited
+    await new Promise((r) => setTimeout(r, 0))
+    expect(api.put).not.toHaveBeenCalledWith('/books/moon-rabbit/story-inputs', expect.anything())
+
+    render(Story, { bookId: 'moon-rabbit', book: makePayload({ spec }), runs: [], onbook: vi.fn() })
+    await userEvent.type(await screen.findByRole('textbox', { name: 'Premise' }), ' and a cat')
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/story-inputs', expect.objectContaining({ premise: 'A dog and a cat' })), { timeout: 3000 })
+    const sent = vi.mocked(api.put).mock.calls.find(([path]) => path === '/books/moon-rabbit/story-inputs')![1]
+    expect(sent).not.toHaveProperty('genre')
+  })
+
   it('saves the idea behind the story through PUT story-inputs', async () => {
     vi.mocked(api.put).mockResolvedValue(book())
     show()

@@ -8,6 +8,7 @@ export interface BookDraft {
   title: string
   language: string
   audience: string
+  genre: string
   ageMin: string
   ageMax: string
   contentPages: string
@@ -41,6 +42,7 @@ export function toDraft(spec: BookSpec): BookDraft {
     title: spec.title,
     language: spec.language,
     audience: spec.audience,
+    genre: spec.story.genre ?? '',
     ageMin: spec.age_range ? String(spec.age_range[0]) : '',
     ageMax: spec.age_range ? String(spec.age_range[1]) : '',
     contentPages: String(spec.content_pages),
@@ -128,6 +130,7 @@ export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpe
   if (ok('title')) spec.title = d.title.trim()
   if (ok('language')) spec.language = d.language.trim()
   spec.audience = d.audience
+  spec.story.genre = d.genre.trim()
   if (ok('age_range')) {
     spec.age_range = d.ageMin.trim() === '' && d.ageMax.trim() === '' ? null : [num(d.ageMin), num(d.ageMax)]
   }
@@ -179,6 +182,7 @@ export function settingsPatch(saved: BookSpec, next: BookSpec): SettingsPatch {
   const differs = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b)
   const patch: Record<string, unknown> = {}
   for (const key of SCALAR_SETTINGS) if (differs(saved[key], next[key])) patch[key] = next[key]
+  if ((saved.story.genre ?? '') !== next.story.genre) patch.genre = next.story.genre
   const groups = [
     ['typography', saved.format.typography, next.format.typography],
     ['generation', saved.generation, next.generation],
@@ -198,6 +202,7 @@ export function settingsPatch(saved: BookSpec, next: BookSpec): SettingsPatch {
 export const DRAFT_ERROR_KEY: Partial<Record<keyof BookDraft, string>> = {
   title: 'title',
   language: 'language',
+  genre: 'genre',
   ageMin: 'age_range',
   ageMax: 'age_range',
   contentPages: 'content_pages',

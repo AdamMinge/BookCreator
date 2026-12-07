@@ -175,6 +175,9 @@ class StoryInputs(_Model):
     themes: list[str] = Field(default_factory=list)
     must_include: list[str] = Field(default_factory=list)
     avoid: list[str] = Field(default_factory=list)
+    # A genre id of `story.genres.GENRES` ("horror"), or the author's own words for one; empty in
+    # books made before genres. Only the story writer reads it: no picture depends on it.
+    genre: str = ""
 
 
 class BookSpec(_Model):

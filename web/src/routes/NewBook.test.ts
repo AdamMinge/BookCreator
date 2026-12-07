@@ -32,6 +32,7 @@ describe('NewBook', () => {
       language: 'en',
       audience: 'children',
       content_pages: 12,
+      genre: '',
     })
     await waitFor(() => expect(window.location.hash).toBe('#/book/moon-rabbit'))
   })
@@ -98,5 +99,24 @@ describe('NewBook', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create book' }))
     expect(await screen.findByText(/Audience: Input should be a valid string/)).toBeInTheDocument()
     expect(screen.getByText('The book could not be set up')).toBeInTheDocument()
+  })
+
+  it('takes a genre from the list, or the author\u2019s own words under “Other…”', async () => {
+    vi.mocked(api.post).mockResolvedValue({ book_id: 'kot' })
+    render(NewBook)
+    await userEvent.type(await screen.findByLabelText('Title'), 'Kot')
+    await userEvent.click(screen.getByRole('combobox', { name: 'Genre' }))
+    const labels = within(screen.getByRole('listbox')).getAllByRole('option').map((o) => o.textContent?.trim())
+    expect(labels).toEqual([
+      'Bedtime story', 'Fairy tale', 'Adventure', 'Fantasy', 'Mystery', 'Comedy', 'Friendship & everyday life',
+      'Science fiction', 'Drama', 'Horror / spooky', 'Romance', 'Myth & legend', 'Other…',
+    ])
+    await userEvent.keyboard('{Escape}')
+    await choose(document.body, 'Genre', 'Mystery')
+    expect(screen.queryByLabelText('Your genre')).not.toBeInTheDocument()
+    await choose(document.body, 'Genre', 'Other…')
+    await userEvent.type(screen.getByLabelText('Your genre'), 'Cosy crime')
+    await userEvent.click(screen.getByRole('button', { name: 'Create book' }))
+    expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({ genre: 'Cosy crime' })
   })
 })

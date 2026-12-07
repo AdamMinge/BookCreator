@@ -41,7 +41,13 @@
   // svelte-ignore state_referenced_locally
   let inputs = $state(toForm(book.spec.story))
   // svelte-ignore state_referenced_locally
-  let savedInputs = $state(JSON.stringify(book.spec.story))
+  let savedInputs = $state(JSON.stringify(ownInputs(book.spec.story)))
+
+  // The genre is set in the book settings; this form neither shows nor sends it (the server keeps it).
+  type OwnInputs = Omit<StoryInputs, 'genre'>
+  function ownInputs({ genre: _genre, ...own }: StoryInputs): OwnInputs {
+    return own
+  }
 
   function toForm(story: StoryInputs) {
     return {
@@ -57,7 +63,7 @@
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean)
-  const toInputs = (): StoryInputs => ({
+  const toInputs = (): OwnInputs => ({
     premise: inputs.premise,
     tone: inputs.tone,
     themes: lines(inputs.themes),

@@ -13,7 +13,7 @@ export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
     page_size: 'square-210',
     dedication: '',
     end_text: 'The end',
-    story: { premise: '', tone: '', themes: [], must_include: [], avoid: [] },
+    story: { premise: '', tone: '', themes: [], must_include: [], avoid: [], genre: '' },
     characters: [],
     places: [],
     style: { id: 'storybook', name: 'Storybook', description: '', prompt: '', avoid: '', palette: [] },
@@ -48,10 +48,11 @@ export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
 
 /** What the server answers to PUT /settings: the saved spec with the patch merged in. */
 export function applySettings(base: BookSpec, patch: SettingsPatch): BookSpec {
-  const { typography, generation, ...scalars } = patch
+  const { typography, generation, genre, ...scalars } = patch
   return {
     ...base,
     ...scalars,
+    story: genre === undefined ? base.story : { ...base.story, genre },
     format: { ...base.format, typography: { ...base.format.typography, ...typography } },
     generation: { ...base.generation, ...generation },
   }
