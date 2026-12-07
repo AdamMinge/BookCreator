@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from bookcreator.core.models import BookSpec, Character, PagePlan, StoryDraft, StoryInputs
 from bookcreator.core.store import BookError, RevisionKind
-from bookcreator.core.validate import validate_plan
+from bookcreator.core.validate import speaker_problems, validate_plan
 from bookcreator.jobs.queue import JobError, JobRunning, TextWork
 from bookcreator.services import Conflict, OpenBook, locked
 from bookcreator.services.plan import (
@@ -108,6 +108,9 @@ def plan_view(book: OpenBook) -> dict[str, Any]:
     problems: list[dict[str, Any]] = []
     if plan is not None and draft is not None:
         problems = problem_items(plan, validate_plan(store.spec, draft, plan))
+    if plan is not None:
+        # shown at their page, but they block nothing: old plans may have them (`speaker_problems`)
+        problems += [{**item, "warning": True} for item in problem_items(plan, speaker_problems(plan))]
     return {
         "revision": store.state.current.get("plan"),
         "plan": plan.model_dump(mode="json") if plan else None,

@@ -701,7 +701,12 @@ def comic_plan():
             )
         ],
         illustrations=[
-            Illustration(id="ill-1-1", description="Scene", aspect_ratio=0.707),
+            Illustration(
+                id="ill-1-1",
+                description="Scene",
+                cast=[{"character_id": "max", "outfit": "everyday"}, {"character_id": "zo", "outfit": "everyday"}],
+                aspect_ratio=0.707,
+            ),
             Illustration(id="cover", kind="cover", description="cover", aspect_ratio=0.707),
         ],
     )
@@ -810,3 +815,19 @@ def test_pages_whose_beats_are_gone_are_left_alone_and_reported(client, ctx, boo
 def test_nothing_is_out_of_date_when_the_story_matches(client, ctx, book_id):
     seed(ctx, book_id)
     assert client.get(url(book_id, "plan")).json()["out_of_date_pages"] == []
+
+
+def test_an_old_plan_with_a_speaker_outside_the_picture_is_flagged_but_not_blocked(client, ctx, book_id):
+    plan = picture_plan()
+    plan.illustrations[1].cast = []  # max speaks on page 2, but the picture shows nobody
+    store = seed(ctx, book_id, plan=plan)
+    view = client.get(url(book_id, "plan")).json()
+    assert view["problems"] == [
+        {"page_id": "page-2", "message": "panel panel-2-1: max speaks but is not in the picture", "warning": True}
+    ]
+    edited = view["plan"]
+    edited["illustrations"][0]["description"] = "Still editable"
+    assert client.put(url(book_id, "plan"), json=edited).status_code == 200
+    assert client.post(url(book_id, "plan/approve")).status_code == 200
+    assert store.state.current["plan"] == client.get(url(book_id, "plan")).json()["revision"]
+    assert client.get(url(book_id, "plan")).json()["approval"]["status"] == "approved"

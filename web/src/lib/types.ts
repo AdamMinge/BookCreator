@@ -449,6 +449,8 @@ export interface PagePlan {
 export interface PlanProblem {
   page_id: string | null
   message: string
+  /** Shown at its page, but blocks nothing (a speaker who is not in the picture). */
+  warning?: boolean
 }
 
 /** `GET /api/books/{id}/plan`; every change answers with the same shape. */

@@ -5,6 +5,7 @@
   let {
     beats = $bindable(),
     characters,
+    cast,
     language,
     disabled = false,
     onedit,
@@ -13,6 +14,8 @@
     /** The beats behind one panel: the story's text, which is what the page shows. */
     beats: BeatText[]
     characters: Character[]
+    /** The ids of the characters in the panel's picture: only they can speak a line. */
+    cast: string[]
     /** The book's language, so that the text field spells and breaks words right. */
     language: string
     disabled?: boolean
@@ -22,8 +25,11 @@
     onleave: () => void
   } = $props()
 
+  // Who can speak: the characters in the picture, in the picture's order.
+  const pictured = $derived(cast.map((id) => characters.find((c) => c.id === id)).filter((c): c is Character => c !== undefined))
+
   function addLine(beat: BeatText): void {
-    const speaker = characters[0]?.id
+    const speaker = pictured[0]?.id
     if (!speaker) return
     beat.lines.push({ speaker, text: '' })
     onedit()
@@ -36,7 +42,8 @@
   }
 
   const uid = $props.id()
-  const known = (id: string) => characters.some((c) => c.id === id)
+  const inPicture = (id: string) => pictured.some((c) => c.id === id)
+  const nameOf = (id: string) => characters.find((c) => c.id === id)?.name ?? id
 </script>
 
 <div class="editor">
@@ -63,8 +70,9 @@
               ariaLabel="Line {i + 1} speaker"
               bind:value={line.speaker}
               options={[
-                ...characters.map((c) => ({ value: c.id, label: c.name })),
-                ...(known(line.speaker) ? [] : [{ value: line.speaker, label: line.speaker }]),
+                ...pictured.map((c) => ({ value: c.id, label: c.name })),
+                // an older line may have a speaker who is not drawn: kept, and said so
+                ...(inPicture(line.speaker) ? [] : [{ value: line.speaker, label: `${nameOf(line.speaker)} (not in the picture)` }]),
               ]}
               onchange={() => {
                 onedit()
@@ -84,9 +92,16 @@
           <button type="button" class="btn small quiet remove" aria-label="Remove line {i + 1}" onclick={() => removeLine(beat, i)}>Remove</button>
         </div>
       {/each}
-      <button type="button" class="btn small" disabled={disabled || characters.length === 0} onclick={() => addLine(beat)}>Add a line</button>
+      <button
+        type="button"
+        class="btn small"
+        disabled={disabled || pictured.length === 0}
+        aria-describedby="{uid}-hint"
+        onclick={() => addLine(beat)}
+      >Add a line</button>
     </fieldset>
   {/each}
+  <p class="muted hint" id="{uid}-hint">To give a line to someone else, add them to the picture first.</p>
 </div>
 
 <style>
@@ -135,5 +150,8 @@
   textarea {
     width: 100%;
     resize: vertical;
+  }
+  .hint {
+    font-size: 0.85rem;
   }
 </style>

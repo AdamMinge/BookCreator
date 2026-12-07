@@ -141,3 +141,22 @@ def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str
             errors.append(f"beat {beat.id} does not appear in any panel")
 
     return errors
+
+
+def speaker_problems(plan: PagePlan) -> list[str]:
+    """Panels with a line spoken by someone who is not in the panel's picture, once per speaker.
+
+    Kept out of `validate_plan` on purpose: a plan made before the planner put every speaker in
+    the picture is still valid (it can be edited and approved); the Pages step shows these as
+    warnings on their page."""
+    casts = {i.id: {m.character_id for m in i.cast} for i in plan.illustrations}
+    problems = []
+    for page in plan.pages:
+        for panel in page.panels:
+            cast = casts.get(panel.illustration_id)
+            if cast is None:  # a missing picture is `validate_plan`'s business
+                continue
+            for speaker in dict.fromkeys(line.speaker for line in panel.lines):
+                if speaker not in cast:
+                    problems.append(f"panel {panel.id}: {speaker} speaks but is not in the picture")
+    return problems

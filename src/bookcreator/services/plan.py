@@ -36,7 +36,8 @@ class PlanInvalid(Exception):
 
 
 def problem_items(plan: PagePlan, errors: list[str]) -> list[dict[str, Any]]:
-    """`validate_plan` messages, each tied to the page it is about when it names one."""
+    """Plan check messages (`validate_plan`, `speaker_problems`), each tied to the page it is about
+    when it names one."""
     page_of_panel = {panel.id: page.id for page in plan.pages for panel in page.panels}
     page_of_illustration = {
         panel.illustration_id: page.id for page in plan.pages for panel in page.panels

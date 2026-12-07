@@ -12,7 +12,7 @@ from bookcreator.core.models import (
     Place,
     StoryDraft,
 )
-from bookcreator.core.validate import validate_plan
+from bookcreator.core.validate import speaker_problems, validate_plan
 from bookcreator.settings.prefs import Preferences, new_book_spec
 from bookcreator.story.planner import (
     PlanningError,
@@ -486,3 +486,107 @@ def test_the_beat_summary_in_the_plan_prompt_says_places_only_when_there_are_som
     plan_pages(spec, draft, llm)
     summaries = llm.calls[0][1].split("Story beats, in order:")[1].split("Make exactly")[0]
     assert summaries.count('"places"') == 1
+
+
+# ---------------------------------------------------- speakers, names and continuity
+
+
+def test_story_rejects_a_speaker_outside_the_beat_cast(tmp_path):
+    spec = make_spec(tmp_path)
+    outline = make_draft(1).outline
+    llm = ScriptedLLM([story_reply(1, speaker="zo"), story_reply(1)])  # zo talks, but only max is there
+    draft = write_story(spec, outline, llm)
+    assert [line.speaker for line in draft.beats[0].lines] == ["max"]
+    assert len(llm.calls) == 2
+    feedback = llm.calls[1][1]
+    assert "rejected" in feedback and "beat b1: zo speaks but is not in the beat's cast" in feedback
+
+
+def test_story_prompt_keeps_voices_from_outside_the_scene_in_the_narration(tmp_path):
+    llm = ScriptedLLM([story_reply(1)])
+    write_story(make_spec(tmp_path), make_draft(1).outline, llm)
+    assert (
+        "A line's speaker must be in the beat's cast. A voice from outside the scene (a phone, a shout "
+        "from another room) is narration, not a line." in llm.calls[0][1]
+    )
+
+
+def test_plan_adds_missing_speakers_to_the_picture_cast(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    zo = spec.characters[1]
+    zo.outfits = {"everyday": "", "coat": "a red coat"}
+    zo.default_outfit = "coat"
+    draft = make_draft(1, lines=True)  # max and zo speak
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))  # the picture shows max only
+    [scene] = [i for i in plan.illustrations if i.kind == "scene"]
+    assert [(m.character_id, m.outfit) for m in scene.cast] == [("max", "everyday"), ("zo", "coat")]
+    assert speaker_problems(plan) == []
+    assert validate_plan(spec, draft, plan) == []
+
+
+def test_a_comic_beat_over_two_panels_adds_its_speakers_to_the_panel_that_shows_its_words(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    draft = make_draft(1, lines=True)
+    reply = {"pages": [{"template": "comic_2", "panels": [
+        {"beats": ["b1"], "illustration": illustration(("max",))},
+        {"beats": ["b1"], "illustration": illustration(())},
+    ]}], "cover": illustration()}
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(reply)]))
+    casts = [[m.character_id for m in i.cast] for i in plan.illustrations if i.kind == "scene"]
+    assert casts == [["max", "zo"], []]  # the second panel shows the action only, no words
+
+
+def test_plan_prompt_asks_for_names_poses_and_continuity(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    spec.characters[1].looks = "A small tabby cat with white paws"
+    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    plan_pages(spec, make_draft(1), llm)
+    user = llm.calls[0][1]
+    assert (
+        'Name each character with what it is on first mention ("Zo the cat"), give each visible character a '
+        "pose that suits its body (a real animal moves like that animal), and state the place, time of day, "
+        "weather and light, kept the same as the previous picture unless the story moves on." in user
+    )
+    for needle in ("name each character with what it is", "pose that suits its body", "place, time of day, weather and light"):
+        assert needle in user.lower()
+    assert "naming characters by their ids" not in user
+
+
+def test_plan_prompt_says_which_animals_are_real(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    spec.characters.append(Character(id="bun", name="Bun", kind="animal", animal_body="storybook",
+                                     looks="A white rabbit in a blue waistcoat"))
+    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    plan_pages(spec, make_draft(1), llm)
+    rows = {line.split("`")[1]: line for line in llm.calls[0][1].splitlines() if line.startswith("- id `")}
+    assert "body: a real animal" in rows["zo"]
+    assert "body: a storybook animal" in rows["bun"] and "real animal" not in rows["bun"]
+    assert "body:" not in rows["max"]
+
+
+def test_plan_prompt_example_without_an_animal_in_the_book(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    spec.characters = spec.characters[:1]  # max only
+    llm = ScriptedLLM([json.dumps(pages_reply([1]))])
+    plan_pages(spec, make_draft(1), llm)
+    assert 'on first mention ("Ruby the dog")' in llm.calls[0][1]
+
+
+def test_speaker_problems_lists_invisible_speakers(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    draft = make_draft(1, lines=True)
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    plan.illustrations[0].cast = [CastMember(character_id="max", outfit="everyday")]  # zo taken out of the picture
+    panel = plan.pages[0].panels[0].id
+    assert speaker_problems(plan) == [f"panel {panel}: zo speaks but is not in the picture"]
+    plan.pages[0].panels[0].lines.append(Line(speaker="zo", text="again"))
+    assert speaker_problems(plan) == [f"panel {panel}: zo speaks but is not in the picture"]  # once per speaker
+
+
+def test_old_plan_with_invisible_speaker_still_validates(tmp_path):
+    spec = make_spec(tmp_path, pages=1)
+    draft = make_draft(1, lines=True)
+    plan = plan_pages(spec, draft, ScriptedLLM([json.dumps(pages_reply([1]))]))
+    plan.illustrations[0].cast = []
+    assert len(speaker_problems(plan)) == 2
+    assert validate_plan(spec, draft, plan) == []

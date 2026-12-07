@@ -226,6 +226,14 @@ describe('Pages', () => {
     expect(screen.getByRole('button', { name: 'Approve pages' })).toBeDisabled()
   })
 
+  it('shows a speaker who is not in the picture at the page, without blocking approval', async () => {
+    show({
+      view: view({ problems: [{ page_id: 'page-1', message: 'panel panel-1: zo speaks but is not in the picture', warning: true }] }),
+    })
+    expect(await screen.findByRole('list', { name: 'Problems on page 1' })).toHaveTextContent('zo speaks but is not in the picture')
+    expect(screen.getByRole('button', { name: 'Approve pages' })).toBeEnabled()
+  })
+
   it('edits who is in a picture and in which outfit', async () => {
     vi.mocked(api.put).mockResolvedValue(view())
     show()

@@ -205,7 +205,7 @@
   const busy = $derived(locked || act.working)
   const approved = $derived(view?.approval.status === 'approved')
   const planButton = $derived<FooterAction>({ label: hasPlan ? 'Plan pages again' : 'Plan pages', onclick: generate, disabled: busy || !hasStory })
-  const approveButton = $derived<FooterAction>({ label: 'Approve pages', onclick: approve, disabled: busy || !hasPlan || allProblems.length > 0 })
+  const approveButton = $derived<FooterAction>({ label: 'Approve pages', onclick: approve, disabled: busy || !hasPlan || allProblems.some((p) => !p.warning) })
   const footer = $derived.by(() => {
     if (approved) return { primary: continueTo(bookId, 'pages'), secondary: [planButton] }
     if (hasPlan) return { primary: approveButton, secondary: [planButton] }

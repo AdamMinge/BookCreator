@@ -52,7 +52,7 @@ function view(over: Partial<LayoutView> = {}): LayoutView {
     plan: {
       pages: [page(1), page(2), page(3, 'spread')],
       illustrations: [
-        ...[1, 2, 3].map((n) => ({ id: `ill-${n}`, kind: 'scene' as const, description: `Scene ${n}`, cast: [], aspect_ratio: 1.6 })),
+        ...[1, 2, 3].map((n) => ({ id: `ill-${n}`, kind: 'scene' as const, description: `Scene ${n}`, cast: [{ character_id: 'max', outfit: 'everyday' }], aspect_ratio: 1.6 })),
         { id: 'cover', kind: 'cover' as const, description: 'Cover', cast: [], aspect_ratio: 1 },
       ],
     },
@@ -239,6 +239,15 @@ describe('Layout', () => {
     await userEvent.tab()
     await waitFor(() => expect(puts()).toHaveLength(2))
     expect((puts()[1].body as { beats: { lines: unknown[] }[] }).beats[0].lines).toEqual([{ speaker: 'max', text: 'Hej' }])
+  })
+
+  it("offers as speakers only who is in the panel's picture", async () => {
+    const nobody = view()
+    nobody.plan!.illustrations[0].cast = []
+    show({ view: nobody })
+    expect(await screen.findByRole('combobox', { name: 'Line 1 speaker' })).toHaveTextContent('Max (not in the picture)')
+    expect(screen.getByRole('button', { name: 'Add a line' })).toBeDisabled()
+    expect(screen.getByText('To give a line to someone else, add them to the picture first.')).toBeInTheDocument()
   })
 
   it('warns before a template change that makes pictures out of date, and applies it only when asked', async () => {
@@ -491,7 +500,7 @@ function comicView(over: Partial<LayoutView> = {}): LayoutView {
     ...view(),
     plan: {
       pages: [{ id: 'page-1', template: 'comic_2', panels: [panel(1, [bubbleOf(1), bubbleOf(2, { x: 0.5, y: 0.5 })]), panel(2, [bubbleOf(3)])] }],
-      illustrations: [1, 2].map((n) => ({ id: `ill-${n}`, kind: 'scene' as const, description: `Scene ${n}`, cast: [], aspect_ratio: 1.4 })),
+      illustrations: [1, 2].map((n) => ({ id: `ill-${n}`, kind: 'scene' as const, description: `Scene ${n}`, cast: [{ character_id: 'max', outfit: 'everyday' }], aspect_ratio: 1.4 })),
     },
     beats: {
       'panel-1': [{ id: 'b1', narration: 'Opis 1', lines: [{ speaker: 'max', text: 'Kwestia 1.1' }, { speaker: 'max', text: 'Kwestia 1.2' }] }],

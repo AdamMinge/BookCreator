@@ -34,6 +34,7 @@ from bookcreator.core.models import (
     StoryDraft,
 )
 from bookcreator.core.validate import story_problems, validate_plan
+from bookcreator.images.prompts import what_it_is
 from bookcreator.text.base import TextBackend
 
 T = TypeVar("T")
@@ -145,6 +146,14 @@ def _characters_block(spec: BookSpec) -> str:
             parts.append(f"role: {c.role}")
         if c.description:
             parts.append(f"looks: {c.description}")
+        if c.looks:
+            parts.append(f"drawn as: {c.looks}")
+        if c.kind == "animal":
+            parts.append(
+                "body: a real animal (drawn, posed and moving as that animal)"
+                if c.animal_body == "real"
+                else "body: a storybook animal (walks upright, talks and has hands)"
+            )
         if c.personality:
             parts.append(f"personality: {c.personality}")
         parts.append(f"outfits (id: description): {outfits}; default outfit `{c.default_outfit}`")
@@ -376,6 +385,7 @@ For each beat give:
 - `location`: where it happens, in English
 - `time`: day, night, dusk or dawn
 - `cast`: the characters visible in the picture, each {{"character_id": <declared id>, "outfit": <that character's outfit id>}}{places_line}
+A line's speaker must be in the beat's cast. A voice from outside the scene (a phone, a shout from another room) is narration, not a line.
 
 Answer with this JSON shape:
 {{"beats": [{{"id": "b1", "narration": "...", "lines": [{{"speaker": "...", "text": "..."}}],
@@ -390,7 +400,7 @@ Answer with this JSON shape:
         ids = [b.id for b in beats]
         if ids != wanted:
             raise ValueError(f"the beats must have exactly the outline's ids in order {wanted}, got {ids}")
-        _reject(story_problems(spec, beats))
+        _reject(story_problems(spec, beats) + _speakers_outside_the_cast(spec, beats))
         return StoryResult(
             draft=StoryDraft(outline=outline, beats=beats),
             suggested_characters=_suggested(spec, body.get("new_characters")),
@@ -410,6 +420,23 @@ def _story_beat(spec: BookSpec, raw: object) -> Beat:
     if not beat.action.strip():
         raise ValueError(f"beat {beat.id} needs an `action` in English")
     return beat
+
+
+def _speakers_outside_the_cast(spec: BookSpec, beats: list[Beat]) -> list[str]:
+    """A line spoken by a declared character who is not in its beat's cast: someone talking who
+    is not in the picture. Checked only when the story is written, so stories (and plans) made
+    before this rule stay valid; an undeclared speaker is `story_problems`' business."""
+    declared = {c.id for c in spec.characters}
+    errors = []
+    for beat in beats:
+        cast = {m.character_id for m in beat.cast}
+        for speaker in dict.fromkeys(line.speaker for line in beat.lines):
+            if speaker in declared and speaker not in cast:
+                errors.append(
+                    f"beat {beat.id}: {speaker} speaks but is not in the beat's cast; add {speaker} to `cast`, "
+                    "or tell what they say in the narration"
+                )
+    return errors
 
 
 def write_story(spec: BookSpec, outline: Outline, llm: TextBackend) -> StoryDraft:
@@ -567,6 +594,27 @@ def _illustration(
     return description.strip(), cast, places
 
 
+def _with_speakers(spec: BookSpec, cast: list[CastMember], lines: list[Line]) -> list[CastMember]:
+    """`cast` with every declared speaker of `lines` who is missing added, in their default
+    outfit: whoever talks in a panel is in its picture."""
+    by_id = {c.id: c for c in spec.characters}
+    out = list(cast)
+    for speaker in dict.fromkeys(line.speaker for line in lines):
+        char = by_id.get(speaker)
+        if char is not None and all(m.character_id != speaker for m in out):
+            out.append(CastMember(character_id=speaker, outfit=char.default_outfit))
+    return out
+
+
+def _name_example(spec: BookSpec) -> str:
+    """How to name a character with what it is: the book's first animal ("Zo the cat"), else a
+    made-up one."""
+    animal = next((c for c in spec.characters if c.kind == "animal"), None)
+    if animal is None:
+        return "Ruby the dog"
+    return f"{animal.name} the {what_it_is(animal).rsplit(' ', 1)[-1]}"
+
+
 def plan_pages(spec: BookSpec, draft: StoryDraft, llm: TextBackend) -> PagePlan:
     """Group beats into pages and panels, describe every picture, and add the cover (and back cover).
 
@@ -604,8 +652,10 @@ Make exactly {spec.content_pages} content pages (a `spread` counts as 2; covers 
 Every beat must appear in exactly one panel, in story order. A panel lists the beat ids it shows;
 a panel may show several consecutive beats. Each panel gets one picture.
 For each picture write `description` in English: the setting, the action, the mood and the
-composition, naming characters by their ids; never ask for any text in the picture. `cast` lists
-who is visible, each {{"character_id": <declared id>, "outfit": <outfit id>}}; leave `cast` out to use the cast of the panel's beats.{places_note}
+composition; never ask for any text in the picture.
+Name each character with what it is on first mention ("{_name_example(spec)}"), give each visible character a pose that suits its body (a real animal moves like that animal), and state the place, time of day, weather and light, kept the same as the previous picture unless the story moves on.
+`cast` lists who is visible, each {{"character_id": <declared id>, "outfit": <outfit id>}}; everyone who speaks in the panel is in it.
+Leave `cast` out to use the cast of the panel's beats.{places_note}
 Also describe the front cover{' and the back cover' if back else ''} the same way.
 
 Answer with this JSON shape:
@@ -638,6 +688,7 @@ Answer with this JSON shape:
                 description, cast, places = _illustration(
                     spec, panel_in.get("illustration"), f"panel {p}.{q}", default_cast, default_places)
                 narration, lines = panel_text(beats, beat_ids, shown)
+                cast = _with_speakers(spec, cast, lines)
                 panel_id = f"panel-{p}-{q}"
                 illustration_id = f"ill-{p}-{q}"
                 illustrations.append(Illustration(

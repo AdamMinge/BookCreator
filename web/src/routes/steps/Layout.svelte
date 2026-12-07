@@ -646,6 +646,7 @@
                 <TextEditor
                   bind:beats={texts[panel.id]}
                   characters={book.spec.characters}
+                  cast={(illustrationOf(panel)?.cast ?? []).map((m) => m.character_id)}
                   language={book.spec.language}
                   disabled={locked || act.working}
                   onedit={() => typed(panel.id)}
