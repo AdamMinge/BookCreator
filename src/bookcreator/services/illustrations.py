@@ -505,13 +505,16 @@ async def generate_remaining(
 
 
 def _candidate_info(candidate: Any) -> dict[str, Any]:
-    return {
+    info = {
         "id": candidate.id,
         "path": candidate.path,
         "created_at": candidate.created_at,
         "provider": candidate.metadata.get("provider"),
         "model": candidate.metadata.get("model"),
     }
+    if "check" in candidate.metadata:  # the picture check: only for pictures that were checked
+        info["check"] = candidate.metadata["check"]
+    return info
 
 
 def _page_text(plan: PagePlan, illustration: Illustration, title: str, names: dict[str, str]) -> str:

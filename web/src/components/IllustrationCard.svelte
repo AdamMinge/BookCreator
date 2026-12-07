@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fileUrl } from '../lib/files'
   import type { IllustrationInfo } from '../lib/types'
+  import CheckBadge from './CheckBadge.svelte'
 
   let {
     bookId,
@@ -55,6 +56,7 @@
     <strong>{info.name}</strong>
     <span class="badge {badge.kind}">{badge.text}</span>
   </div>
+  {#if info.selected?.check}<div class="checked"><CheckBadge check={info.selected.check} /></div>{/if}
   <p class="muted small">
     {info.candidate_count === 1 ? '1 version' : `${info.candidate_count} versions`}{#if info.pilot}{' · '}Pilot{/if}
   </p>

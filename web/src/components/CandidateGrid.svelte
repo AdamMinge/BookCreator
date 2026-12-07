@@ -1,6 +1,7 @@
 <script lang="ts">
   import { fileUrl } from '../lib/files'
   import type { CandidateInfo } from '../lib/types'
+  import CheckBadge from './CheckBadge.svelte'
   import CompareView from './CompareView.svelte'
 
   let {
@@ -83,6 +84,7 @@
           {/if}
           {#if chosen}<span class="badge done">Chosen</span>{/if}
           {#if candidate.stale && staleBadges}<span class="badge stale" title="Made before the character changed">Out of date</span>{/if}
+          <CheckBadge check={candidate.check} />
         </div>
         {#if notices[candidate.id]}<p class="notice">{notices[candidate.id]}</p>{/if}
       </li>
@@ -170,7 +172,7 @@
     align-items: center;
     color: var(--ink-2);
   }
-  .meta .badge {
+  .meta .badge:not(.check-failed) {
     white-space: nowrap;
   }
   .compare-tools {

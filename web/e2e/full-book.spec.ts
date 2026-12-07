@@ -1,9 +1,13 @@
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import {
   addCharacter,
   approveCharacter,
   bookIdOf,
   bubbleOnDisk,
+  chooseVersions,
+  confirmBatch,
   createBook,
   exportBook,
   goBackAndChangeACharacter,
@@ -15,6 +19,7 @@ import {
   step,
   writeStory,
 } from './helpers.ts'
+import { DATA_DIR } from './settings.ts'
 
 // A whole book through the real backend with fake providers: every choice is the author's click,
 // including going back to change a character. The files on disk are the evidence at the end.
@@ -111,4 +116,66 @@ test('a comic: two pages, a dragged bubble that is still there when the book is 
   const pdf = await exportBook(page)
   expect(readPdf(pdf).pages).toBe(4) // cover, title page and two comic pages
   expect(bookIdOf(page)).toBe(id)
+})
+
+// The picture check, with the fake checker: it answers from a file in the server's data folder.
+// Pictures are checked once the (fake) local AI engine is installed, which this test does through
+// the API, as the Settings page would. The first check of page 1 fails (the one answer is an
+// answer for the first try only; the last answer repeats), so that one version is made again.
+const CHECK_FILE = join(DATA_DIR, 'check-answers.json')
+
+test.afterEach(() => rmSync(CHECK_FILE, { force: true }))
+
+test('a picture that fails its check is made again and ends "✓ Checked"', async ({ page }) => {
+  await openApp(page)
+  const engine = await page.request.get('/api/engine')
+  expect(engine.ok()).toBe(true)
+  if (!((await engine.json()) as { installed: boolean }).installed) {
+    expect((await page.request.post('/api/engine/install')).ok()).toBe(true)
+  }
+  writeFileSync(
+    CHECK_FILE,
+    JSON.stringify({
+      'ill-1-1': [
+        { status: 'failed', problems: ['Ruby looks like a person'] },
+        { status: 'passed', problems: [] },
+      ],
+    }),
+  )
+
+  await createBook(page, { title: 'Sprawdzanie', pages: 2, format: /^Square picture book/ })
+  await writeStory(page)
+  await planPages(page, 2)
+  await step(page, 'Illustrations')
+  const bookId = bookIdOf(page)
+
+  // the pilot is the smallest batch: both pages (the cover is not in it)
+  await page.getByRole('button', { name: 'Generate pilot' }).click()
+  await confirmBatch(page)
+  const cards = page.getByRole('article', { name: /^Page \d+$/ })
+  await expect(cards.filter({ hasText: 'Choose one' })).toHaveCount(2)
+
+  // the run's details tell the story: made, checked, made again
+  await page.getByRole('button', { name: /^Activity/ }).click()
+  const drawer = page.getByRole('complementary', { name: 'Activity' })
+  await drawer.getByRole('button', { name: /^All \(/ }).click()
+  await drawer.getByRole('list', { name: 'Runs' }).getByRole('button').first().click()
+  const timeline = drawer.getByRole('list', { name: 'Timeline' })
+  await expect(timeline).toContainText('Making 6 pictures')
+  await expect(timeline).toContainText('Checking 6 pictures')
+  await expect(timeline).toContainText('Remaking 1, try 2 of 3')
+  await expect(timeline).toContainText('Finished')
+  await drawer.getByRole('button', { name: 'Close activity' }).click()
+
+  // nothing is marked wrong: the version that failed was made again and passed
+  const made = (await (await page.request.get(`/api/books/${bookId}/candidates?target=illustration/ill-1-1`)).json()) as {
+    candidates: { check?: { status: string; tries: number } }[]
+  }
+  expect(made.candidates).toHaveLength(3)
+  expect(made.candidates.map((c) => c.check?.status)).toEqual(['passed', 'passed', 'passed'])
+  expect(made.candidates.map((c) => c.check?.tries).sort()).toEqual([1, 1, 2])
+
+  await chooseVersions(page)
+  await expect(cards.filter({ hasText: '✓ Checked' })).toHaveCount(2)
+  await expect(page.getByText(/⚠/)).toHaveCount(0)
 })

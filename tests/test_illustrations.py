@@ -727,6 +727,21 @@ def test_the_list_shows_every_picture_cover_first_with_its_status(client, ctx, b
     assert data["approvals"]["needed"] is True
 
 
+def test_the_list_and_the_versions_of_a_picture_carry_its_check(client, ctx, book_id, book):
+    first, second = make_candidates(book, "ill-1-1", 2)
+    check = {"status": "failed", "problems": ["Ruby looks like a person"], "tries": 2}
+    book.store.update_candidate_metadata("illustration/ill-1-1", first, {"check": check})
+    book.store.select("illustration/ill-1-1", first)
+
+    shown = {i["id"]: i for i in client.get(url(book_id, "illustrations")).json()["illustrations"]}["ill-1-1"]
+    assert shown["selected"]["check"] == check
+
+    versions = client.get(url(book_id, "candidates"), params={"target": "illustration/ill-1-1"}).json()["candidates"]
+    by_id = {c["id"]: c for c in versions}
+    assert by_id[first]["check"] == check
+    assert "check" not in by_id[second]  # a version nobody checked has none
+
+
 def test_estimate_route(client, book_id):
     one = client.post(url(book_id, "illustrations/estimate"), json={"ids": ["ill-1-1", "cover"], "versions": 2})
     assert one.status_code == 200, one.text

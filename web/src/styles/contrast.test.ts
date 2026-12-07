@@ -103,4 +103,18 @@ describe('theme.css contrast (WCAG)', () => {
       for (const ground of ['bg', 'surface']) expect(ratio(t[token], t[ground]), `${selector} on ${ground}`).toBeGreaterThanOrEqual(3)
     }
   })
+
+  it('the picture check badges have readable text on their fills (at least 4.5:1)', () => {
+    const pairs: Record<string, [string, string]> = {
+      '.badge.check-passed': ['done', 'done-soft'],
+      '.badge.check-failed': ['danger', 'danger-soft'],
+      '.badge.check-unsure': ['ink-2', 'surface-2'],
+    }
+    for (const [selector, [text, ground]] of Object.entries(pairs)) {
+      const block = new RegExp(`${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? ''
+      expect(/(?<![-\w])color:\s*var\(--([\w-]+)\)/.exec(block)?.[1], `${selector} text`).toBe(text)
+      expect(/background:\s*var\(--([\w-]+)\)/.exec(block)?.[1], `${selector} background`).toBe(ground)
+      expect(ratio(t[text], t[ground]), selector).toBeGreaterThanOrEqual(4.5)
+    }
+  })
 })

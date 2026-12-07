@@ -312,8 +312,11 @@ export type ItemState = 'pending' | 'running' | 'complete' | 'failed' | 'unknown
 /** One line of a run's history. `at` is null for a log written before events had times. */
 export interface TimelineEntry {
   at: string | null
-  kind: 'started' | 'paused' | 'resumed' | 'cancelled' | 'finished' | 'failed' | 'unknown'
+  kind: 'started' | 'phase' | 'paused' | 'resumed' | 'cancelled' | 'finished' | 'failed' | 'unknown'
   text: string
+  /** For a `phase` entry (a run whose pictures are checked): which phase, and which try of it. */
+  phase?: 'making' | 'checking' | 'remaking'
+  try?: number
 }
 
 /** One item of a run: "Page 3, version 2", with its outcome and where to open its picture. */
@@ -345,6 +348,13 @@ export interface JobSnapshot {
 
 export type ViewRole = 'face' | 'body' | 'three_quarter'
 
+/** What the picture checker found. Absent on a picture that was never to be checked. */
+export interface PictureCheck {
+  status: 'passed' | 'failed' | 'unsure' | 'not_checked'
+  problems: string[]
+  tries?: number
+}
+
 /** One picture a job made, as listed by `GET /api/books/{id}/candidates`. */
 export interface CandidateInfo {
   id: string
@@ -356,6 +366,8 @@ export interface CandidateInfo {
   stale: boolean
   /** For a view: the design it was made from. */
   from_design?: string | null
+  /** The picture check of a scene or cover version. */
+  check?: PictureCheck
 }
 
 export interface CandidateList {
@@ -503,6 +515,7 @@ export interface ChosenPicture {
   created_at: string
   provider: string | null
   model: string | null
+  check?: PictureCheck
 }
 
 export interface IllustrationInfo {

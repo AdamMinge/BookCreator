@@ -177,6 +177,29 @@ describe('ActivityDrawer', () => {
       expect(api.get).toHaveBeenCalledWith('/books/moon-rabbit/jobs/r1')
     })
 
+    it('shows the check phases of a run in its timeline', async () => {
+      serve({
+        r1: detailsOf(base, {
+          timeline: [
+            { at: at(9, 5), kind: 'started', text: 'Started (3 pictures)' },
+            { at: at(9, 5), kind: 'phase', phase: 'making', try: 1, text: 'Making 3 pictures' },
+            { at: at(9, 6), kind: 'phase', phase: 'checking', try: 1, text: 'Checking 3 pictures' },
+            { at: at(9, 7), kind: 'phase', phase: 'remaking', try: 2, text: 'Remaking 1, try 2 of 3' },
+          ],
+        }),
+      })
+      render(ActivityDrawer, props([base]))
+      await userEvent.click(screen.getByRole('button', { name: /Illustrations/ }))
+      const timeline = await screen.findByRole('list', { name: 'Timeline' })
+      const entries = within(timeline).getAllByRole('listitem').map((li) => li.textContent?.replace(/\s+/g, ' ').trim())
+      expect(entries).toEqual([
+        '09:05 Started (3 pictures)',
+        '09:05 Making 3 pictures',
+        '09:06 Checking 3 pictures',
+        '09:07 Remaking 1, try 2 of 3',
+      ])
+    })
+
     it('shows no times and does not fail for a run without them', async () => {
       const old: JobRun = { ...finished, created_at: undefined, ended_at: null }
       serve({ r2: detailsOf(old, { timeline: [{ at: null, kind: 'started', text: 'Started (3 pictures)' }, { at: null, kind: 'finished', text: 'Finished' }] }) })

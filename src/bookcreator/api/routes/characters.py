@@ -230,6 +230,7 @@ def list_candidates(
                 **(
                     {"from_design": _made_from(c, designs)} if parsed.kind == "view" else {}
                 ),
+                **({"check": c.metadata["check"]} if "check" in c.metadata else {}),
             }
             for c in found
         ],
