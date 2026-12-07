@@ -208,22 +208,28 @@ describe('Book, answers that steps hand up', () => {
   })
 
   describe('the column', () => {
+    // the step's own views are not the point here: they never answer
+    const serveBookOnly = () =>
+      vi.mocked(api.get).mockImplementation(async (path: string) => {
+        if (path === '/books/moon-rabbit') return makePayload()
+        return path.endsWith('/step-status') ? { layout: { status: 'attention', errors: 1 }, export: { status: 'done', out_of_date: 0 } } : new Promise(() => {})
+      })
     const column = () => document.querySelector('main .step-column')
     it.each(['characters', 'places', 'illustrations', 'layout'] as const)('is wide for %s', async (step) => {
-      serve()
+      serveBookOnly()
       render(Book, { id: 'moon-rabbit', step })
       await screen.findByRole('link', { name: /Layout/ })
       expect(column()).toHaveClass('wide')
     })
     it.each(['story', 'pages', 'settings', 'export'] as const)('is narrow for %s', async (step) => {
-      serve()
+      serveBookOnly()
       render(Book, { id: 'moon-rabbit', step })
       await screen.findByRole('link', { name: /Layout/ })
       expect(column()).not.toBeNull()
       expect(column()).not.toHaveClass('wide')
     })
     it('holds the step, the breadcrumb and the activity bar to the same column', async () => {
-      serve()
+      serveBookOnly()
       render(Book, { id: 'moon-rabbit', step: 'places' })
       await screen.findByRole('link', { name: /Layout/ })
       expect(document.querySelector('nav.crumbs')).toHaveClass('step-column', 'wide')

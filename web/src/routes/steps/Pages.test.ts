@@ -258,13 +258,15 @@ describe('Pages', () => {
   })
 
   it('shows a failed run and says the plan was kept; a running one locks editing', async () => {
+    // the server answers from the first request: a screen that asks before the mock is set takes
+    // `undefined` and throws after the test (the unhandled rejection this used to leave)
+    vi.mocked(api.get).mockResolvedValue(view())
     const { unmount } = render(Pages, {
       bookId: 'moon-rabbit',
       book: book(),
       runs: [run('failed', { error: 'The model never gave a usable answer.' })],
       onbook: vi.fn(),
     })
-    vi.mocked(api.get).mockResolvedValue(view())
     expect(await screen.findByRole('alert')).toHaveTextContent('Your current plan was kept')
     unmount()
 
