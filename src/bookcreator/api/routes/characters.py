@@ -86,12 +86,13 @@ class ExportBody(BaseModel):
     folder: str = Field(min_length=1)
 
 
-def _photo_path(character_id: str, name: str) -> str:
-    """The book-relative path of the photo file `name` in a character's photo folder.
-    `name` is a file name: a separator or a dot-dot in it is a 422."""
+def photo_path(subject_id: str, name: str) -> str:
+    """The book-relative path of the photo file `name` in a subject's photo folder (every
+    subject's files live under `characters/<id>/`, v1). `name` is a file name: a separator or a
+    dot-dot in it is a 422."""
     if not name or name in (".", "..") or any(c in name for c in "/\\\0"):
         raise field_error("name", msg="A photo is named by its file name, without any folders")
-    return f"characters/{character_id}/photos/{name}"
+    return f"characters/{subject_id}/photos/{name}"
 
 
 # ------------------------------------------------------------------ the cards
@@ -152,7 +153,7 @@ def remove_photo(
 ) -> dict[str, Any]:
     """Take one photo off the card. Only the named photo goes; the others stay."""
     book = writable_book(ctx, book_id)
-    rel = _photo_path(character_id, name)
+    rel = photo_path(character_id, name)
     with service_errors():
         characters.remove_photo(book, character_id, rel)
     return book_payload(book)

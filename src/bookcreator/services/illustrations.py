@@ -79,7 +79,7 @@ def illustration_target(illustration_id: str) -> str:
 _NEEDS_PLAN = "Plan the pages first; the pictures come from the page plan."
 
 
-def _ordered(plan: PagePlan) -> list[Illustration]:
+def reading_order(plan: PagePlan) -> list[Illustration]:
     """The cover first, then the pictures in reading order, the back cover last."""
     by_id = {i.id: i for i in plan.illustrations}
     placed: list[Illustration] = []
@@ -135,7 +135,7 @@ def pilot_ids(plan: PagePlan, count: int, story: StoryDraft | None = None) -> li
     """The scenes to make first (never a cover): the one with the most characters, then one with
     a single character (a close view), then one somewhere else; after that, scenes spread through
     the book. No scene twice, and fewer than `count` when the book has fewer scenes."""
-    scenes = [i for i in _ordered(plan) if i.kind == "scene"]
+    scenes = [i for i in reading_order(plan) if i.kind == "scene"]
     if count < 1 or not scenes:
         return []
     where = _locations(plan, story)
@@ -305,7 +305,7 @@ def remaining_ids(book: OpenBook, view: StalenessView | None = None) -> list[str
         raise Conflict("no_plan", _NEEDS_PLAN)
     on_the_way = book.queue.pending_targets() if book.queue is not None else set()
     left = []
-    for illustration in _ordered(plan):
+    for illustration in reading_order(plan):
         if f"{_KEY}{illustration.id}" in on_the_way:
             continue
         current = view.illustration_fingerprint(illustration.id)
@@ -519,7 +519,7 @@ def list_view(book: OpenBook) -> dict[str, Any]:
     names = {c.id: c.name for c in spec.characters}
     items = []
     stale_by: dict[str, list[str]] = {}
-    for illustration in _ordered(plan):
+    for illustration in reading_order(plan):
         for reason in view.illustration_stale_by(illustration.id):
             stale_by.setdefault(reason, []).append(illustration.id)
         key = f"{_KEY}{illustration.id}"
