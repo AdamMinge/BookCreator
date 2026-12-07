@@ -330,18 +330,25 @@ def _approved_look(view: StalenessView, place: Place, roles: Sequence[str]) -> l
 
 # Words for a place or a thing in a scene: what the engine must keep of its look.
 _PLACE_MUST = (
-    "The setting must match Reference image {n}: same layout, landmarks and colours, seen from "
+    "The setting must match {refs}: same layout, landmarks and colours, seen from "
     "whatever angle the scene needs."
 )
-_THING_MUST = "It must look exactly like Reference image {n}."
+_THING_MUST = "It must look exactly like {refs}."
 
 
-def _place_lines(places: list[Place], first: int) -> list[str]:
-    """The "Places and things in this picture" block; the references of `places` are numbered
-    from `first`, one each."""
+def _refs(first: int, last: int) -> str:
+    """The words for reference images `first` to `last` (one image reads "Reference image 7")."""
+    if first == last:
+        return f"Reference image {first}"
+    return f"Reference images {first} to {last}"
+
+
+def _place_lines(places: list[tuple[Place, int, int]]) -> list[str]:
+    """The "Places and things in this picture" block; each place comes with the numbers of its
+    first and last reference image (one image each, unless the engine takes more)."""
     lines = ["Places and things in this picture:"]
-    for n, place in enumerate(places, first):
-        must = (_PLACE_MUST if place.kind == "place" else _THING_MUST).format(n=n)
+    for place, first, last in places:
+        must = (_PLACE_MUST if place.kind == "place" else _THING_MUST).format(refs=_refs(first, last))
         description = f"{_plain(place.description)}. " if _plain(place.description) else ""
         lines.append(f"- {place.id} ({place.name}, {place.kind}): {description}{must}")
     return lines
@@ -409,9 +416,11 @@ def scene_request(
     # Places and things come after every character, numbered on from their references.
     items = [find_place(spec, place_id) for place_id in dict.fromkeys(illustration.places)]
     character_references = list(references)  # the characters' own line labels only these
-    first_item = len(references) + 1
+    numbered: list[tuple[Place, int, int]] = []  # each item, with its first and last reference number
     for item in items:
+        first = len(references) + 1
         references += _approved_look(view, item, capabilities.scene_roles["item"])
+        numbered.append((item, first, len(references)))
 
     if illustration.kind == "cover":
         framing = "A picture-book cover illustration with a clear focal point"
@@ -435,7 +444,7 @@ def scene_request(
                 "hair, body shape, colours and outfit. Never mix up or swap characters."
             )
     if items:
-        lines += _place_lines(items, first_item)
+        lines += _place_lines(numbered)
     width, height = _size(spec, illustration.aspect_ratio)
     return ImageRequest(
         operation="scene" if illustration.kind == "scene" else "cover",

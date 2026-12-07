@@ -588,6 +588,8 @@ def plan_pages(spec: BookSpec, draft: StoryDraft, llm: TextBackend) -> PagePlan:
         else ""
     )
     system = _system("a picture-book and comic page designer")
+    # the cover and back cover are told like a picture: they may name places too
+    cover_shape = '{"description": "...", "cast": []' + (', "places": []' if spec.places else '') + '}'
     prompt = f"""\
 Plan the pages of this book from its finished story script.
 
@@ -609,7 +611,7 @@ Also describe the front cover{' and the back cover' if back else ''} the same wa
 Answer with this JSON shape:
 {{"pages": [{{"template": "{spec.format.templates[0]}", "panels": [{{"beats": ["b1"],
  "illustration": {{"description": "...", "cast": [{{"character_id": "...", "outfit": "..."}}]{', "places": ["..."]' if spec.places else ''}}}}}]}}],
- "cover": {{"description": "...", "cast": []}}{', "back_cover": {"description": "...", "cast": []}' if back else ''}}}"""
+ "cover": {cover_shape}{f', "back_cover": {cover_shape}' if back else ''}}}"""
 
     beats = {b.id: b for b in draft.beats}
 

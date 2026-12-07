@@ -36,4 +36,4 @@ def declared_capabilities(spec: BookSpec) -> Capabilities:
     try:
         return local_capabilities(generation.local_engine, quality_settings(generation)["ref_size"])
     except GenerationError:  # an engine this version does not have: the default one's numbers
-        return local_capabilities("")
+        return local_capabilities("", quality_settings(generation)["ref_size"])

@@ -179,6 +179,25 @@ def test_a_picture_of_a_place_alone_counts_its_references_from_one(book):
     assert request.options["kinds"] == [] and request.options["places"] == ["teddy"]
 
 
+def test_place_numbers_follow_the_running_reference_count_when_an_item_has_several_images(book):
+    """An engine that sends two images per place or thing still gets each one's right numbers."""
+    from dataclasses import replace
+
+    approve(book.store, "garden", ("canonical", "face"))
+    approve(book.store, "teddy", ("canonical", "face"))
+    save_plan(book, picture("ill-1", "max", places_=["garden", "teddy"]))
+    two_each = replace(OPENAI, scene_roles={**OPENAI.scene_roles, "item": ("canonical", "face")})
+    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=two_each)
+    assert [(r.character_id, r.role) for r in request.references[3:]] == [
+        ("garden", "canonical"), ("garden", "face"), ("teddy", "canonical"), ("teddy", "face"),
+    ]  # fmt: skip
+    lines = request.prompt.splitlines()
+    heading = lines.index(HEADING)
+    assert "Reference images 4 to 5" in lines[heading + 1]
+    assert "Reference images 6 to 7" in lines[heading + 2]
+    assert "Reference image 5" not in lines[heading + 2]
+
+
 def test_a_picture_without_places_has_no_places_lines(book):
     save_plan(book, picture("ill-1", "max"))
     request = scene_request(book.store.spec, book.store, "ill-1", capabilities=OPENAI)
@@ -460,3 +479,16 @@ def test_pilot_takes_the_scene_with_the_most_uncovered_places_and_keeps_the_coun
     ]
     assert illustrations.pilot_ids(plan_of(*scenes), 3) == ["s1", "s2", "s4"]
     assert illustrations.pilot_ids(plan_of(*scenes), 1) == ["s1"]
+
+
+def test_declared_capabilities_fallback_keeps_the_reference_size(book):
+    """An engine this version does not have still counts references at the chosen size."""
+    from bookcreator.images.engine_options import declared_capabilities
+
+    spec = book.store.spec.model_copy(deep=True)
+    spec.generation.image_provider = "local"
+    spec.generation.local_engine = "some-other-engine"
+    for ref_size, expected in ((512, 6), (768, 4)):
+        spec.generation.local_quality = "custom"
+        spec.generation.local_ref_size = ref_size
+        assert declared_capabilities(spec).max_references == expected

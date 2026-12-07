@@ -430,6 +430,19 @@ def test_planner_defaults_picture_places_to_its_beats(tmp_path):
     assert user.count('"places"') >= 2  # the beats that have places say so; the answer shape asks for them
 
 
+def test_cover_answer_shape_shows_places_only_when_the_book_has_them(tmp_path):
+    spec = spec_with_places(tmp_path, pages=1)
+    draft = make_draft(1)
+    llm = ScriptedLLM([plan_reply(("b1", {}))])
+    plan_pages(spec, draft, llm)
+    assert '"cover": {"description": "...", "cast": [], "places": []}' in llm.calls[0][1]
+    plain = make_spec(tmp_path, pages=1)
+    llm = ScriptedLLM([plan_reply(("b1", {}))])
+    plan_pages(plain, make_draft(1), llm)
+    assert '"cover": {"description": "...", "cast": []}' in llm.calls[0][1]
+    assert '"places"' not in llm.calls[0][1]
+
+
 def test_a_panel_of_several_beats_takes_the_places_of_all_in_order_of_first_appearance(tmp_path):
     spec = spec_with_places(tmp_path, pages=1)
     draft = make_draft(3)
