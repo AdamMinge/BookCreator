@@ -7,6 +7,7 @@ import {
   createBook,
   exportBook,
   goBackAndChangeACharacter,
+  makeAnimalLookAndBody,
   makePictures,
   openApp,
   planPages,
@@ -26,8 +27,11 @@ test('a picture book: two characters, a pilot, going back, a PDF of 6 pages', as
 
   await addCharacter(page, 'Max', 'A small boy with a green jumper and messy hair')
   await addCharacter(page, 'Zo', 'A girl with long braids and a yellow raincoat')
+  await addCharacter(page, 'Pip', 'A small brown rabbit with floppy ears')
+  await makeAnimalLookAndBody(page, 'Pip') // Drawn as and Body, and they survive a reload
   await approveCharacter(page, 'Max')
   await approveCharacter(page, 'Zo')
+  await approveCharacter(page, 'Pip')
 
   await writeStory(page)
   await planPages(page, 4)

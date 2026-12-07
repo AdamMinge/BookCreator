@@ -23,6 +23,8 @@ const max = {
   default_outfit: 'everyday',
   photos: [] as string[],
   use_photos_with_openai: false,
+  looks: '',
+  animal_body: 'real' as const,
 }
 
 function bookWith(overrides: Partial<BookPayload> = {}, character = max): BookPayload {
@@ -381,6 +383,76 @@ describe('Characters', () => {
       screen.getByRole('button', { name: 'Remove outfit pyjamas' }),
     ]
     for (const control of controls) expect(control).toBeDisabled()
+  })
+})
+
+describe('Drawn as and Body', () => {
+  const rex = { ...max, id: 'rex', name: 'Rex', kind: 'animal' as const, looks: '', animal_body: 'real' as const }
+  const bookWithRex = () =>
+    makePayload({
+      spec: makeSpec({ characters: [rex] }),
+      statuses: { references: { rex: 'missing' }, illustrations: {} },
+    })
+
+  it('shows a Drawn as box and saves it like the other fields', async () => {
+    vi.mocked(api.put).mockResolvedValue(bookWith())
+    const onbook = show(bookWith())
+    const box = screen.getByLabelText('Drawn as')
+    expect(screen.getByText('In English. The pictures use this. Leave empty to use the description.')).toBeInTheDocument()
+    await userEvent.type(box, 'a tall boy with red hair')
+    await userEvent.tab()
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { looks: 'a tall boy with red hair' })
+    await waitFor(() => expect(onbook).toHaveBeenCalled())
+  })
+
+  it('Write from description fills Drawn as from the API and marks it unsaved until saved', async () => {
+    const answer = deferred<{ looks: string }>()
+    vi.mocked(api.post).mockReturnValue(answer.promise)
+    const saved = deferred<BookPayload>()
+    vi.mocked(api.put).mockReturnValue(saved.promise)
+    show(bookWith())
+    const button = screen.getByRole('button', { name: 'Write from description' })
+    await userEvent.click(button)
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters/max/looks')
+    expect(button).toBeDisabled() // while the request runs
+    answer.resolve({ looks: 'a tall boy with red hair, green jumper' })
+    expect(await screen.findByDisplayValue('a tall boy with red hair, green jumper')).toBeInTheDocument()
+    await waitFor(() => expect(button).toBeEnabled())
+    // the filled text is saved through the card's own save, like typing; until then it is not "Saved"
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { looks: 'a tall boy with red hair, green jumper' })
+    expect(screen.getByText('Saving…')).toBeInTheDocument()
+    saved.resolve(bookWith())
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+  })
+
+  it('shows the error when Write from description fails, and leaves the box alone', async () => {
+    vi.mocked(api.post).mockRejectedValue(new ApiError(502, 'The text provider is not answering.', { code: 'text_failed' }))
+    show(bookWith())
+    const box = screen.getByLabelText('Drawn as')
+    await userEvent.type(box, 'mine')
+    await userEvent.click(screen.getByRole('button', { name: 'Write from description' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The text provider is not answering.')
+    expect(box).toHaveValue('mine')
+    expect(screen.getByRole('button', { name: 'Write from description' })).toBeEnabled()
+  })
+
+  it('Body select shows only for animals, with Real animal and Storybook animal', async () => {
+    const { unmount } = render(Characters, { bookId: 'moon-rabbit', book: bookWith(), runs: [], onbook: vi.fn() })
+    expect(screen.queryByRole('combobox', { name: 'Body' })).not.toBeInTheDocument()
+    unmount()
+
+    vi.mocked(api.put).mockResolvedValue(bookWithRex())
+    render(Characters, { bookId: 'moon-rabbit', book: bookWithRex(), runs: [], onbook: vi.fn() })
+    const body = screen.getByRole('combobox', { name: 'Body' })
+    expect(body).toHaveTextContent('Real animal')
+    await userEvent.click(body)
+    const list = document.getElementById(body.getAttribute('aria-controls') ?? '') as HTMLElement
+    expect(within(list).getAllByRole('option').map((o) => o.textContent?.trim())).toEqual([
+      'Real animal',
+      'Storybook animal (stands, wears clothes)',
+    ])
+    await userEvent.click(within(list).getByRole('option', { name: 'Storybook animal (stands, wears clothes)' }))
+    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/rex', { animal_body: 'storybook' })
   })
 })
 

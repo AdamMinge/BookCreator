@@ -76,6 +76,8 @@ export interface LocalReadiness {
 
 export type CharacterKind = 'human' | 'animal' | 'other'
 
+export type AnimalBody = 'real' | 'storybook'
+
 export interface Character {
   id: string
   name: string
@@ -83,8 +85,9 @@ export interface Character {
   role: string
   description: string
   /** How to draw it, in English for the picture model; empty means the description is used. */
-  looks?: string
-  animal_body?: 'real' | 'storybook'
+  looks: string
+  /** Only meaningful when `kind` is "animal": drawn as a real animal, or as a storybook one. */
+  animal_body: AnimalBody
   personality: string
   outfits: Record<string, string>
   default_outfit: string

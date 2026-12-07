@@ -65,6 +65,36 @@ export async function addCharacter(page: Page, name: string, description: string
   await field.blur()
 }
 
+/**
+ * An animal character's two new fields: "Write from description" fills Drawn as (the fake text
+ * provider answers), the body is a real animal, and both are still there after the page is reloaded.
+ */
+export async function makeAnimalLookAndBody(page: Page, name: string): Promise<void> {
+  const who = card(page, name)
+  await chooseOptionIn(page, who, 'Kind', 'Animal')
+  await expect(who.getByRole('combobox', { name: 'Body', exact: true })).toContainText('Real animal')
+  const drawnAs = who.getByLabel('Drawn as')
+  await expect(drawnAs).toHaveValue('')
+  await who.getByRole('button', { name: 'Write from description' }).click()
+  await expect(drawnAs).not.toHaveValue('')
+  await expect(who.getByText('Saved', { exact: true }).first()).toBeVisible()
+  const written = await drawnAs.inputValue()
+  await page.reload()
+  const again = card(page, name)
+  await expect(again.getByLabel('Drawn as')).toHaveValue(written)
+  await expect(again.getByRole('combobox', { name: 'Body', exact: true })).toContainText('Real animal')
+}
+
+/** Like `chooseOption`, for the dropdown named `label` inside one card. */
+async function chooseOptionIn(page: Page, within: Locator, label: string, option: string): Promise<void> {
+  const trigger = within.getByRole('combobox', { name: label, exact: true })
+  await trigger.click()
+  const list = page.locator(`[id="${await trigger.getAttribute('aria-controls')}"]`)
+  await expect(list).toBeVisible()
+  await list.getByRole('option', { name: option, exact: true }).click()
+  await expect(list).toBeHidden()
+}
+
 /** Designs, views and approval for one character: every choice is made, nothing is automatic. */
 export async function approveCharacter(page: Page, name: string): Promise<void> {
   const who = card(page, name)

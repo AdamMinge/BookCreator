@@ -4,7 +4,7 @@
   import { message as errorMessage } from '../lib/errors'
   import { CardSaves } from '../lib/cardSaves.svelte'
   import { inUseNote } from '../lib/subjects'
-  import type { BookPayload, Character, CharacterKind, ItemStatus, JobRun } from '../lib/types'
+  import type { AnimalBody, BookPayload, Character, CharacterKind, ItemStatus, JobRun } from '../lib/types'
   import DesignPanel from './DesignPanel.svelte'
   import Select from './Select.svelte'
   import SubjectCard from './SubjectCard.svelte'
@@ -52,6 +52,10 @@
   // svelte-ignore state_referenced_locally
   let personality = $state(character.personality)
   // svelte-ignore state_referenced_locally
+  let looks = $state(character.looks)
+  // svelte-ignore state_referenced_locally
+  let animalBody = $state<AnimalBody>(character.animal_body)
+  // svelte-ignore state_referenced_locally
   let outfits = $state(Object.entries(character.outfits).map(([key, text]) => ({ key, text })))
   // svelte-ignore state_referenced_locally
   let defaultOutfit = $state(character.default_outfit)
@@ -76,6 +80,25 @@
     }
     nameError = null
     void save({ name: name.trim() })
+  }
+
+  // "Write from description": the text provider drafts the line; it fills the box and is saved
+  // like typing (the route itself saves nothing). The description it reads is saved first.
+  let writing = $state(false)
+  let writeError = $state<string | null>(null)
+  async function writeLooks(): Promise<void> {
+    writing = true
+    writeError = null
+    try {
+      await flush()
+      const answer = await api.post<{ looks: string }>(`${mine}/looks`)
+      looks = answer.looks
+      void save({ looks }).catch(() => {}) // a failure shows in the card's save state
+    } catch (e) {
+      writeError = errorMessage(e, 'Could not write the line.')
+    } finally {
+      writing = false
+    }
   }
 
   function saveOutfits(): void {
@@ -200,6 +223,24 @@
           }}
         />
       </div>
+      {#if kind === 'animal'}
+        <div class="field">
+          <label for="{uid}-body">Body</label>
+          <Select
+            id="{uid}-body"
+            value={animalBody}
+            disabled={readOnly}
+            options={[
+              { value: 'real', label: 'Real animal' },
+              { value: 'storybook', label: 'Storybook animal (stands, wears clothes)' },
+            ]}
+            onchange={(next) => {
+              animalBody = next as AnimalBody
+              save({ animal_body: animalBody })
+            }}
+          />
+        </div>
+      {/if}
       <div class="field">
         <label for="{uid}-role">Role in the story</label>
         <input id="{uid}-role" class="input" bind:value={role} disabled={readOnly} placeholder="The brave little sister" onchange={() => save({ role })} />
@@ -207,6 +248,15 @@
       <div class="field wide">
         <label for="{uid}-description">What they look like</label>
         <textarea id="{uid}-description" class="textarea" rows="3" bind:value={description} disabled={readOnly} placeholder="Age, hair, face, build, anything that must stay the same in every picture" onchange={() => save({ description })}></textarea>
+      </div>
+      <div class="field wide">
+        <label for="{uid}-looks">Drawn as</label>
+        <textarea id="{uid}-looks" class="textarea" rows="2" bind:value={looks} disabled={readOnly} aria-describedby="{uid}-looks-hint" onchange={() => save({ looks })}></textarea>
+        <p id="{uid}-looks-hint" class="muted hint">In English. The pictures use this. Leave empty to use the description.</p>
+        <div class="write">
+          <button type="button" class="btn small" disabled={readOnly || writing} onclick={writeLooks}>Write from description</button>
+        </div>
+        {#if writeError}<p class="error" role="alert">{writeError}</p>{/if}
       </div>
       <div class="field wide">
         <label for="{uid}-personality">Personality</label>
@@ -301,6 +351,9 @@
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .write {
+    display: flex;
   }
   .hint {
     margin: 0;

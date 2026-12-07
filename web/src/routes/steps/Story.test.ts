@@ -23,6 +23,8 @@ const max = {
   default_outfit: 'everyday',
   photos: [] as string[],
   use_photos_with_openai: false,
+  looks: '',
+  animal_body: 'real' as const,
 }
 const zo = { ...max, id: 'zo', name: 'Zo', kind: 'animal' as const }
 

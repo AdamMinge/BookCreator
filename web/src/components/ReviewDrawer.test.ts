@@ -60,6 +60,8 @@ const max: Character = {
   default_outfit: 'everyday',
   photos: [],
   use_photos_with_openai: false,
+  looks: '',
+  animal_body: 'real' as const,
 }
 // the first picture has Max in it: its dropdown of outfits is in the drawer
 const withMax = [ill('ill-1', 'Page 1', { candidate_count: 3, cast: [{ character_id: 'max', outfit: 'everyday' }] }), ...items.slice(1)]
