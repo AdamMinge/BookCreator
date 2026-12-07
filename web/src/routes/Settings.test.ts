@@ -116,6 +116,16 @@ describe('Settings preferences', () => {
   })
 })
 
+describe('Settings language search', () => {
+  it('does not count typing in the language search as an edit: no "Unsaved changes", no save', async () => {
+    render(Settings)
+    await userEvent.click(await screen.findByRole('combobox', { name: 'Language' }))
+    await userEvent.type(screen.getByRole('searchbox'), 'pol')
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument()
+    expect(api.put).not.toHaveBeenCalled()
+  })
+})
+
 describe('Settings local quality', () => {
   it('offers Fast / Balanced / Best and shows the advanced values only for Custom', async () => {
     vi.mocked(api.put).mockImplementation(async (_p: string, body: unknown) => ({ ...prefs, ...(body as object) }))

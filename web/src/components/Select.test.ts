@@ -276,4 +276,54 @@ describe('Select', () => {
     expect(rule![1]).toMatch(/position:\s*fixed/)
     expect(Number(/z-index:\s*(\d+)/.exec(rule![1])?.[1])).toBeGreaterThan(50)
   })
+
+  it('has no name prop: nothing reads it from a button that never sends input or change', () => {
+    const source = readFileSync(resolve(process.cwd(), 'src/components/Select.svelte'), 'utf8')
+    expect(source).not.toMatch(/\bname\b\s*[=?:,]/)
+    render(LanguageSelect, { id: 'lang', value: 'en' })
+    expect(screen.getByRole('combobox')).not.toHaveAttribute('name')
+  })
+
+  it('names the list after the control: an outside label names the list too', async () => {
+    const label = document.createElement('label')
+    label.htmlFor = 'fruit'
+    label.textContent = 'Fruit'
+    document.body.prepend(label)
+    const trigger = show()
+    await userEvent.click(trigger)
+    expect(screen.getByRole('listbox', { name: 'Fruit' })).toBeInTheDocument()
+    label.remove()
+  })
+
+  it('names the list by aria-label when there is no label', async () => {
+    render(Select, { id: 'x', value: 'apple', options: FRUIT, ariaLabel: 'Pick one' })
+    await userEvent.click(screen.getByRole('combobox'))
+    expect(screen.getByRole('listbox', { name: 'Pick one' })).toBeInTheDocument()
+  })
+
+  it('keeps what is typed in the search box from the form around it', async () => {
+    // a form saves on input and change events: the search is not a field of the form
+    const seen: string[] = []
+    const { container } = render(LanguageSelect, { id: 'lang', value: 'en' })
+    const form = document.createElement('form')
+    container.parentElement!.append(form)
+    form.append(container)
+    for (const type of ['input', 'change']) form.addEventListener(type, () => seen.push(type))
+    await userEvent.click(screen.getByRole('combobox'))
+    await userEvent.type(screen.getByRole('searchbox'), 'pol')
+    await userEvent.tab()
+    expect(seen).toEqual([])
+  })
+
+  it('puts a letter typed on a closed searchable trigger into the search', async () => {
+    render(LanguageSelect, { id: 'lang', value: 'en' })
+    screen.getByRole('combobox').focus()
+    await userEvent.keyboard('p')
+    const search = await screen.findByRole('searchbox')
+    expect(search).toHaveValue('p')
+    expect(search).toHaveFocus()
+    await userEvent.keyboard('o')
+    expect(search).toHaveValue('po')
+    expect(screen.getAllByRole('option').every((o) => /p.*o|po/i.test(o.textContent ?? ''))).toBe(true)
+  })
 })

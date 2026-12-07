@@ -144,7 +144,6 @@
             {#snippet children({ id })}
               <Select
                 {id}
-                name="text_provider"
                 bind:value={draft.text_provider}
                 options={[{ value: '', label: 'Default (Anthropic)' }, ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))]}
                 onchange={() => touched('text_provider')}
@@ -170,7 +169,6 @@
             {#snippet children({ id, invalid })}
               <Select
                 {id}
-                name="image_provider"
                 bind:value={draft.image_provider}
                 options={IMAGE_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
                 {invalid}
@@ -187,7 +185,6 @@
             {#snippet children({ id, invalid })}
               <Select
                 {id}
-                name="openai_quality"
                 bind:value={draft.openai_quality}
                 options={QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
                 {invalid}
@@ -204,7 +201,6 @@
             {#snippet children({ id, invalid, describedby })}
               <Select
                 {id}
-                name="local_quality"
                 bind:value={draft.local_quality}
                 options={LOCAL_QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
                 {invalid}
@@ -267,7 +263,6 @@
             {#snippet children({ id, invalid })}
               <Select
                 {id}
-                name="default_format"
                 bind:value={draft.default_format}
                 options={formats.map((f) => ({ value: f.id, label: f.name }))}
                 {invalid}
@@ -279,7 +274,6 @@
             {#snippet children({ id, invalid })}
               <Select
                 {id}
-                name="default_style"
                 bind:value={draft.default_style}
                 options={styles.map((s) => ({ value: s.id, label: s.name }))}
                 {invalid}
@@ -289,7 +283,7 @@
           </FormField>
           <FormField label="Language" id="s-language" error={err('default_language')} hint="The language new books start with.">
             {#snippet children({ id, invalid, describedby })}
-              <LanguageSelect {id} name="default_language" bind:value={draft.default_language} {invalid} {describedby} onchange={() => touched('default_language')} />
+              <LanguageSelect {id} bind:value={draft.default_language} {invalid} {describedby} onchange={() => touched('default_language')} />
             {/snippet}
           </FormField>
           <FormField label="Audience" id="s-audience">

@@ -59,7 +59,7 @@
         <div class="line">
           <div class="speaker">
             <Select
-              id="{uid}-speaker-{i}"
+              id="{uid}-speaker-{b}-{i}"
               ariaLabel="Line {i + 1} speaker"
               bind:value={line.speaker}
               options={[

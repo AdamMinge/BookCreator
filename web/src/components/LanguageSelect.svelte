@@ -4,14 +4,12 @@
 
   let {
     id,
-    name = undefined,
     value = $bindable(),
     invalid = false,
     describedby = undefined,
     onchange = undefined,
   }: {
     id: string
-    name?: string
     /** The language code ("pl"), shown by name. */
     value: string
     invalid?: boolean
@@ -27,4 +25,4 @@
   ])
 </script>
 
-<Select {id} {name} bind:value {options} searchable {invalid} {describedby} onchange={() => onchange?.()} />
+<Select {id} bind:value {options} searchable {invalid} {describedby} onchange={() => onchange?.()} />

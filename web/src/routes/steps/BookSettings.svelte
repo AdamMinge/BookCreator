@@ -296,7 +296,7 @@
       </FormField>
       <FormField label="Language" id="f-language" error={err('language')} hint="The language the story is written in.">
         {#snippet children({ id, invalid, describedby })}
-          <LanguageSelect {id} name="language" bind:value={draft.language} {invalid} {describedby} onchange={() => touched('language')} />
+          <LanguageSelect {id} bind:value={draft.language} {invalid} {describedby} onchange={() => touched('language')} />
         {/snippet}
       </FormField>
       <FormField label="Audience" id="f-audience" hint="Who the book is for, in your own words.">
@@ -343,7 +343,6 @@
         {#snippet children({ id, invalid, describedby })}
           <Select
             {id}
-            name="pageSize"
             bind:value={draft.pageSize}
             options={Object.entries(saved.format.page_sizes).map(([size, [w, h]]) => ({ value: size, label: `${size} (${w} × ${h} mm)` }))}
             {invalid}
@@ -356,7 +355,6 @@
         {#snippet children({ id })}
           <Select
             {id}
-            name="font"
             bind:value={draft.font}
             options={FONTS.map((f) => ({ value: f.id, label: f.label }))}
             onchange={() => touched('font')}
@@ -391,7 +389,6 @@
         {#snippet children({ id, invalid, describedby })}
           <Select
             {id}
-            name="textProvider"
             bind:value={draft.textProvider}
             options={[
               ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label })),
@@ -412,7 +409,6 @@
         {#snippet children({ id })}
           <Select
             {id}
-            name="imageProvider"
             bind:value={draft.imageProvider}
             options={IMAGE_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
             onchange={() => touched('imageProvider')}
@@ -428,7 +424,6 @@
         {#snippet children({ id })}
           <Select
             {id}
-            name="openaiQuality"
             bind:value={draft.openaiQuality}
             options={QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
             onchange={() => touched('openaiQuality')}
@@ -444,7 +439,6 @@
         {#snippet children({ id, describedby })}
           <Select
             {id}
-            name="localQuality"
             bind:value={draft.localQuality}
             options={LOCAL_QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
             {describedby}

@@ -16,7 +16,6 @@
     disabled = false,
     searchable = false,
     placeholder = '',
-    name = undefined,
     ariaLabel = undefined,
     compact = false,
     onchange = undefined,
@@ -34,8 +33,6 @@
     searchable?: boolean
     /** Shown when no option matches the value. */
     placeholder?: string
-    /** The field's name, for a form handler that reads it from the event target. */
-    name?: string
     /** For a control with no visible label. */
     ariaLabel?: string
     /** A small trigger that is as wide as its text (inside a line of other things). */
@@ -195,7 +192,14 @@
     if (!open) {
       if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && key !== ' ') {
         event.stopPropagation()
-        void show().then(() => typeahead(key))
+        if (searchable) {
+          // the letter starts the search; the key's own insertion would double it in the box
+          event.preventDefault()
+          void show().then(() => {
+            query = key
+            filtered()
+          })
+        } else void show().then(() => typeahead(key))
       }
       return
     }
@@ -257,7 +261,6 @@
     bind:this={trigger}
     type="button"
     {id}
-    {name}
     class="select trigger"
     role="combobox"
     aria-haspopup="listbox"
@@ -299,10 +302,14 @@
           aria-activedescendant={active >= 0 ? optionId(active) : undefined}
           autocomplete="off"
           spellcheck="false"
-          oninput={filtered}
+          oninput={(event) => {
+            event.stopPropagation() // not a field of the form around the control: no save
+            filtered()
+          }}
+          onchange={(event) => event.stopPropagation()}
         />
       {/if}
-      <div bind:this={listbox} class="list" id={listId} role="listbox" aria-label={ariaLabel}>
+      <div bind:this={listbox} class="list" id={listId} role="listbox" aria-label={ariaLabel} aria-labelledby={ariaLabel ? undefined : id}>
         {#each sections as section (section.label ?? '')}
           {#if section.label !== undefined}
             <div role="group" aria-label={section.label}>
