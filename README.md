@@ -134,7 +134,7 @@ flowchart LR
 |---|---|
 | 🐍 **[uv](https://docs.astral.sh/uv/)** | Installs the pinned Python 3.12 by itself. |
 | 🟩 **[Node.js](https://nodejs.org/) 20+** | Builds the interface once. |
-| 📄 **WeasyPrint libraries** | Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0` |
+| 📄 **WeasyPrint libraries** | Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0` |
 | 🎮 **NVIDIA GPU, 8 GB+** | Draws the pictures and runs the story model. |
 
 ### Install and run
