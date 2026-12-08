@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <defs>
+    <radialGradient id="glow-left" cx="18%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="#232a5c" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#0b0d12" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-right" cx="86%" cy="60%" r="45%">
+      <stop offset="0%" stop-color="#3a2163" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#0b0d12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5b5bf0"/>
+      <stop offset="100%" stop-color="#8b4dff"/>
+    </linearGradient>
+    <linearGradient id="accent-text" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8f95ff"/>
+      <stop offset="100%" stop-color="#c39bff"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1a1f2b"/>
+      <stop offset="100%" stop-color="#121620"/>
+    </linearGradient>
+    <linearGradient id="sky-a" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2b3270"/>
+      <stop offset="100%" stop-color="#6d5bd0"/>
+    </linearGradient>
+    <linearGradient id="sky-b" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f6c48a"/>
+      <stop offset="100%" stop-color="#f3a6b8"/>
+    </linearGradient>
+    <linearGradient id="sky-c" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9fd3f5"/>
+      <stop offset="100%" stop-color="#d8f0ff"/>
+    </linearGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.05"/>
+    </pattern>
+    <clipPath id="frame"><rect x="0" y="0" width="1200" height="320" rx="24"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="320" fill="#0b0d12"/>
+    <rect width="1200" height="320" fill="url(#dots)"/>
+    <rect width="1200" height="320" fill="url(#glow-left)"/>
+    <rect width="1200" height="320" fill="url(#glow-right)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="1199" height="319" rx="24" fill="none" stroke="#2a3142"/>
+
+  <!-- The logo: the app's gradient tile with an open book. -->
+  <g transform="translate(84 104)">
+    <rect width="112" height="112" rx="28" fill="url(#accent)" filter="url(#soft)" opacity="0.55"/>
+    <rect width="112" height="112" rx="28" fill="url(#accent)"/>
+    <rect x="0.5" y="0.5" width="111" height="111" rx="27.5" fill="none" stroke="#ffffff" stroke-opacity="0.18"/>
+    <path d="M21 27h29c3.4 0 5.6 1.8 5.6 5.4v53c0-3.6-2.2-5.4-5.6-5.4H21z" fill="#ffffff"/>
+    <path d="M91 27H62c-3.4 0-5.6 1.8-5.6 5.4v53c0-3.6 2.2-5.4 5.6-5.4h29z" fill="#ece6ff"/>
+    <path d="M29 41h18M29 51h18M29 61h18M65 41h17M65 51h17" stroke="#5b5bf0" stroke-width="3.4" stroke-linecap="round"/>
+  </g>
+
+  <text x="232" y="166" font-family="'Segoe UI Variable Display', 'Segoe UI', Inter, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif" font-size="78" font-weight="700" fill="#e6e8ee" letter-spacing="-1.5">BookCreator</text>
+  <text x="235" y="208" font-family="'Segoe UI Variable Text', 'Segoe UI', Inter, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif" font-size="17" font-weight="600" fill="url(#accent-text)" letter-spacing="3.2">PICTURE BOOKS &amp; COMICS · MADE ON YOUR COMPUTER</text>
+
+  <!-- A fan of illustrated pages. -->
+  <g filter="url(#shadow)">
+    <g transform="translate(905 62) rotate(-9 90 100)">
+      <rect width="170" height="200" rx="14" fill="url(#card)" stroke="#2a3142"/>
+      <rect x="12" y="12" width="146" height="120" rx="8" fill="url(#sky-c)"/>
+      <path d="M12 104c30-22 58-22 86-6s46 14 60 2v24a8 8 0 0 1-8 8H20a8 8 0 0 1-8-8z" fill="#6cbf7a"/>
+      <path d="M58 58l26-14 2 6-22 12z" fill="#e2574c"/>
+      <path d="M84 50l-22 54" stroke="#3b3f4d" stroke-width="1.2"/>
+      <rect x="20" y="146" width="112" height="7" rx="3.5" fill="#3a4357"/>
+      <rect x="20" y="162" width="88" height="7" rx="3.5" fill="#2a3142"/>
+    </g>
+    <g transform="translate(965 48) rotate(4 90 100)">
+      <rect width="170" height="200" rx="14" fill="url(#card)" stroke="#2a3142"/>
+      <rect x="12" y="12" width="146" height="120" rx="8" fill="url(#sky-b)"/>
+      <circle cx="112" cy="52" r="20" fill="#fff3d6"/>
+      <path d="M12 98c24-16 48-18 72-6 22 11 50 10 74-4v36a8 8 0 0 1-8 8H20a8 8 0 0 1-8-8z" fill="#8a6fd6"/>
+      <path d="M12 114c34-12 62-8 92 0s40 4 54-2v14a8 8 0 0 1-8 8H20a8 8 0 0 1-8-8z" fill="#5b4bb8"/>
+      <rect x="20" y="146" width="122" height="7" rx="3.5" fill="#3a4357"/>
+      <rect x="20" y="162" width="96" height="7" rx="3.5" fill="#2a3142"/>
+    </g>
+    <g transform="translate(1012 76) rotate(14 80 95)">
+      <rect width="160" height="190" rx="14" fill="url(#card)" stroke="#3d4590"/>
+      <rect x="12" y="12" width="136" height="112" rx="8" fill="url(#sky-a)"/>
+      <circle cx="100" cy="46" r="18" fill="#f5f1ff"/>
+      <circle cx="108" cy="40" r="15" fill="url(#sky-a)"/>
+      <circle cx="34" cy="34" r="1.8" fill="#ffffff"/><circle cx="58" cy="54" r="1.4" fill="#ffffff"/><circle cx="128" cy="84" r="1.6" fill="#ffffff"/><circle cx="46" cy="80" r="1.2" fill="#ffffff"/>
+      <path d="M12 104c28-14 56-14 84-2s38 8 52 2v14a8 8 0 0 1-8 8H20a8 8 0 0 1-8-8z" fill="#1b1f3d"/>
+      <rect x="20" y="138" width="104" height="7" rx="3.5" fill="#3a4357"/>
+      <rect x="20" y="154" width="80" height="7" rx="3.5" fill="#2a3142"/>
+    </g>
+  </g>
+</svg>
