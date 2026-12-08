@@ -19,7 +19,14 @@ import { api } from '../lib/api'
 import { watchJobs } from '../lib/jobs'
 import { makePayload, makeSpec } from '../test-fixtures'
 import App from '../App.svelte'
+import AppSidebar from '../components/AppSidebar.svelte'
 import Book from './Book.svelte'
+
+/** The book with the app sidebar beside it, as App has them: the book's steps are listed in the sidebar. */
+function renderBook(props: { id: string; step: import('../lib/types').Step | null; focus?: string | null }) {
+  render(AppSidebar)
+  return render(Book, props)
+}
 
 function serve(payload = makePayload(), stepStatus: unknown = { layout: { status: 'attention', errors: 1 }, export: { status: 'done', out_of_date: 0 } }) {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
@@ -35,9 +42,18 @@ beforeEach(() => {
 })
 
 describe('Book', () => {
+  it('hands the open book to the app sidebar and takes it back when closed', async () => {
+    serve()
+    const { unmount } = renderBook({ id: 'moon-rabbit', step: 'story' })
+    const steps = await screen.findByRole('navigation', { name: 'Book steps' })
+    expect(within(steps).getByRole('link', { name: /Story/ })).toHaveAttribute('aria-current', 'page')
+    unmount()
+    await waitFor(() => expect(screen.queryByRole('navigation', { name: 'Book steps' })).toBeNull())
+  })
+
   it('shows the Layout and Export statuses the server works out', async () => {
     serve()
-    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    renderBook({ id: 'moon-rabbit', step: 'settings' })
     await waitFor(() => expect(screen.getByRole('link', { name: /Layout/ })).toHaveTextContent('needs attention'))
     expect(screen.getByRole('link', { name: /Export/ })).toHaveTextContent('done')
     expect(api.get).toHaveBeenCalledWith('/books/moon-rabbit/step-status')
@@ -48,14 +64,14 @@ describe('Book', () => {
       if (path.endsWith('/step-status')) throw new Error('nope')
       return makePayload()
     })
-    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    renderBook({ id: 'moon-rabbit', step: 'settings' })
     await screen.findByRole('link', { name: /Layout/ })
     expect(screen.getByRole('link', { name: /Layout/ })).toHaveTextContent('not started')
   })
 
   it('asks again when the book changes', async () => {
     serve()
-    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    renderBook({ id: 'moon-rabbit', step: 'settings' })
     await screen.findByRole('link', { name: /Layout/ })
     const calls = () => vi.mocked(api.get).mock.calls.filter(([p]) => String(p).endsWith('/step-status')).length
     await waitFor(() => expect(calls()).toBeGreaterThanOrEqual(1))
@@ -63,13 +79,13 @@ describe('Book', () => {
 
   it('says in the header that the book was made in test mode', async () => {
     serve(makePayload({ state: { current: {}, test_mode: true } }))
-    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    renderBook({ id: 'moon-rabbit', step: 'settings' })
     expect(await screen.findByText('Made in test mode')).toBeInTheDocument()
   })
 
   it('shows no such badge on a real book', async () => {
     serve(makePayload({ state: { current: {}, test_mode: false } }))
-    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    renderBook({ id: 'moon-rabbit', step: 'settings' })
     await screen.findByRole('link', { name: /Layout/ })
     expect(screen.queryByText('Made in test mode')).not.toBeInTheDocument()
   })
@@ -91,7 +107,7 @@ describe('Book, answers that arrive out of order', () => {
       return () => {}
     }) as never)
     serve(titled('First'))
-    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    renderBook({ id: 'moon-rabbit', step: 'settings' })
     await waitFor(() => expect(titleShown()).toBe('First'))
     const older = deferred<unknown>()
     const newer = deferred<unknown>()
@@ -117,7 +133,7 @@ describe('Book, answers that arrive out of order', () => {
       if (path.endsWith('/step-status')) return undefined
       return path === '/books/a' ? oldBook.promise : titled('Book B', 'b')
     })
-    const { rerender } = render(Book, { id: 'a', step: 'settings' })
+    const { rerender } = renderBook({ id: 'a', step: 'settings' })
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/books/a'))
     await rerender({ id: 'b', step: 'settings' })
     await waitFor(() => expect(titleShown()).toBe('Book B'))
@@ -133,7 +149,7 @@ describe('Book, answers that arrive out of order', () => {
       if (path === '/books/b/step-status') return { layout: { status: 'done', errors: 0 }, export: { status: 'todo', out_of_date: 0 } }
       return path === '/books/a' ? titled('Book A', 'a') : titled('Book B', 'b')
     })
-    const { rerender } = render(Book, { id: 'a', step: 'settings' })
+    const { rerender } = renderBook({ id: 'a', step: 'settings' })
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/books/a/step-status'), { timeout: 3000 })
     await rerender({ id: 'b', step: 'settings' })
     // the old book's answer lands before the new book has asked for its own
@@ -151,7 +167,7 @@ describe('Book, answers that arrive out of order', () => {
       return () => {}
     }) as never)
     serve(titled('First'))
-    render(Book, { id: 'moon-rabbit', step: 'characters' })
+    renderBook({ id: 'moon-rabbit', step: 'characters' })
     await waitFor(() => expect(titleShown()).toBe('First'))
     // a run finishes and the book is loaded again; that load is slow
     const older = deferred<unknown>()
@@ -177,7 +193,7 @@ describe('Book, answers that steps hand up', () => {
 
   it('settles on the server with one load shortly after the last answer, not one per save', async () => {
     serve(titled('First'))
-    render(Book, { id: 'moon-rabbit', step: 'characters' })
+    renderBook({ id: 'moon-rabbit', step: 'characters' })
     await waitFor(() => expect(titleShown()).toBe('First'))
     const before = bookLoads()
     vi.mocked(api.post).mockResolvedValue({ ...titled('After the action'), character_id: 'zed' })
@@ -195,7 +211,7 @@ describe('Book, answers that steps hand up', () => {
 
   it('ignores an answer about another book', async () => {
     serve(titled('First'))
-    render(Book, { id: 'moon-rabbit', step: 'characters' })
+    renderBook({ id: 'moon-rabbit', step: 'characters' })
     await waitFor(() => expect(titleShown()).toBe('First'))
     vi.mocked(api.post).mockResolvedValue({ ...titled('Another book', 'another'), character_id: 'zed' })
     await userEvent.type(screen.getByLabelText('New character'), 'Zed')
@@ -206,7 +222,7 @@ describe('Book, answers that steps hand up', () => {
 
   it('shows the Places & things step', async () => {
     serve()
-    render(Book, { id: 'moon-rabbit', step: 'places' })
+    renderBook({ id: 'moon-rabbit', step: 'places' })
     expect(await screen.findByRole('heading', { level: 1, name: 'Places & things' })).toBeInTheDocument()
   })
 
@@ -220,20 +236,20 @@ describe('Book, answers that steps hand up', () => {
     const column = () => document.querySelector('main .step-column')
     it.each(['characters', 'places', 'illustrations', 'layout'] as const)('is wide for %s', async (step) => {
       serveBookOnly()
-      render(Book, { id: 'moon-rabbit', step })
+      renderBook({ id: 'moon-rabbit', step })
       await screen.findByRole('link', { name: /Layout/ })
       expect(column()).toHaveClass('wide')
     })
     it.each(['story', 'pages', 'settings', 'export'] as const)('is narrow for %s', async (step) => {
       serveBookOnly()
-      render(Book, { id: 'moon-rabbit', step })
+      renderBook({ id: 'moon-rabbit', step })
       await screen.findByRole('link', { name: /Layout/ })
       expect(column()).not.toBeNull()
       expect(column()).not.toHaveClass('wide')
     })
     it('holds the step, the breadcrumb and the activity bar to the same column', async () => {
       serveBookOnly()
-      render(Book, { id: 'moon-rabbit', step: 'places' })
+      renderBook({ id: 'moon-rabbit', step: 'places' })
       await screen.findByRole('link', { name: /Layout/ })
       expect(document.querySelector('.crumbs-row .step-column')).toHaveClass('wide')
       expect(document.querySelector('nav.crumbs')).not.toBeNull()
@@ -244,7 +260,7 @@ describe('Book, answers that steps hand up', () => {
   it('keeps a gap of 1rem under the read-only banner, inside the column', async () => {
     // jsdom lays nothing out: the banner is a block in the column, so the gap is its own margin
     serve(makePayload({ read_only: true }))
-    render(Book, { id: 'moon-rabbit', step: 'settings' })
+    renderBook({ id: 'moon-rabbit', step: 'settings' })
     const banner = await screen.findByText(/open read-only because another BookCreator window/)
     expect(banner.closest('.step-column')).not.toBeNull()
     expect(banner).toHaveClass('read-only')
@@ -274,7 +290,7 @@ describe('Book, answers that steps hand up', () => {
 
     it('drawer is hidden by default and remembers open state', async () => {
       serve()
-      const { unmount } = render(Book, { id: 'moon-rabbit', step: 'settings' })
+      const { unmount } = renderBook({ id: 'moon-rabbit', step: 'settings' })
       const button = await screen.findByRole('button', { name: 'Activity' })
       expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
       expect(button).toHaveAttribute('aria-expanded', 'false')
@@ -284,7 +300,7 @@ describe('Book, answers that steps hand up', () => {
       expect(window.localStorage.getItem('bookcreator.activity.open')).toBe('true')
       unmount()
 
-      render(Book, { id: 'moon-rabbit', step: 'settings' }) // next visit: as it was left
+      renderBook({ id: 'moon-rabbit', step: 'settings' }) // next visit: as it was left
       expect(await screen.findByRole('complementary', { name: 'Activity' })).toBeInTheDocument()
       await userEvent.click(screen.getByRole('button', { name: 'Close activity' }))
       expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
@@ -295,7 +311,7 @@ describe('Book, answers that steps hand up', () => {
     it('the drawer sits beside the step, not over a dialog', async () => {
       serve()
       window.localStorage.setItem('bookcreator.activity.open', 'true')
-      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      renderBook({ id: 'moon-rabbit', step: 'settings' })
       const drawer = await screen.findByRole('complementary', { name: 'Activity' })
       const main = screen.getByRole('main')
       expect(main.contains(drawer)).toBe(false)
@@ -305,7 +321,7 @@ describe('Book, answers that steps hand up', () => {
     it('counts the runs that go and the runs that need the author on the header button', async () => {
       serve()
       showRuns([live, { ...live, run_id: 'r2', state: 'failed', error: 'No key' }, { ...live, run_id: 'r3', state: 'complete' }])
-      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      renderBook({ id: 'moon-rabbit', step: 'settings' })
       const button = await screen.findByRole('button', { name: /^Activity/ })
       expect(button).toHaveTextContent('2')
       expect(button).toHaveAccessibleName('Activity, 2 running or needing you')
@@ -314,14 +330,14 @@ describe('Book, answers that steps hand up', () => {
     it('has no count when there is nothing to do', async () => {
       serve()
       showRuns([{ ...live, state: 'complete' }])
-      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      renderBook({ id: 'moon-rabbit', step: 'settings' })
       expect(await screen.findByRole('button', { name: 'Activity' })).toBeInTheDocument()
     })
 
     it('the bar\'s "Show activity" opens the same drawer, on All', async () => {
       serve()
       showRuns([live, { ...live, run_id: 'r2', state: 'complete' }])
-      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      renderBook({ id: 'moon-rabbit', step: 'settings' })
       await userEvent.click(await screen.findByRole('button', { name: 'Show activity' }))
       expect(screen.getByRole('complementary', { name: 'Activity' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'true') // not the Running list
@@ -337,7 +353,7 @@ describe('Book, answers that steps hand up', () => {
         queueMicrotask(() => onEvent?.({ ...live, state: 'failed' }))
         return () => {}
       })
-      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      renderBook({ id: 'moon-rabbit', step: 'settings' })
       await screen.findByRole('button', { name: /^Activity/ })
       await new Promise((r) => setTimeout(r, 20))
       expect(screen.queryByRole('complementary', { name: 'Activity' })).toBeNull()
@@ -354,10 +370,12 @@ describe('Book, answers that steps hand up', () => {
       it('makes what the drawer covers inert, so that Tab and the screen reader do not go behind it', async () => {
         asNarrow(true)
         serve()
-        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        renderBook({ id: 'moon-rabbit', step: 'settings' })
         await userEvent.click(await screen.findByRole('button', { name: 'Activity' }))
         for (const region of covered()) expect(isInert(region)).toBe(true)
-        expect(isInert(screen.getByRole('navigation', { name: 'Book steps' }).closest('.side'))).toBe(false) // the sidebar is not covered
+        // the steps are in the app sidebar, outside the book: never covered
+        expect(screen.getByRole('navigation', { name: 'Book steps' }).closest('.workspace')).toBeNull()
+        expect(isInert(screen.getByRole('navigation', { name: 'Book steps' }).closest('aside'))).toBe(false)
         expect(isInert(screen.getByRole('complementary', { name: 'Activity' }).parentElement)).toBe(false)
         await userEvent.click(screen.getByRole('button', { name: 'Close activity' }))
         for (const region of covered()) expect(isInert(region)).toBe(false)
@@ -368,7 +386,7 @@ describe('Book, answers that steps hand up', () => {
         serve()
         showRuns([live])
         vi.mocked(api.post).mockRejectedValue(new Error('Read-only'))
-        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        renderBook({ id: 'moon-rabbit', step: 'settings' })
         await userEvent.click(await screen.findByRole('button', { name: 'Activity, 1 running or needing you' }))
         const drawer = screen.getByRole('complementary', { name: 'Activity' })
         await userEvent.click(within(drawer).getByRole('button', { name: 'Pause' }))
@@ -381,7 +399,7 @@ describe('Book, answers that steps hand up', () => {
         asNarrow(false)
         serve()
         showRuns([live])
-        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        renderBook({ id: 'moon-rabbit', step: 'settings' })
         await userEvent.click(await screen.findByRole('button', { name: 'Activity, 1 running or needing you' }))
         expect(screen.getAllByTestId('activity-notice')).toHaveLength(1)
       })
@@ -389,7 +407,7 @@ describe('Book, answers that steps hand up', () => {
       it('leaves the page alone when the drawer sits beside it', async () => {
         asNarrow(false)
         serve()
-        render(Book, { id: 'moon-rabbit', step: 'settings' })
+        renderBook({ id: 'moon-rabbit', step: 'settings' })
         await userEvent.click(await screen.findByRole('button', { name: 'Activity' }))
         for (const region of covered()) expect(isInert(region)).toBe(false)
       })
@@ -397,7 +415,7 @@ describe('Book, answers that steps hand up', () => {
 
     it('puts the header button beside the breadcrumb, not in it, and points at the drawer only while it exists', async () => {
       serve()
-      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      renderBook({ id: 'moon-rabbit', step: 'settings' })
       const button = await screen.findByRole('button', { name: 'Activity' })
       expect(screen.getByRole('navigation', { name: 'Breadcrumb' }).contains(button)).toBe(false)
       expect(button).not.toHaveAttribute('aria-controls')
@@ -409,7 +427,7 @@ describe('Book, answers that steps hand up', () => {
     it('does not take the focus when the drawer is only there because it was left open', async () => {
       serve()
       window.localStorage.setItem('bookcreator.activity.open', 'true')
-      render(Book, { id: 'moon-rabbit', step: 'settings' })
+      renderBook({ id: 'moon-rabbit', step: 'settings' })
       const drawer = await screen.findByRole('complementary', { name: 'Activity' })
       expect(drawer.contains(document.activeElement)).toBe(false)
       await userEvent.click(screen.getByRole('button', { name: 'Close activity' }))

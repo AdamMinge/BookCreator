@@ -1,10 +1,10 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import ActivityDrawer from '../components/ActivityDrawer.svelte'
   import ActivityPanel from '../components/ActivityPanel.svelte'
-  import Sidebar from '../components/Sidebar.svelte'
   import { attentionCount, OVERLAY_QUERY, readOpen, writeOpen, type FilterId } from '../lib/activity'
   import { api, ApiError } from '../lib/api'
+  import { clearBookNav, publishBookNav } from '../lib/bookNav'
   import { message } from '../lib/errors'
   import { jobRequest, watchJobs } from '../lib/jobs'
   import { navigate } from '../lib/stores'
@@ -88,6 +88,12 @@
     return () => clearTimeout(statusTimer)
   })
 
+  // The app sidebar lists this book's steps (see AppSidebar): it follows the book, the step and the statuses.
+  $effect(() => {
+    if (book) publishBookNav({ id, step: current, book, stepStatus })
+  })
+  onDestroy(() => clearBookNav(id))
+
   const books = createViewSync<BookPayload>({
     fetch: () => api.get<BookPayload>(`/books/${encodeURIComponent(id)}`),
     take: (next, how) => {
@@ -166,9 +172,6 @@
   {:else if !book}
     <main class="center"><p class="muted" role="status">Opening the book…</p></main>
   {:else}
-    <aside class="side">
-      <Sidebar bookId={id} step={current} {book} {stepStatus} />
-    </aside>
     <div class="crumbs-row" inert={covered}>
       <div class="step-column head-line" class:wide>
       <nav class="crumbs" aria-label="Breadcrumb">
@@ -292,7 +295,7 @@
     display: grid;
     --gutter: 2rem;
     --drawer-w: 26rem;
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr) auto;
     height: 100%;
     min-height: 0;
@@ -300,10 +303,10 @@
   }
   /* The activity drawer sits beside the step, the full height of the window. */
   .workspace.with-activity {
-    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--drawer-w);
+    grid-template-columns: minmax(0, 1fr) var(--drawer-w);
   }
   .drawer-slot {
-    grid-column: 3;
+    grid-column: 2;
     grid-row: 1 / span 3;
     min-height: 0;
     min-width: 0;
@@ -320,15 +323,10 @@
     background: var(--tone-attention-bg);
     color: var(--tone-attention-fg);
   }
-  .side {
-    grid-row: 1 / span 3;
-    border-right: 1px solid var(--border);
-    background: var(--surface);
-    overflow-y: auto;
-  }
   /* The breadcrumb, the step and the activity bar share one gutter and one centred column. */
   .crumbs-row {
-    grid-column: 2;
+    grid-column: 1;
+    grid-row: 1;
     /* room under the button for its focus ring (3px and 2px offset): the row clips what is outside */
     padding: 0.7rem var(--gutter) 0.4rem;
     min-width: 0;
@@ -368,6 +366,8 @@
     color: var(--text);
   }
   .main {
+    grid-column: 1;
+    grid-row: 2;
     overflow-y: auto;
     /* A classic scrollbar takes its width from the column, and the breadcrumb and the bar share it
        (they hold the same gutter), so that the three stay in line. */
@@ -382,7 +382,8 @@
     margin-bottom: 1rem;
   }
   .bottom {
-    grid-column: 2;
+    grid-column: 1;
+    grid-row: 3;
     border-top: 1px solid var(--border);
     background: var(--surface);
     padding-inline: var(--gutter);
@@ -397,10 +398,9 @@
     justify-items: center;
     align-content: center;
   }
-  /* Narrower windows: the step list keeps its names, a little narrower. */
+  /* Narrower windows: a smaller gutter. */
   @media (max-width: 1100px) {
     .workspace {
-      --sidebar-w: 190px;
       --gutter: 1.25rem;
     }
     .crumbs-row {
@@ -410,24 +410,18 @@
       padding-top: 0.75rem;
     }
   }
-  /* Too narrow for the step and the drawer side by side: the drawer covers the step, the sidebar
-     stays. (Its grid place is reset: an absolute box would keep the width of the column it left.) */
+  /* Too narrow for the step and the drawer side by side: the drawer covers the step (the app sidebar
+     stays). (Its grid place is reset: an absolute box would keep the width of the column it left.) */
   @media (max-width: 1250px) {
     .workspace.with-activity {
-      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr);
     }
     .drawer-slot {
       grid-column: auto;
       grid-row: auto;
       position: absolute;
-      inset: 0 0 0 var(--sidebar-w);
+      inset: 0;
       z-index: 5;
-    }
-  }
-  /* Very narrow: numbers only. */
-  @media (max-width: 880px) {
-    .workspace {
-      --sidebar-w: 4.25rem;
     }
   }
 </style>
