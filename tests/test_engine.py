@@ -28,7 +28,6 @@ from bookcreator.engine.models import MODELS, EngineModel
 from bookcreator.engine.runtime import EngineError, LocalEngine
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
-from bookcreator.settings.secrets import SECRET_ENV, Secrets
 
 WAIT = 10.0
 
@@ -319,8 +318,8 @@ def installed_engine(tmp_path, http, **kwargs) -> tuple[LocalEngine, Spawner]:
 
 
 def test_ensure_running_starts_serve_on_localhost_with_app_models_dir(tmp_path, http, monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-engine")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
+    monkeypatch.setenv("SOME_API_KEY", "sk-secret-engine")  # an API key in the author's shell
+    monkeypatch.setenv("other_api_key", "sk-other-secret")
     monkeypatch.setenv("OLLAMA_ORIGINS", "*")  # the author's own Ollama settings are not passed on
     engine, spawner = installed_engine(tmp_path, http)
     url = engine.ensure_running()
@@ -331,9 +330,8 @@ def test_ensure_running_starts_serve_on_localhost_with_app_models_dir(tmp_path, 
     host, port = proc.env["OLLAMA_HOST"].rsplit(":", 1)
     assert host == "127.0.0.1" and url == f"http://127.0.0.1:{port}"
     assert proc.env["OLLAMA_MODELS"] == str(tmp_path / "cache" / "engine-models")
-    for name in SECRET_ENV.values():
-        assert name not in proc.env
-    assert "sk-secret-engine" not in json.dumps(proc.env)
+    assert "SOME_API_KEY" not in proc.env and "other_api_key" not in proc.env
+    assert "sk-secret-engine" not in json.dumps(proc.env) and "sk-other" not in json.dumps(proc.env)
     assert "OLLAMA_ORIGINS" not in proc.env
     assert proc.env["OLLAMA_NO_CLOUD"] == "1"  # no cloud models: everything stays on this computer
     assert proc.env["HOME"] == str(tmp_path / "cache" / "engine" / "home")  # not the author's ~/.ollama
@@ -579,7 +577,7 @@ def test_gpu_worker_client_is_marked_local_gpu():
 def make_ctx(root: Path) -> AppContext:
     config = root / "config"
     prefs = Preferences(books_dir=str(root / "books"), cache_dir=str(root / "cache"), text_provider="anthropic")
-    return AppContext(config_dir=config, prefs=prefs, secrets=Secrets(), library=Library(config), presets_dir=config / "presets")
+    return AppContext(config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets")
 
 
 def test_context_engine_lives_in_the_cache_folder_and_stops_on_shutdown(tmp_path, http):

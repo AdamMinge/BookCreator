@@ -48,6 +48,9 @@ class StylePreset(_Model):
     palette: list[str]
     sample: str | None = None
     local: dict = Field(default_factory=dict)
+    # Extra wording an older BookCreator added for OpenAI. Nothing reads it to make a picture, but
+    # it is part of the style's fingerprint (`staleness.style_image_fields`), so it is kept as
+    # the book has it: dropping it would make every picture of a book that set it out of date.
     openai_prompt: str = ""
     version: int = 1
 
@@ -104,13 +107,44 @@ LocalSize = Annotated[int, Field(ge=512, le=1536, multiple_of=64)]  # about this
 LocalRefSize = Annotated[int, Field(ge=256, le=768, multiple_of=64)]  # 768: the 8 GB limit
 
 
+# Settings an older BookCreator wrote for its paid providers. A book or prefs file that has them
+# still loads; they are read for nothing and are gone on the next save (none is in a fingerprint).
+RETIRED_GENERATION_FIELDS = (
+    "openai_model",
+    "openai_quality",
+    "share_photos_with_openai",  # a book-wide switch from before photos were decided per subject
+)
+
+
+def local_story_model(value: Any) -> str | None:
+    """A book's or the prefs' own `text_model`, kept only when it names a story model of the
+    engine; an older free-text name (a model of the author's own Ollama) gives None, the story
+    model chosen in Settings. Whether it is installed is decided when the text is written."""
+    from bookcreator.engine.models import is_story_model
+
+    return value if is_story_model(value) else None
+
+
+def migrate_generation(data: Any) -> Any:
+    """Old generation settings as they load today: every story is written locally and every
+    picture is made locally, whatever provider an older book or prefs file names."""
+    if not isinstance(data, dict):
+        return data
+    data = {k: v for k, v in data.items() if k not in RETIRED_GENERATION_FIELDS}
+    data["text_provider"] = "local"
+    if "image_provider" in data:
+        data["image_provider"] = "local"
+    if "text_model" in data:
+        data["text_model"] = local_story_model(data["text_model"])
+    return data
+
+
 class GenerationSettings(_Model):
-    text_provider: str
-    text_model: str | None = None
-    image_provider: Literal["openai", "local"]
-    openai_model: str
-    openai_quality: Literal["low", "medium", "high"] = "medium"
-    local_engine: str
+    # Always "local" (the app's story model and picture engine); older values load as "local".
+    text_provider: Literal["local"] = "local"
+    text_model: str | None = None  # a story model of the engine; None: the one chosen in Settings
+    image_provider: Literal["local"] = "local"
+    local_engine: str = ""
     # Local engine only: how long each picture takes, and how much detail it gets. "custom" uses
     # the three values below; the named presets have their own (`images.local.QUALITY_PRESETS`).
     local_quality: LocalQuality = "balanced"
@@ -124,12 +158,8 @@ class GenerationSettings(_Model):
 
     @model_validator(mode="before")
     @classmethod
-    def _drop_retired_settings(cls, data: Any) -> Any:
-        # Photo sharing is decided per character (`Character.use_photos_with_openai`). Books
-        # saved while a book-wide switch existed still open; the switch is simply ignored.
-        if isinstance(data, dict) and "share_photos_with_openai" in data:
-            data = {k: v for k, v in data.items() if k != "share_photos_with_openai"}
-        return data
+    def _migrate(cls, data: Any) -> Any:
+        return migrate_generation(data)
 
 
 class Character(_Model):
@@ -147,6 +177,8 @@ class Character(_Model):
     outfits: dict[str, str] = Field(default_factory=lambda: {"everyday": ""})
     default_outfit: str = "everyday"
     photos: list[str] = Field(default_factory=list)
+    # Whether an older BookCreator could send the photos to OpenAI. Read only by staleness, for
+    # pictures OpenAI made (`staleness.photo_paths_used`); never set by this version.
     use_photos_with_openai: bool = False
 
     @model_validator(mode="after")
@@ -166,7 +198,7 @@ class Place(_Model):
     kind: Literal["place", "thing"] = "place"
     description: str = ""
     photos: list[str] = Field(default_factory=list)
-    use_photos_with_openai: bool = False
+    use_photos_with_openai: bool = False  # read only by staleness, as for a `Character`
 
 
 class StoryInputs(_Model):
@@ -377,6 +409,12 @@ class Candidate(_Model):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+# The image provider a picture or a set of references was made under, as a book recorded it:
+# "local", or "openai" in a book made before BookCreator was local only. Staleness reads it (the
+# photos of a subject shaped OpenAI's pictures only with its consent); nothing new writes "openai".
+RecordedProvider = Literal["openai", "local"]
+
+
 class ReferenceSet(_Model):
     """An approved set of reference images. `fingerprint` is the hash of the character inputs they
     were made from; `inputs` keeps one hash per input, so the UI can say what changed since."""
@@ -389,7 +427,7 @@ class ReferenceSet(_Model):
     # The image provider the references were made under. It decides whether the character's
     # photos shaped them, so a later switch of provider does not make them stale. None for a
     # book saved before it was kept (staleness then looks at the chosen design).
-    provider: Literal["openai", "local"] | None = None
+    provider: RecordedProvider | None = None
 
 
 class Accepted(_Model):

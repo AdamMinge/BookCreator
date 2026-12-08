@@ -32,8 +32,9 @@ from bookcreator.services.subjects import free_id
 MAX_PACKAGE_BYTES = 50 * 1024 * 1024  # all entries together, uncompressed
 PACKAGE_VERSION = 1
 
-# What a package says about a character: no photos and no photo opt-in (those stay in their book).
-PACKAGE_CHARACTER_FIELDS = frozenset(CHARACTER_FIELDS) - {"use_photos_with_openai"} | {"id"}
+# What a package says about a character: what its card edits, and no photos (they stay in their
+# book).
+PACKAGE_CHARACTER_FIELDS = frozenset(CHARACTER_FIELDS) | {"id"}
 PACKAGE_ENTRIES = ("character.json", *(f"references/{role}.png" for role in REFERENCE_ROLES))
 _PACKAGE_TOO_BIG = "The package is more than 50 MB when unpacked, so it was not imported."
 _NOT_A_PACKAGE = "That file is not a BookCreator character package."
@@ -64,7 +65,7 @@ def export_character(book: OpenBook, character_id: str, dest: Path) -> None:
         entries[f"references/{role}.png"] = data
     description = {
         "version": PACKAGE_VERSION,
-        "character": character.model_dump(mode="json", exclude={"photos", "use_photos_with_openai"}),
+        "character": character.model_dump(mode="json", include=set(PACKAGE_CHARACTER_FIELDS)),
         "style_id": store.spec.style.id,
     }
     entries = {
@@ -206,7 +207,7 @@ def import_character(book: OpenBook, src: Path) -> str:
         data = entries[f"references/{role}.png"]
         _, pixels = photos.decode_image(data, f"The {role} picture", ("PNG", "JPEG"))
         # Every picture is encoded again as a plain PNG, so nothing a stranger put in the file
-        # (text chunks, EXIF, a trailer) reaches the book or, later, OpenAI.
+        # (text chunks, EXIF, a trailer) reaches the book.
         images[role] = photos.clean_encode(pixels, "PNG")
 
     with book.write_lock:
@@ -218,13 +219,14 @@ def import_character(book: OpenBook, src: Path) -> str:
         spec.characters.append(new)
         store.save_spec(spec)
         try:
-            inputs = reference_input_parts(store, new.id)
-            approved_for = reference_inputs_fingerprint(store, new.id)
+            provider = store.spec.generation.image_provider  # approved now, as a new design is
+            inputs = reference_input_parts(store, new.id, provider)
+            approved_for = reference_inputs_fingerprint(store, new.id, provider)
             if style_id != store.spec.style.id:
                 inputs["style"] = fingerprint({"imported_from_style": style_id})
                 approved_for = fingerprint(inputs)
             store.add_reference_set(
-                new.id, images, approved_for, inputs, provider=store.spec.generation.image_provider
+                new.id, images, approved_for, inputs, provider=provider
             )
         except BaseException:
             spec.characters.pop()

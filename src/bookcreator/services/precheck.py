@@ -2,7 +2,7 @@
 
 A request the engine cannot honor (too many references, a kind of character it cannot draw, a
 reference that went missing) fails here, naming what it was for, and nothing is started. So a
-batch never makes half its pictures and then fails, and no run is paid for in part by mistake.
+batch never makes half its pictures and then fails.
 """
 
 from __future__ import annotations

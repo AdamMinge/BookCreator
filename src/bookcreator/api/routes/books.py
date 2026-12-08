@@ -114,7 +114,6 @@ def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[s
                 body.format_id,
                 body.style_id,
                 ctx.presets_dir,
-                secrets=ctx.secrets,
                 id=book_id,
                 **overrides,
             )

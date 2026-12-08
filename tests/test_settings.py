@@ -1,10 +1,6 @@
 import os
 import shutil
 
-import keyring
-import keyring.backend
-import keyring.backends.fail
-import keyring.errors
 import pytest
 import yaml
 
@@ -13,82 +9,23 @@ from bookcreator.core.store import LOCK_FILE, BookError, BookStore
 from bookcreator.presets.loader import list_styles, save_user_style
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, load_prefs, new_book_spec, save_prefs
-from bookcreator.settings.secrets import SECRET_ENV, SecretInfo, Secrets, SecretStoreUnavailable
-from bookcreator.text.base import TextError
-
-SECRET = "sk-secret-1234"
-
-
-class MemoryKeyring(keyring.backend.KeyringBackend):
-    priority = 1
-
-    def __init__(self):
-        self.items: dict[tuple[str, str], str] = {}
-
-    def get_password(self, service, username):
-        return self.items.get((service, username))
-
-    def set_password(self, service, username, password):
-        self.items[(service, username)] = password
-
-    def delete_password(self, service, username):
-        try:
-            del self.items[(service, username)]
-        except KeyError:
-            raise keyring.errors.PasswordDeleteError("not found") from None
-
-
-@pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
-    for var in SECRET_ENV.values():
-        monkeypatch.delenv(var, raising=False)
-
-
-@pytest.fixture
-def memory_keyring():
-    previous = keyring.get_keyring()
-    backend = MemoryKeyring()
-    keyring.set_keyring(backend)
-    yield backend
-    keyring.set_keyring(previous)
-
-
-@pytest.fixture
-def no_keyring():
-    previous = keyring.get_keyring()
-    keyring.set_keyring(keyring.backends.fail.Keyring())
-    yield
-    keyring.set_keyring(previous)
-
-
-def all_text(directory) -> str:
-    return "".join(
-        p.read_bytes().decode("utf-8", "replace") for p in directory.rglob("*") if p.is_file()
-    )
 
 
 # ------------------------------------------------------------------------ prefs
 
 
-def test_prefs_roundtrip_and_no_secrets_in_file(tmp_path, memory_keyring):
+def test_prefs_roundtrip(tmp_path):
     config = tmp_path / "config"
     assert load_prefs(config).design_versions == 3  # nothing on disk yet: defaults
     prefs = load_prefs(config).model_copy(update={"illustration_versions": 5, "pilot_count": 2})
     save_prefs(config, prefs)
     assert load_prefs(config) == prefs
-
-    secrets = Secrets()
-    info = secrets.set("openai_api_key", SECRET, persist=True)
-    assert info == SecretInfo(source="keyring", hint=SECRET[-4:])
-    assert memory_keyring.items[("bookcreator", "openai_api_key")] == SECRET
     assert (config / "prefs.yaml").is_file()
-    assert SECRET not in all_text(config)
-    assert SECRET not in repr(info) and SECRET not in repr(secrets)
 
 
 def test_prefs_defaults_and_validation(tmp_path):
     prefs = Preferences()
-    assert prefs.image_provider == "openai"
+    assert (prefs.text_provider, prefs.image_provider) == ("local", "local")
     assert prefs.default_style == "anime-film"
     assert prefs.books_dir.endswith(os.path.join("Documents", "BookCreator"))
     with pytest.raises(ValueError):
@@ -99,80 +36,6 @@ def test_prefs_defaults_and_validation(tmp_path):
     (config / "prefs.yaml").write_text("design_versions: [oops\n")
     assert load_prefs(config) == Preferences()
     assert (config / "prefs.yaml.corrupt").exists()
-
-
-# ---------------------------------------------------------------------- secrets
-
-
-def test_env_wins_and_is_labeled(monkeypatch, memory_keyring):
-    secrets = Secrets()
-    secrets.set("openai_api_key", "sk-from-keyring-0000", persist=True)
-    assert secrets.info("openai_api_key").source == "keyring"
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env-ABCD")
-    info = secrets.info("openai_api_key")
-    assert info == SecretInfo(source="env", hint="ABCD")
-    assert secrets.get("openai_api_key") == "sk-from-env-ABCD"
-    monkeypatch.delenv("OPENAI_API_KEY")
-    assert secrets.get("openai_api_key") == "sk-from-keyring-0000"
-
-
-def test_keyring_beats_session(memory_keyring):
-    secrets = Secrets()
-    secrets.set("anthropic_api_key", "session-key-aaaa", persist=False)
-    assert secrets.info("anthropic_api_key").source == "session"
-    memory_keyring.items[("bookcreator", "anthropic_api_key")] = "stored-key-bbbb"
-    assert secrets.info("anthropic_api_key") == SecretInfo(source="keyring", hint="bbbb")
-
-
-def test_no_keyring_offers_session(tmp_path, no_keyring, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    secrets = Secrets()
-    assert secrets.keyring_available() is False
-    with pytest.raises(SecretStoreUnavailable) as excinfo:
-        secrets.set("openai_api_key", SECRET, persist=True)
-    assert SECRET not in str(excinfo.value)
-    assert secrets.get("openai_api_key") is None
-
-    info = secrets.set("openai_api_key", SECRET, persist=False)
-    assert info == SecretInfo(source="session", hint=SECRET[-4:])
-    assert secrets.get("openai_api_key") == SECRET
-    assert list(tmp_path.iterdir()) == []  # nothing written to disk
-
-    secrets.delete("openai_api_key")
-    assert secrets.get("openai_api_key") is None
-    assert secrets.info("openai_api_key") is None
-
-
-def test_keyring_errors_do_not_leak_the_key(memory_keyring, monkeypatch):
-    def boom(*args):
-        raise keyring.errors.KeyringError(f"cannot store {args[-1]}")
-
-    monkeypatch.setattr(memory_keyring, "set_password", boom)
-    with pytest.raises(SecretStoreUnavailable) as excinfo:
-        Secrets().set("openai_api_key", SECRET, persist=True)
-    assert SECRET not in str(excinfo.value)
-    assert SECRET not in repr(excinfo.value)
-
-    monkeypatch.setattr(memory_keyring, "get_password", boom)
-    assert Secrets().get("openai_api_key") is None  # a broken keyring reads as "not set"
-
-
-def test_delete_removes_stored_key_and_unknown_names_fail(memory_keyring):
-    secrets = Secrets()
-    secrets.set("openai_api_key", SECRET, persist=True)
-    secrets.delete("openai_api_key")
-    secrets.delete("openai_api_key")  # deleting twice is fine
-    assert secrets.get("openai_api_key") is None
-    assert memory_keyring.items == {}
-    with pytest.raises(ValueError):
-        secrets.get("nope")
-    with pytest.raises(ValueError):
-        secrets.set("openai_api_key", "  ", persist=False)
-
-
-def test_short_keys_are_not_echoed_as_hints(memory_keyring):
-    info = Secrets().set("openai_api_key", "abcd", persist=False)
-    assert info.hint == ""
 
 
 # ------------------------------------------------------------------- new books
@@ -198,7 +61,7 @@ def test_new_book_snapshots_presets(tmp_path):
 
 
 def test_new_book_overrides_and_errors(tmp_path):
-    prefs = Preferences(text_provider="anthropic", image_provider="local", local_engine="sdxl")
+    prefs = Preferences(local_engine="sdxl")
     user = tmp_path / "user"
     spec = new_book_spec(
         prefs,
@@ -215,7 +78,7 @@ def test_new_book_overrides_and_errors(tmp_path):
     assert spec.generation.illustration_versions == 2
     assert spec.generation.image_provider == "local"
     assert spec.generation.local_engine == "sdxl"
-    assert spec.generation.text_provider == "anthropic"
+    assert spec.generation.text_provider == "local"
     with pytest.raises(BookError):
         new_book_spec(prefs, "T", "no-such-format", "storybook", user)
     with pytest.raises(BookError):
@@ -230,11 +93,11 @@ def test_global_change_does_not_change_existing_book(tmp_path):
     prefs = Preferences(illustration_versions=3)
     spec = new_book_spec(prefs, "Book", "square-picture-book", "anime-film", user)
     with BookStore.create(tmp_path / "book", spec) as store:
-        prefs = prefs.model_copy(update={"illustration_versions": 7, "openai_quality": "high"})
+        prefs = prefs.model_copy(update={"illustration_versions": 7, "local_quality": "best"})
         save_prefs(tmp_path / "config", prefs)
         store.reload()
         assert store.spec.generation.illustration_versions == 3
-        assert store.spec.generation.openai_quality == "medium"
+        assert store.spec.generation.local_quality == "balanced"
     with BookStore.open(tmp_path / "book") as again:
         assert again.spec.generation == GenerationSettings.model_validate(
             spec.generation.model_dump()
@@ -409,7 +272,6 @@ def test_library_shows_the_chosen_cover(tmp_path, make_book):
 def test_default_context_reads_but_does_not_write(tmp_path):
     from bookcreator.context import AppContext, default_context
     from bookcreator.images.base import GenerationError
-    from bookcreator.images.openai import OpenAIImageProvider
 
     config = tmp_path / "config"
     ctx = default_context(config)
@@ -418,59 +280,25 @@ def test_default_context_reads_but_does_not_write(tmp_path):
     assert ctx.presets_dir == config / "presets"
     assert ctx.open_books == {}
     assert not config.exists()
-    spec = new_book_spec(
-        ctx.prefs, "T", "square-picture-book", "anime-film", ctx.presets_dir,
-        generation={"text_provider": "anthropic"},
-    )
-
-    class NoKeys:
-        def get(self, name):
-            return None
-
-    with pytest.raises(TextError, match="Anthropic"):
-        ctx.text_factory(spec, NoKeys())  # the real factory: no key, so it says so
-
-    class Keys:
-        def get(self, name):
-            return "sk-test-key-123456" if name == "openai_api_key" else None
-
-    with pytest.raises(GenerationError, match="OpenAI API key") as info:
-        ctx.image_factory(spec, NoKeys())
-    assert info.value.kind == "auth"
-    provider = ctx.image_factory(spec, Keys())
-    assert isinstance(provider, OpenAIImageProvider)
-    assert (provider.model, provider.quality) == (spec.generation.openai_model, spec.generation.openai_quality)
-    assert "sk-test" not in repr(provider)
-    local = spec.model_copy(deep=True)
-    local.generation.image_provider = "local"
+    assert ctx.text_factory == ctx.default_text_backend  # the story model of the app's engine
+    spec = new_book_spec(ctx.prefs, "T", "square-picture-book", "anime-film", ctx.presets_dir)
     ctx.prefs = ctx.prefs.model_copy(update={"cache_dir": str(tmp_path / "cache")})  # no model there
     with pytest.raises(GenerationError, match="local image engine is not ready") as info:
-        ctx.image_factory(local, Keys())  # never OpenAI for a local book
+        ctx.image_factory(spec)  # the local engine, the only one there is
     assert info.value.kind == "invalid"
     assert default_context(config).open_books is not ctx.open_books
 
 
-def test_new_books_write_their_stories_with_the_local_story_model(tmp_path, monkeypatch):
-    class Keys:
-        def __init__(self, **keys):
-            self.keys = keys
-
-        def get(self, name):
-            return self.keys.get(name)
-
-    monkeypatch.setattr("shutil.which", lambda name: "/bin/codex")
+def test_new_books_write_their_stories_with_the_local_story_model(tmp_path):
     args = ("T", "square-picture-book", "anime-film", tmp_path)
 
-    def provider(secrets, prefs=None):
-        return new_book_spec(prefs or Preferences(), *args, secrets=secrets).generation.text_provider
+    def provider(prefs=None):
+        return new_book_spec(prefs or Preferences(), *args).generation.text_provider
 
     assert Preferences().text_provider == "local"
-    # keys or a Codex CLI no longer pick a paid provider for a new book
-    assert provider(Keys(openai_api_key="k", anthropic_api_key="k")) == "local"
-    assert provider(Keys()) == "local"
-    assert provider(Keys(), Preferences(text_provider=None)) == "local"  # an old prefs file's null
-    # an old preference for another provider is kept until those providers are removed
-    assert provider(Keys(openai_api_key="k"), Preferences(text_provider="ollama")) == "ollama"
+    assert provider() == "local"
+    assert provider(Preferences(text_provider=None)) == "local"  # an old prefs file's null
+    assert provider(Preferences(text_provider="ollama")) == "local"  # an old preference: local too
 
 
 def test_the_story_model_pref_defaults_to_the_recommended_model_and_old_files_load(tmp_path):
@@ -481,9 +309,34 @@ def test_the_story_model_pref_defaults_to_the_recommended_model_and_old_files_lo
     config.mkdir()
     (config / "prefs.yaml").write_text("text_provider: anthropic\ntext_model: null\n", encoding="utf-8")
     old = load_prefs(config)
-    assert (old.text_provider, old.story_model) == ("anthropic", "qwen3.5:9b")
+    assert (old.text_provider, old.story_model) == ("local", "qwen3.5:9b")
     save_prefs(config, old.model_copy(update={"story_model": "qwen3.5:9b"}))
     assert load_prefs(config).story_model == "qwen3.5:9b"
+
+
+def test_an_old_prefs_file_with_paid_providers_loads_as_local(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    old = {
+        "text_provider": "anthropic",
+        "text_model": "claude-sonnet-4-5",
+        "image_provider": "openai",
+        "openai_model": "gpt-image-1",
+        "openai_quality": "high",
+        "openai_concurrency": 4,
+        "illustration_versions": 5,
+    }
+    (config / "prefs.yaml").write_text(yaml.safe_dump(old), encoding="utf-8")
+    prefs = load_prefs(config)
+    assert not (config / "prefs.yaml.corrupt").exists()  # not damaged: it loads
+    assert (prefs.text_provider, prefs.image_provider, prefs.text_model) == ("local", "local", None)
+    assert prefs.illustration_versions == 5  # the rest is kept
+    save_prefs(config, prefs)
+    saved = yaml.safe_load((config / "prefs.yaml").read_text(encoding="utf-8"))
+    assert not [key for key in saved if "openai" in key or "anthropic" in key or "codex" in key]
+    assert (saved["text_provider"], saved["image_provider"]) == ("local", "local")
+    for provider in ("openai", "codex", "ollama", None):
+        assert Preferences(text_provider=provider).text_provider == "local"
 
 
 def test_check_pictures_pref_defaults_true_and_round_trips(tmp_path):

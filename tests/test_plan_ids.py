@@ -148,10 +148,10 @@ def llm():
 def ctx(tmp_path, llm):
     config = tmp_path / "config"
     prefs = Preferences(text_provider="anthropic", books_dir=str(tmp_path / "books"),
-                        cache_dir=str(tmp_path / "cache"), openai_concurrency=1)
-    ctx = AppContext(config_dir=config, prefs=prefs, secrets=None, library=Library(config),
+                        cache_dir=str(tmp_path / "cache"))
+    ctx = AppContext(config_dir=config, prefs=prefs, library=Library(config),
                      presets_dir=config / "presets")
-    ctx.text_factory = lambda spec, secrets: llm
+    ctx.text_factory = lambda spec: llm
     yield ctx
     ctx.shutdown()
 

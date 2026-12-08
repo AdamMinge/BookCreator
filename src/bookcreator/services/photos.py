@@ -1,7 +1,7 @@
 """Photos of a book's subjects, and the decoding and clean re-encoding of untrusted pictures.
 
-A photo of a family member carries a camera's EXIF (where, when, who). Neither the book nor
-OpenAI gets it: the picture is decoded, turned upright, encoded again with nothing else in it,
+A photo of a family member carries a camera's EXIF (where, when, who). The book never gets it:
+the picture is decoded, turned upright, encoded again with nothing else in it,
 and stored under a neutral name (the original file name can hold a name too).
 
 Decoding a picture can take a while (up to 40 megapixels, 25 MB of file), so it is never done

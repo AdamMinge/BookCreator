@@ -17,11 +17,10 @@ ErrorKind = Literal["auth", "invalid", "transient", "unknown"]
 
 
 class GenerationError(Exception):
-    """An image could not be made. `message` is for the user and never holds an API key.
+    """An image could not be made. `message` is for the user.
 
-    kind: "auth" (key refused), "invalid" (this request cannot work as it is), "transient"
-    (safe to retry), "unknown" (the request may have been charged or completed; do not retry
-    automatically).
+    kind: "auth" (access refused), "invalid" (this request cannot work as it is), "transient"
+    (safe to retry), "unknown" (the request may have completed; do not retry automatically).
     """
 
     def __init__(self, message: str, kind: ErrorKind = "unknown") -> None:
@@ -89,7 +88,7 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _openai_scene_roles() -> dict[str, tuple[str, ...]]:
+def _default_scene_roles() -> dict[str, tuple[str, ...]]:
     return {"character": ("face", "body", "three_quarter"), "item": ("canonical",)}
 
 
@@ -100,14 +99,15 @@ class Capabilities:
     `scene_roles` says which approved reference images of each kind of subject go into a scene
     ("character": a character's views; "item": a place or a thing's one design). `light_roles` is
     the shorter set of a character's views for a picture that asks for light references. The
-    defaults are OpenAI's, so a provider that does not care (a test's fake) gets them.
+    defaults are every view of a character and a place's one design, so a provider that does not
+    care (a test's fake) gets them.
     """
 
     max_references: int
     kinds: set[str]
     sizes: list[tuple[int, int]] | None
     seeds: bool
-    scene_roles: dict[str, tuple[str, ...]] = field(default_factory=_openai_scene_roles)
+    scene_roles: dict[str, tuple[str, ...]] = field(default_factory=_default_scene_roles)
     light_roles: tuple[str, ...] = ("body",)
 
     def check(self, request: ImageRequest, kinds: list[str]) -> None:

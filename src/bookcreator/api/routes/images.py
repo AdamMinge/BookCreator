@@ -107,7 +107,7 @@ def read_illustrations(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict
 
 @router.post("/books/{book_id}/illustrations/estimate")
 def estimate(book_id: str, body: EstimateBody, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    """What a batch would cost: the same count `generate` submits (nothing is started)."""
+    """What a batch would make: the same count `generate` submits (nothing is started)."""
     book = get_book(ctx, book_id)
     with service_errors():
         if body.scope == "pilot":

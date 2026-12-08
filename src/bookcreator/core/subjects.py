@@ -38,7 +38,7 @@ class Subject(Protocol):
     @property
     def photos(self) -> list[str]: ...
     @property
-    def use_photos_with_openai(self) -> bool: ...
+    def use_photos_with_openai(self) -> bool: ...  # read by staleness only, for old pictures
 
 
 class NotFound(Exception):

@@ -1,4 +1,4 @@
-"""Fake text and image providers for walking through the whole app without keys, GPU or cost.
+"""Fake text and image providers for walking through the whole app without the GPU or downloads.
 
 DEVELOPMENT ONLY. The test-mode switch (`context.FAKE_PROVIDERS_ENV` set to `1`, read in `bookcreator.context.default_context`
 and nowhere else) makes the app use these instead of the real providers, and the UI shows a
@@ -18,7 +18,6 @@ from typing import Any
 
 from bookcreator.core.models import BookSpec
 from bookcreator.images.checker import CastEntry, CheckResult
-from bookcreator.settings.secrets import Secrets
 from bookcreator.testing.fakes import VaryingImageProvider
 
 
@@ -172,11 +171,11 @@ class FakeStoryLLM:
 _images = VaryingImageProvider()
 
 
-def fake_text_backend(spec: BookSpec, secrets: Secrets) -> FakeStoryLLM:
+def fake_text_backend(spec: BookSpec) -> FakeStoryLLM:
     return FakeStoryLLM()
 
 
-def fake_image_provider(spec: BookSpec, secrets: Secrets) -> Any:
+def fake_image_provider(spec: BookSpec) -> Any:
     return _images
 
 

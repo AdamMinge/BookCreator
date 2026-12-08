@@ -26,7 +26,6 @@ from bookcreator.api.server import create_app
 from bookcreator.context import AppContext, use_fake_providers
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
-from bookcreator.settings.secrets import Secrets
 from bookcreator.testing.fake_providers import CHECK_ANSWERS_FILE, FakeStoryLLM, fake_checker
 from bookcreator.testing.fakes import VaryingImageProvider
 from bookcreator.text import base as text_run
@@ -101,15 +100,14 @@ def build_context(data_dir: Path) -> AppContext:
     ctx = AppContext(
         config_dir=config,
         prefs=prefs,
-        secrets=Secrets(),
         library=Library(config),
         presets_dir=config / "presets",
     )
     use_fake_providers(ctx)
     images = DelayedImageProvider(data_dir / IMAGE_DELAY_FILE)
-    ctx.text_factory = lambda spec, secrets: DelayedStoryLLM(data_dir / TEXT_DELAY_FILE)
+    ctx.text_factory = lambda spec: DelayedStoryLLM(data_dir / TEXT_DELAY_FILE)
     ctx.local_text_needs_engine = False  # the fake writer needs no engine (installed or not)
-    ctx.image_factory = lambda spec, secrets: images
+    ctx.image_factory = lambda spec: images
     checker = fake_checker(answers_file=data_dir / CHECK_ANSWERS_FILE)
     ctx.checker_factory = lambda: checker
     return ctx

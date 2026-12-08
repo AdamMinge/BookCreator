@@ -1,4 +1,3 @@
-import base64
 import io
 import json
 import re
@@ -7,7 +6,6 @@ import sys
 import time
 from pathlib import Path
 
-import httpx
 import pytest
 from PIL import Image
 
@@ -30,10 +28,9 @@ from bookcreator.core.staleness import (
     reference_inputs_fingerprint,
 )
 from bookcreator.core.store import BookError, BookStore, sha256_file
-from bookcreator.images.base import GenerationError, ImageRequest, Reference
+from bookcreator.images.base import Capabilities, GenerationError, ImageRequest, Reference
 from bookcreator.images.fake import FakeImageProvider
 from bookcreator.images.local import local_capabilities
-from bookcreator.images.openai import OpenAIImageProvider
 from bookcreator.images.prompts import (
     NO_TEXT,
     aspect_size,
@@ -47,8 +44,8 @@ from bookcreator.images.prompts import (
 )
 from bookcreator.presets.loader import list_formats, list_styles
 
-KEY = "sk-proj-SECRETKEY1234567890"
-OPENAI_CAPS = OpenAIImageProvider.capabilities
+# An engine that takes many references, with every view of a character in a scene (the defaults).
+MANY = Capabilities(16, {"human", "animal", "other"}, None, False)
 
 
 # ---------------------------------------------------------------------- helpers
@@ -58,22 +55,6 @@ def png_bytes(color="red", size=(8, 6), fmt="PNG") -> bytes:
     out = io.BytesIO()
     Image.new("RGB", size, color).save(out, fmt)
     return out.getvalue()
-
-
-def ok_response(png=None, **extra) -> httpx.Response:
-    body = {"data": [{"b64_json": base64.b64encode(png or png_bytes()).decode()}], **extra}
-    return httpx.Response(200, json=body, headers={"x-request-id": "req_123"})
-
-
-def provider_with(handler, **kwargs) -> tuple[OpenAIImageProvider, list[httpx.Request]]:
-    seen: list[httpx.Request] = []
-
-    def record(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return handler(request)
-
-    client = httpx.Client(transport=httpx.MockTransport(record))
-    return OpenAIImageProvider(KEY, "gpt-image-test", "medium", client=client, **kwargs), seen
 
 
 def text_request(**overrides) -> ImageRequest:
@@ -93,215 +74,9 @@ def ref_files(tmp_path, names=("a.png", "b.png", "c.png")) -> list[Reference]:
     return refs
 
 
-# ------------------------------------------------------------------- OpenAI wire
-
-
-def test_text_only_uses_generations_json():
-    provider, seen = provider_with(lambda r: ok_response(usage={"total_tokens": 7}))
-    result = provider.generate(text_request())
-    assert len(seen) == 1 and seen[0].url == "https://api.openai.com/v1/images/generations"
-    assert seen[0].headers["authorization"] == f"Bearer {KEY}"
-    assert seen[0].headers["content-type"] == "application/json"
-    body = json.loads(seen[0].content)
-    assert body == {
-        "model": "gpt-image-test",
-        "prompt": "a cat on a roof",
-        "size": "1536x1024",
-        "quality": "medium",
-        "n": 1,
-    }  # no response_format: GPT Image models always return b64_json
-    assert (result.width, result.height) == (8, 6)
-    assert Image.open(io.BytesIO(result.png)).size == (8, 6)
-    assert result.request_id == "req_123" and result.usage == {"total_tokens": 7}
-    assert result.provider == "openai" and result.model == "gpt-image-test"
-    assert result.settings["endpoint"] == "generations" and result.seed is None
-
-
-def test_references_use_edits_multipart_in_order(tmp_path):
-    refs = ref_files(tmp_path, ("first.png", "second.png", "third.png"))
-    provider, seen = provider_with(lambda r: ok_response())
-    provider.generate(text_request(references=refs, options={"kinds": ["human"]}))
-    request = seen[0]
-    assert request.url == "https://api.openai.com/v1/images/edits"
-    assert request.headers["content-type"].startswith("multipart/form-data")
-    body = request.content
-    parts = re.findall(rb'name="image\[\]"; filename="([^"]+)"', body)
-    assert parts == [b"first.png", b"second.png", b"third.png"]
-    # the bytes of each part are the reference file, in the same order
-    positions = [body.index(Path(r.path).read_bytes()) for r in refs]
-    assert positions == sorted(positions)
-    for name, value in (("model", "gpt-image-test"), ("size", "1536x1024"), ("n", "1"),
-                        ("quality", "medium"), ("prompt", "a cat on a roof")):  # fmt: skip
-        assert re.search(rb'name="%s"\r\n\r\n%s\r\n' % (name.encode(), value.encode()), body)
-    assert b"response_format" not in body
-
-
-def test_unsupported_reference_format_is_converted_to_png(tmp_path):
-    path = tmp_path / "photo.bmp"
-    path.write_bytes(png_bytes(fmt="BMP"))
-    ref = Reference(str(path), sha256_file(path), "max", "photo")
-    provider, seen = provider_with(lambda r: ok_response())
-    provider.generate(text_request(references=[ref]))
-    assert b'filename="photo.png"' in seen[0].content and b"Content-Type: image/png" in seen[0].content
-
-
-@pytest.mark.parametrize(
-    ("status", "kind"),
-    [(401, "auth"), (403, "auth"), (400, "invalid"), (404, "invalid"), (429, "transient"),
-     (500, "unknown"), (503, "unknown")],
-)  # fmt: skip
-def test_status_mapping(status, kind):
-    def respond(request):
-        return httpx.Response(status, json={"error": {"message": f"nope for {KEY}"}})
-
-    provider, _ = provider_with(respond)
-    with pytest.raises(GenerationError) as info:
-        provider.generate(text_request())
-    assert info.value.kind == kind
-    assert KEY not in str(info.value) and "sk-" not in str(info.value)
-    assert str(status) in str(info.value)
-
-
-@pytest.mark.parametrize("code", ["insufficient_quota", "billing_hard_limit_reached"])
-def test_no_quota_429_stops_instead_of_retrying(code):
-    def respond(request):
-        body = {"error": {"message": f"You exceeded your quota ({KEY})", "type": code, "code": code}}
-        return httpx.Response(429, json=body)
-
-    provider, _ = provider_with(respond)
-    with pytest.raises(GenerationError) as info:
-        provider.generate(text_request())
-    assert info.value.kind == "auth"  # not retryable: it stops the run
-    assert info.value.message.startswith("Your OpenAI account has no remaining quota")
-    assert KEY not in info.value.message
-
-
-def test_ordinary_rate_limit_429_stays_transient():
-    def respond(request):
-        body = {"error": {"message": "Rate limit reached", "type": "requests", "code": "rate_limit_exceeded"}}
-        return httpx.Response(429, json=body)
-
-    provider, _ = provider_with(respond)
-    with pytest.raises(GenerationError) as info:
-        provider.generate(text_request())
-    assert info.value.kind == "transient"
-
-
-def test_read_timeout_is_unknown_and_connect_error_is_transient():
-    def timeout(request):
-        raise httpx.ReadTimeout("slow", request=request)
-
-    def refused(request):
-        raise httpx.ConnectError("refused", request=request)
-
-    def broken(request):
-        raise httpx.RemoteProtocolError("closed mid-answer", request=request)
-
-    for handler, kind in ((timeout, "unknown"), (refused, "transient"), (broken, "unknown")):
-        provider, _ = provider_with(handler)
-        with pytest.raises(GenerationError) as info:
-            provider.generate(text_request())
-        assert info.value.kind == kind
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        httpx.Response(200, json={"data": [{"b64_json": "!!not base64!!"}]}),
-        httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(b"not a png").decode()}]}),
-        httpx.Response(200, json={"data": []}),
-        httpx.Response(200, json={"oops": 1}),
-        httpx.Response(200, content=b"<html>"),
-    ],
-)
-def test_invalid_b64_is_unknown_not_crash(response):
-    provider, _ = provider_with(lambda r: response)
-    with pytest.raises(GenerationError) as info:
-        provider.generate(text_request())
-    assert info.value.kind == "unknown"
-
-
-def test_too_many_references_rejected_before_send():
-    def never(request):
-        raise AssertionError("the transport must not be called")
-
-    provider, _ = provider_with(never)
-    refs = [Reference(f"/nowhere/{i}.png", "0" * 64, f"c{i // 3}", "face") for i in range(17)]
-    with pytest.raises(GenerationError) as info:
-        provider.generate(text_request(references=refs))
-    assert info.value.kind == "invalid" and "17" in str(info.value) and "16" in str(info.value)
-
-
-def test_missing_or_changed_reference_rejected_before_send(tmp_path):
-    def never(request):
-        raise AssertionError("the transport must not be called")
-
-    provider, _ = provider_with(never)
-    refs = ref_files(tmp_path)
-    Path(refs[1].path).write_bytes(png_bytes(color="blue"))  # changed after approval
-    with pytest.raises(GenerationError, match="changed after it was approved") as info:
-        provider.generate(text_request(references=refs))
-    assert info.value.kind == "invalid" and "char1" in str(info.value)
-    Path(refs[1].path).unlink()
-    with pytest.raises(GenerationError, match="missing") as info:
-        provider.generate(text_request(references=refs))
-    assert info.value.kind == "invalid"
-
-
-def test_unsupported_character_kind_is_rejected_by_capabilities():
-    provider, _ = provider_with(lambda r: ok_response())
-    with pytest.raises(GenerationError, match="robot") as info:
-        provider.capabilities.check(text_request(), ["human", "robot"])
-    assert info.value.kind == "invalid"
-    provider.capabilities.check(text_request(), ["human", "animal", "other"])
-
-
-def test_size_follows_the_requested_aspect():
-    provider, seen = provider_with(lambda r: ok_response())
-    for (w, h), size in (((1536, 1024), "1536x1024"), ((1024, 1536), "1024x1536"),
-                         ((1000, 1000), "1024x1024"), ((1920, 1080), "1536x1024")):  # fmt: skip
-        provider.generate(text_request(width=w, height=h))
-        assert json.loads(seen[-1].content)["size"] == size
-
-
-def test_key_is_never_in_repr_and_needs_a_value():
-    provider, _ = provider_with(lambda r: ok_response())
-    assert KEY not in repr(provider) and KEY not in str(vars(provider).get("model"))
-    with pytest.raises(GenerationError) as info:
-        OpenAIImageProvider("", "m", "low")
-    assert info.value.kind == "auth"
-
-
-def test_check_never_generates_and_maps_errors():
-    provider, seen = provider_with(lambda r: httpx.Response(200, json={"id": "gpt-image-test"}))
-    assert "gpt-image-test" in provider.check()
-    assert [(r.method, str(r.url)) for r in seen] == [
-        ("GET", "https://api.openai.com/v1/models/gpt-image-test")
-    ]
-    provider, _ = provider_with(lambda r: httpx.Response(401, json={"error": {"message": KEY}}))
-    with pytest.raises(GenerationError) as info:
-        provider.check()
-    assert info.value.kind == "auth" and KEY not in str(info.value)
-    provider, _ = provider_with(lambda r: httpx.Response(404, json={"error": {"message": "x"}}))
-    with pytest.raises(GenerationError, match="not available") as info:
-        provider.check()
-    assert "gpt-image-test" in str(info.value)
-
-
-def test_release_closes_only_its_own_client():
-    provider, _ = provider_with(lambda r: ok_response())
-    provider.release()
-    assert not provider._client.is_closed  # an injected client belongs to the caller
-    owned = OpenAIImageProvider(KEY, "m", "low")
-    owned._http()
-    client = owned._client
-    owned.release()
-    assert client.is_closed
-
-
 def test_import_does_not_load_torch():
     code = (
-        "import sys, bookcreator.images.openai, bookcreator.images.prompts, "
+        "import sys, bookcreator.images.local, bookcreator.images.prompts, "
         "bookcreator.images.fake, bookcreator.context; "
         "assert 'torch' not in sys.modules and 'diffusers' not in sys.modules"
     )
@@ -362,9 +137,10 @@ def approve(store: BookStore, character_id: str, color="red") -> None:
     store.save_state()
 
 
-def make_spec(tmp_path, provider="openai", **max_overrides) -> BookSpec:
+def make_spec(tmp_path, **max_overrides) -> BookSpec:
     styles = list_styles(tmp_path / "user")
     fmt = next(f for f in list_formats(tmp_path / "user") if f.kind == "picture_book")
+    # the wording an older book kept for OpenAI: never in a prompt now
     style = styles[0].model_copy(update={"openai_prompt": "Gentle OpenAI tweak.", "avoid": "gore"})
     return BookSpec(
         id="my-book",
@@ -381,12 +157,7 @@ def make_spec(tmp_path, provider="openai", **max_overrides) -> BookSpec:
         ],
         style=style,
         format=fmt,
-        generation=GenerationSettings(
-            text_provider="anthropic",
-            image_provider=provider,
-            openai_model="gpt-image-1",
-            local_engine="sdxl",
-        ),
+        generation=GenerationSettings(local_engine="sdxl"),
     )  # fmt: skip
 
 
@@ -422,7 +193,7 @@ def store(tmp_path):
 
 
 def test_scene_request_includes_every_cast_member_labeled(store):
-    request = scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
+    request = scene_request(store.spec, store, "ill-both", capabilities=MANY)
     assert len(request.references) == 6
     assert {r.character_id for r in request.references} == {"max", "leo"}
     assert [(r.character_id, r.role) for r in request.references] == [
@@ -438,25 +209,17 @@ def test_scene_request_includes_every_cast_member_labeled(store):
     assert "- Max — a person: A tall boy with red hair" in p and "blue pyjamas" in p
     assert "- Leo — an animal: A small yellow dog" in p and "Max and Leo splash in a puddle" in p
     assert p.endswith(NO_TEXT)
-    assert request.operation == "scene" and (request.width, request.height) == (1536, 1024)
+    assert request.operation == "scene" and (request.width, request.height) == (1280, 832)
     assert request.options["fingerprint"] == illustration_fingerprint(store, "ill-both")
     assert request.options["kinds"] == ["animal", "human"]
     json.dumps(request.to_dict())  # crosses to the GPU worker as JSON
     assert ImageRequest.from_dict(request.to_dict()) == request
 
 
-def test_scene_request_works_end_to_end_with_openai_edits(store):
-    request = scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
-    provider, seen = provider_with(lambda r: ok_response())
-    provider.generate(request)
-    assert len(re.findall(rb'name="image\[\]"', seen[0].content)) == 6
-    assert request.prompt.encode() in seen[0].content
-
-
 def test_scene_request_blocks_unapproved_character(store):
     del store.state.references["leo"]
     with pytest.raises(BookError, match="Leo") as info:
-        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
+        scene_request(store.spec, store, "ill-both", capabilities=MANY)
     assert "approved" in str(info.value)
 
 
@@ -465,41 +228,39 @@ def test_scene_request_blocks_stale_references(store):
     spec.characters[0].description = "Now with a blue beard"
     store.save_spec(spec)
     with pytest.raises(BookError, match="Max") as info:
-        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
+        scene_request(store.spec, store, "ill-both", capabilities=MANY)
     assert "again" in str(info.value)
-    scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)  # others are unaffected
+    scene_request(store.spec, store, "ill-zoe", capabilities=MANY)  # others are unaffected
 
 
 def test_scene_request_blocks_incomplete_or_changed_reference_files(store):
     del store.state.references["max"].files["body"]
     with pytest.raises(BookError, match="Max.*body"):
-        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
+        scene_request(store.spec, store, "ill-both", capabilities=MANY)
     approve(store, "max")
     make_png(store.root / store.state.references["max"].files["face"], "black")
     with pytest.raises(BookError, match="Max.*changed after it was approved"):
-        scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS)
+        scene_request(store.spec, store, "ill-both", capabilities=MANY)
 
 
 def test_scene_request_cover_and_empty_cast(store):
-    cover = scene_request(store.spec, store, "cover", capabilities=OPENAI_CAPS)
+    cover = scene_request(store.spec, store, "cover", capabilities=MANY)
     assert cover.operation == "cover" and len(cover.references) == 6
     assert cover.prompt.endswith(NO_TEXT) and (cover.width, cover.height) == (1024, 1024)
-    empty = scene_request(store.spec, store, "empty", capabilities=OPENAI_CAPS)
+    empty = scene_request(store.spec, store, "empty", capabilities=MANY)
     assert empty.references == [] and empty.prompt.endswith(NO_TEXT)
-    portrait = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)
-    assert (portrait.width, portrait.height) == (1024, 1536)
+    portrait = scene_request(store.spec, store, "ill-zoe", capabilities=MANY)
+    assert (portrait.width, portrait.height) == (896, 1216)
     with pytest.raises(BookError, match="nope"):
-        scene_request(store.spec, store, "nope", capabilities=OPENAI_CAPS)
+        scene_request(store.spec, store, "nope", capabilities=MANY)
 
 
-def test_scene_request_openai_prompt_and_avoid_are_inline_and_local_uses_roles(store):
-    request = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)
-    assert "Gentle OpenAI tweak." in request.prompt and "Avoid: gore" in request.prompt
+def test_the_avoid_goes_to_the_engine_and_the_old_openai_wording_nowhere(store):
+    request = scene_request(store.spec, store, "ill-zoe", capabilities=MANY)
+    assert "Gentle OpenAI tweak." not in request.prompt and "Avoid:" not in request.prompt
     assert request.prompt.endswith(NO_TEXT) and request.avoid == "gore"
 
-    local = store.spec.model_copy(deep=True)
-    local.generation.image_provider = "local"
-    request = scene_request(local, store, "ill-both", roles=["face"], capabilities=local_capabilities(""))
+    request = scene_request(store.spec, store, "ill-both", roles=["face"], capabilities=local_capabilities(""))
     assert [(r.character_id, r.role) for r in request.references] == [("max", "face"), ("leo", "face")]
     assert "Gentle OpenAI tweak." not in request.prompt and "Avoid:" not in request.prompt
     assert request.avoid == "gore" and request.prompt.endswith(NO_TEXT)
@@ -513,11 +274,11 @@ def test_design_request_asks_for_one_figure_and_no_text(store):
     assert "plain light grey background, no scenery" in request.prompt and "a green jumper" in request.prompt
     assert request.prompt.endswith(NO_TEXT)
     assert request.options["fingerprint"] == reference_inputs_fingerprint(store, "max")
-    assert request.options["kinds"] == ["human"] and (request.width, request.height) == (1024, 1536)
+    assert request.options["kinds"] == ["human"] and (request.width, request.height) == (832, 1280)
 
 
-def photo_store(tmp_path, provider, **max_overrides):
-    spec = make_spec(tmp_path, provider, **max_overrides)
+def photo_store(tmp_path, **max_overrides):
+    spec = make_spec(tmp_path, **max_overrides)
     source = make_png(tmp_path / "me.jpg", "tan")
     store = BookStore.create(tmp_path / "photo-book", spec)
     rel = store.import_photo("max", source)
@@ -527,17 +288,13 @@ def photo_store(tmp_path, provider, **max_overrides):
     return store
 
 
-def test_photos_not_sent_to_openai_without_opt_in(tmp_path):
-    with photo_store(tmp_path, "openai") as store:
-        request = design_request(store.spec, store, "max")
-        assert request.references == [] and "Reference image" not in request.prompt
-    with photo_store(tmp_path / "b", "openai", use_photos_with_openai=True) as store:
-        request = design_request(store.spec, store, "max")
-        assert [(r.character_id, r.role) for r in request.references] == [("max", "photo")]
-        assert "Reference image 1: Max, the person — photo of the real person" in request.prompt
-        assert request.prompt.endswith(NO_TEXT)
-    with photo_store(tmp_path / "c", "local") as store:  # local never leaves the machine
-        assert len(design_request(store.spec, store, "max").references) == 1
+def test_photos_guide_the_design_whatever_an_old_book_said_about_openai(tmp_path):
+    for folder, consent in (("a", False), ("b", True)):  # local never leaves the machine
+        with photo_store(tmp_path / folder, use_photos_with_openai=consent) as store:
+            request = design_request(store.spec, store, "max")
+            assert [(r.character_id, r.role) for r in request.references] == [("max", "photo")]
+            assert "Reference image 1: Max, the person — photo of the real person" in request.prompt
+            assert request.prompt.endswith(NO_TEXT)
 
 
 def test_view_request_only_canonical_reference(store, tmp_path):
@@ -566,7 +323,7 @@ def test_view_request_only_canonical_reference(store, tmp_path):
 
 
 def test_scene_fingerprint_matches_a_candidate_stored_with_it(store, tmp_path):
-    request = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS)
+    request = scene_request(store.spec, store, "ill-zoe", capabilities=MANY)
     target = Target(kind="illustration", id="ill-zoe")
     candidate = store.add_candidate(
         target, make_png(tmp_path / "s.png", "green"), {"fingerprint": request.options["fingerprint"]}
@@ -576,18 +333,15 @@ def test_scene_fingerprint_matches_a_candidate_stored_with_it(store, tmp_path):
 
 
 def test_aspect_size():
-    assert aspect_size(1.5, "openai") == (1536, 1024)
-    assert aspect_size(0.75, "openai") == (1024, 1536)
-    assert aspect_size(1.0, "openai") == (1024, 1024)
-    assert aspect_size(1.1, "openai") == (1024, 1024)
     for aspect in (0.3, 0.75, 1.0, 1.5, 4.0):
-        w, h = aspect_size(aspect, "local")
+        w, h = aspect_size(aspect)
         assert w % 64 == 0 and h % 64 == 0 and 512 <= w <= 1536 and 512 <= h <= 1536
-    assert aspect_size(1.0, "local") == (1024, 1024)
+    assert aspect_size(1.0) == (1024, 1024)
+    assert aspect_size(1.5) == (1280, 832) and aspect_size(1.0, 768) == (768, 768)
 
 
 def test_scene_prompt_calls_a_non_default_outfit_a_change_of_clothes(store):
-    prompt = scene_request(store.spec, store, "ill-both", capabilities=OPENAI_CAPS).prompt  # Max in pyjamas, Leo as usual
+    prompt = scene_request(store.spec, store, "ill-both", capabilities=MANY).prompt  # Max in pyjamas, Leo as usual
     assert "Wearing (pj), a change of clothes from the reference images: blue pyjamas" in prompt
     leo = next(line for line in prompt.splitlines() if line.startswith("- Leo"))
     assert "change of clothes" not in leo  # Leo (a real animal, in no clothes) is as in his references
@@ -596,22 +350,19 @@ def test_scene_prompt_calls_a_non_default_outfit_a_change_of_clothes(store):
     assert "colours and outfit" not in prompt
     assert "keeps the outfit shown in its references" in prompt
 
-    plain = scene_request(store.spec, store, "ill-zoe", capabilities=OPENAI_CAPS).prompt  # everyone in the default outfit
+    plain = scene_request(store.spec, store, "ill-zoe", capabilities=MANY).prompt  # everyone in the default outfit
     assert "change of clothes" not in plain and "same face, hair, body shape, colours and outfit" in plain
 
 
-def test_the_wording_is_provider_neutral_and_the_fingerprints_do_not_move(store, tmp_path):
-    """The stronger wording applies to OpenAI and the local engine alike, and changing wording
-    alone is not a reason to call every picture out of date (PROMPT_VERSION is not bumped)."""
+def test_the_wording_does_not_move_the_fingerprints(store, tmp_path):
+    """Changing wording alone is not a reason to call every picture out of date (PROMPT_VERSION
+    is not bumped)."""
     from bookcreator.core.staleness import PROMPT_VERSION
 
     assert PROMPT_VERSION == 1
-    openai = design_request(store.spec, store, "max")
-    local_spec = store.spec.model_copy(update={"generation": store.spec.generation.model_copy(update={"image_provider": "local"})})
-    local = design_request(local_spec, store, "max")
-    for request in (openai, local):
-        assert "plain light grey background, no scenery" in request.prompt
-        assert "light background" not in request.prompt.replace("light grey background", "")
+    request = design_request(store.spec, store, "max")
+    assert "plain light grey background, no scenery" in request.prompt
+    assert "light background" not in request.prompt.replace("light grey background", "")
 
 
 # ------------------------------------------- the cast: names, what each one is, nobody else
@@ -619,10 +370,10 @@ def test_the_wording_is_provider_neutral_and_the_fingerprints_do_not_move(store,
 RUBY_LOOKS = "A golden retriever dog with a golden coat"
 
 
-def wr_spec(tmp_path, provider="openai", ruby_body="real", places=()) -> BookSpec:
+def wr_spec(tmp_path, ruby_body="real", places=()) -> BookSpec:
     """Wika (a human, with a Polish description and no `looks`), Ruby (an animal with `looks`)
     and Max (a human whose id is a word inside "maximum")."""
-    spec = make_spec(tmp_path, provider)
+    spec = make_spec(tmp_path)
     return spec.model_copy(update={
         "characters": [
             Character(id="wika", name="Wika", description="Dziewczynka z warkoczykami",
@@ -667,7 +418,7 @@ def wr(tmp_path):
 
 
 def wr_prompt(store, iid) -> str:
-    return scene_request(store.spec, store, iid, capabilities=OPENAI_CAPS).prompt
+    return scene_request(store.spec, store, iid, capabilities=MANY).prompt
 
 
 def test_what_it_is_reads_the_first_words_of_looks_and_falls_back_to_the_kind():
@@ -729,7 +480,7 @@ def test_scene_prompt_states_exact_cast(wr):
         id="three", description="all three", aspect_ratio=1.0,
         cast=[CastMember(character_id=c, outfit="everyday") for c in ("wika", "max", "ruby")],
     )))  # fmt: skip
-    three = scene_request(spec, wr, "three", capabilities=OPENAI_CAPS).prompt
+    three = scene_request(spec, wr, "three", capabilities=MANY).prompt
     assert "Exactly 3 characters in this picture: Wika (a person), Max (a person) and Ruby" in three
     assert "Wika and Max are the only people in it." in three
 
@@ -810,7 +561,7 @@ def test_a_full_scene_prompt_stays_short(tmp_path):
              "collar with a small round silver tag; slim and quick, always bouncing about on the "
              "grass in the park, chasing every ball and leaf that blows past. ")  # fmt: skip
     assert 290 <= len(looks) <= 320
-    spec = wr_spec(tmp_path, "local", places=[
+    spec = wr_spec(tmp_path, places=[
         Place(id="hill", name="Hill", description="A grassy hill with a long red slide on top and an old oak tree beside it."),
         Place(id="sled", name="Sled", kind="thing", description="A small wooden sled with red runners and a rope."),
     ])  # fmt: skip
@@ -832,7 +583,7 @@ def test_a_full_scene_prompt_stays_short(tmp_path):
             )  # fmt: skip
         s.save_state()
         # three reference images per character: more labels than the local engine's two
-        prompt = scene_request(s.spec, s, "full", capabilities=OPENAI_CAPS).prompt
+        prompt = scene_request(s.spec, s, "full", capabilities=MANY).prompt
     assert "Places and things in this picture:" in prompt and prompt.count(looks.strip()) == 3
     assert len(prompt) <= 3000, len(prompt)
 

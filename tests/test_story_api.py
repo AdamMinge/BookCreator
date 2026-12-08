@@ -65,12 +65,11 @@ def ctx(tmp_path, llm):
         text_provider="anthropic",
         books_dir=str(tmp_path / "books"),
         cache_dir=str(tmp_path / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
-    ctx.text_factory = lambda spec, secrets: llm
+    ctx.text_factory = lambda spec: llm
     yield ctx
     ctx.shutdown()
 
@@ -272,7 +271,7 @@ def test_a_cancelled_generation_keeps_the_current_plan(client, ctx, book_id):
     store = seed(ctx, book_id)
     before = store.state.current["plan"]
     gated = GatedLLM(plan_replies())
-    ctx.text_factory = lambda spec, secrets: gated
+    ctx.text_factory = lambda spec: gated
     started = client.post(url(book_id, "plan/generate")).json()
     assert gated.started.wait(WAIT)
     assert client.post(url(book_id, "jobs/cancel"), json={"run_id": started["run_id"]}).status_code == 200
@@ -308,7 +307,7 @@ def test_a_plan_is_generated_with_its_cover(client, ctx, llm, book_id):
 def test_a_second_generation_of_the_same_kind_waits_for_the_first(client, ctx, book_id):
     seed(ctx, book_id, plan=False)
     gated = GatedLLM(plan_replies())
-    ctx.text_factory = lambda spec, secrets: gated
+    ctx.text_factory = lambda spec: gated
     assert client.post(url(book_id, "plan/generate")).status_code == 200
     assert gated.started.wait(WAIT)
     again = client.post(url(book_id, "plan/generate"))
@@ -320,7 +319,7 @@ def test_a_second_generation_of_the_same_kind_waits_for_the_first(client, ctx, b
 def test_editing_while_a_job_runs_is_refused(client, ctx, book_id):
     seed(ctx, book_id, plan=False)
     gated = GatedLLM([story_reply()])
-    ctx.text_factory = lambda spec, secrets: gated
+    ctx.text_factory = lambda spec: gated
     client.post(url(book_id, "story/write"))
     assert gated.started.wait(WAIT)
     body = draft().model_dump(mode="json")
@@ -763,7 +762,7 @@ def test_a_written_story_reaches_the_page_text(client, ctx, llm, book_id):
 def test_a_plan_that_lands_after_a_story_edit_has_the_edited_text(client, ctx, book_id):
     store = seed(ctx, book_id, plan=False)
     gated = GatedLLM(plan_replies())
-    ctx.text_factory = lambda spec, secrets: gated
+    ctx.text_factory = lambda spec: gated
     client.post(url(book_id, "plan/generate"))
     assert gated.started.wait(WAIT)
     body = draft(narration="Edited while planning").model_dump(mode="json")
@@ -856,7 +855,7 @@ class PartsLLM(ScriptedLLM):
 def test_the_story_run_reports_the_part_it_is_writing(client, ctx, book_id):
     seed(ctx, book_id, story=draft(6), plan=False)  # six beats: a part of four, then a part of two
     parts = PartsLLM(ctx, book_id)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     started = client.post(url(book_id, "story/write")).json()
     wait(ctx, book_id)
     assert parts.progress == [{"part": 1, "parts": 2}, {"part": 2, "parts": 2}]
@@ -865,7 +864,7 @@ def test_the_story_run_reports_the_part_it_is_writing(client, ctx, book_id):
     assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2}
     assert len(client.get(url(book_id, "story")).json()["draft"]["beats"]) == 6
     # an outline run does not report parts
-    ctx.text_factory = lambda spec, secrets: ScriptedLLM([OUTLINE_REPLY])
+    ctx.text_factory = lambda spec: ScriptedLLM([OUTLINE_REPLY])
     outlined = client.post(url(book_id, "story/outline")).json()
     wait(ctx, book_id)
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == outlined["run_id"])
@@ -891,7 +890,7 @@ def test_a_story_run_stopped_during_a_part_asks_for_no_further_part(client, ctx,
     store = seed(ctx, book_id, story=draft(6), plan=False)  # two parts
     before = store.state.current["story"]
     parts = GatedPartsLLM(ctx, book_id)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     started = client.post(url(book_id, "story/write")).json()
     assert parts.started.wait(WAIT)
     queue = ctx.open_books[book_id].queue
@@ -938,7 +937,7 @@ def test_a_non_english_story_is_checked_for_language_after_it_is_written(client,
     client.put(url(book_id, "settings"), json={"language": "pl"}).raise_for_status()
     seed(ctx, book_id, story=draft(6), plan=False)  # written in parts of four and two, checked in the same
     parts = LanguagePartsLLM(ctx, book_id)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     started = client.post(url(book_id, "story/write")).json()
     wait(ctx, book_id)
     assert parts.progress == [
@@ -958,7 +957,7 @@ def test_a_language_check_that_never_works_keeps_the_text_as_written_and_logs_it
     client.put(url(book_id, "settings"), json={"language": "pl"}).raise_for_status()
     seed(ctx, book_id, story=draft(6), plan=False)
     parts = LanguagePartsLLM(ctx, book_id, broken=True)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     with caplog.at_level(logging.WARNING, logger="bookcreator.story.planner"):
         started = client.post(url(book_id, "story/write")).json()
         wait(ctx, book_id)
@@ -973,7 +972,7 @@ def test_a_language_check_that_never_works_keeps_the_text_as_written_and_logs_it
 def test_an_english_story_skips_the_language_check(client, ctx, book_id):
     seed(ctx, book_id, story=draft(6), plan=False)
     parts = LanguagePartsLLM(ctx, book_id)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     client.post(url(book_id, "story/write")).raise_for_status()
     wait(ctx, book_id)
     assert len(parts.calls) == 2 and all("Check the language" not in user for _system, user in parts.calls)
@@ -986,7 +985,7 @@ def test_a_story_run_stopped_during_the_language_check_asks_for_no_further_part(
     store = seed(ctx, book_id, story=draft(6), plan=False)
     before = store.state.current["story"]
     parts = LanguagePartsLLM(ctx, book_id, gated=True)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     started = client.post(url(book_id, "story/write")).json()
     assert parts.started.wait(WAIT)
     queue = ctx.open_books[book_id].queue
@@ -1028,7 +1027,7 @@ def test_the_plan_run_reports_its_parts_and_the_covers(client, ctx, book_id):
     set_pages(client, book_id, 6)
     seed(ctx, book_id, story=draft(6), plan=False)  # a part of four pages, a part of two, the covers
     parts = PlanPartsLLM(ctx, book_id)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     started = client.post(url(book_id, "plan/generate")).json()
     wait(ctx, book_id)
     assert parts.progress == [{"part": 1, "parts": 3}, {"part": 2, "parts": 3}, {"part": 3, "parts": 3}]
@@ -1043,7 +1042,7 @@ def test_a_plan_run_stopped_during_a_part_asks_for_no_further_part(client, ctx, 
     set_pages(client, book_id, 6)
     store = seed(ctx, book_id, story=draft(6), plan=False)
     parts = PlanPartsLLM(ctx, book_id, gated=True)
-    ctx.text_factory = lambda spec, secrets: parts
+    ctx.text_factory = lambda spec: parts
     started = client.post(url(book_id, "plan/generate")).json()
     assert parts.started.wait(WAIT)
     queue = ctx.open_books[book_id].queue
@@ -1065,7 +1064,7 @@ def test_raising_the_page_count_past_the_beats_plans_wordless_pages_that_sync_an
 
     set_pages(client, book_id, 5)
     store = seed(ctx, book_id, story=draft(3), plan=False)  # three beats for five pages
-    ctx.text_factory = lambda spec, secrets: PlanPartsLLM(ctx, book_id)
+    ctx.text_factory = lambda spec: PlanPartsLLM(ctx, book_id)
     started = client.post(url(book_id, "plan/generate")).json()
     wait(ctx, book_id)
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
@@ -1106,7 +1105,7 @@ def test_every_story_run_lets_the_story_model_go_when_it_ends(client, ctx, book_
     seed(ctx, book_id, plan=False)
     made: list[ReleasingLLM] = []
 
-    def factory(spec, secrets):
+    def factory(spec):
         made.append(ReleasingLLM([OUTLINE_REPLY]))
         return made[-1]
 
@@ -1115,13 +1114,13 @@ def test_every_story_run_lets_the_story_model_go_when_it_ends(client, ctx, book_
     wait(ctx, book_id)
     assert len(made) == 1 and made[0].released == 1 and len(made[0].calls) == 1
     failing = ReleasingLLM([])  # every request fails: it is let go all the same
-    ctx.text_factory = lambda spec, secrets: failing
+    ctx.text_factory = lambda spec: failing
     client.post(url(book_id, "story/outline"))
     wait(ctx, book_id)
     assert failing.released == 1
 
 
-def test_a_local_book_runs_its_story_on_the_graphics_card_and_others_do_not(client, ctx, book_id):
+def test_every_book_runs_its_story_on_the_graphics_card(client, ctx, book_id):
     from bookcreator.jobs.queue import JobQueue
 
     seen: list[bool] = []
@@ -1131,30 +1130,19 @@ def test_a_local_book_runs_its_story_on_the_graphics_card_and_others_do_not(clie
         seen.append(work.local_gpu)
         return await real(self, label, work)
 
-    ctx.text_factory = lambda spec, secrets: ScriptedLLM([OUTLINE_REPLY, OUTLINE_REPLY])
+    ctx.text_factory = lambda spec: ScriptedLLM([OUTLINE_REPLY, OUTLINE_REPLY])
     try:
         JobQueue.submit_text = spy
-        client.post(url(book_id, "story/outline"))  # this book names "anthropic"
-        wait(ctx, book_id)
-        store = store_of(ctx, book_id)
-        spec = store.spec.model_copy(deep=True)
-        spec.generation.text_provider = "local"
-        store.save_spec(spec)
-        client.post(url(book_id, "story/outline"))
+        client.post(url(book_id, "story/outline"))  # its prefs named "anthropic": it is local
         wait(ctx, book_id)
     finally:
         JobQueue.submit_text = real
-    assert seen == [False, True]
+    assert seen == [True]
 
 
 def test_the_story_view_says_when_the_story_model_is_missing(client, ctx, book_id):
     from bookcreator.testing.fake_providers import FakeLocalEngine
 
-    assert client.get(url(book_id, "story")).json()["story_model_missing"] is False  # "anthropic"
-    store = store_of(ctx, book_id)
-    spec = store.spec.model_copy(deep=True)
-    spec.generation.text_provider = "local"
-    store.save_spec(spec)
     ctx.engine = FakeLocalEngine()  # not installed
     assert client.get(url(book_id, "story")).json()["story_model_missing"] is True
     ctx.engine.install()  # the engine, and with it (in the fake) its models
@@ -1173,16 +1161,16 @@ def test_the_apps_own_text_factory_builds_the_local_backend_from_the_preferences
 
     config = tmp_path / "config"
     ctx = AppContext(
-        config_dir=config, prefs=Preferences(cache_dir=str(tmp_path / "cache")), secrets=None,
+        config_dir=config, prefs=Preferences(cache_dir=str(tmp_path / "cache")),
         library=Library(config), presets_dir=config / "presets",
     )  # fmt: skip
     try:
         spec = new_book_spec(ctx.prefs, "T", "square-picture-book", "anime-film", ctx.presets_dir)
         assert spec.generation.text_provider == "local"
         with pytest.raises(TextError, match="Install the local AI engine"):
-            ctx.text_factory(spec, None)
+            ctx.text_factory(spec)
         ctx.engine = FakeLocalEngine(installed=True)
-        backend = ctx.text_factory(spec, None)
+        backend = ctx.text_factory(spec)
         assert isinstance(backend, LocalTextBackend) and backend.model.id == ctx.prefs.story_model
     finally:
         ctx.shutdown()

@@ -89,12 +89,11 @@ def ctx(tmp_path, provider):
         text_provider="anthropic",
         books_dir=str(tmp_path / "books"),
         cache_dir=str(tmp_path / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     yield ctx
     ctx.shutdown()
 
@@ -329,7 +328,7 @@ def test_a_plan_without_scenes_has_no_pilot(ctx, client):
 
 
 def test_an_engine_that_cannot_be_made_refuses_the_batch_with_its_own_message(ctx, book):
-    def no_key(spec, secrets):
+    def no_key(spec):
         raise GenerationError("No OpenAI API key. Add one in Settings.", "auth")
 
     ctx.image_factory = no_key
@@ -372,7 +371,7 @@ def test_missing_references_fail_before_anything_is_queued(ctx, client, provider
 def test_local_engine_that_is_missing_fails_early(ctx, book, provider):
     from bookcreator.images.base import GenerationError
 
-    def no_engine(spec, secrets):
+    def no_engine(spec):
         raise GenerationError("Local image engine is not installed yet.", "invalid")
 
     ctx.image_factory = no_engine
@@ -386,15 +385,12 @@ def test_estimate_counts_versions(book, provider):
     ids = ["ill-1-1", "ill-2-1", "cover"]
     estimate = illustrations.batch_estimate(book, ids, 2)
     assert estimate["requests"] == 6 and estimate["versions"] == 2 and estimate["scenes"] == 3
-    assert estimate["paid"] is True and estimate["provider"] == "openai"
+    assert estimate["provider"] == "local"
     assert estimate["limit"] == 100 and estimate["over_limit"] is False
     assert illustrations.batch_estimate(book, ids, None)["requests"] == 9  # the book's 3 versions
     assert illustrations.batch_estimate(book, ["ill-1-1", "ill-1-1"], 2)["requests"] == 2  # a scene counts once
 
-    set_generation(book, image_provider="local")
-    local = illustrations.batch_estimate(book, ids, 2)
-    assert local["paid"] is False and local["provider"] == "local"
-    set_generation(book, image_provider="openai", max_requests_per_run=5)
+    set_generation(book, max_requests_per_run=5)
     over = illustrations.batch_estimate(book, ids, 2)
     assert over["over_limit"] is True and over["limit"] == 5 and over["after_limit"] == 1
 
@@ -437,7 +433,7 @@ def test_over_the_limit_the_run_stops_and_says_so(book, provider):
 
 def test_picture_runs_carry_a_target_the_ui_can_match(book, provider):
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     first = run(illustrations.generate(book, ["ill-1-1", "ill-2-1"], 1))
     assert gated.started.wait(WAIT)
     runs = {r["run_id"]: r for r in book.queue.snapshot()["runs"]}
@@ -459,7 +455,7 @@ def test_picture_runs_carry_a_target_the_ui_can_match(book, provider):
 
 def test_character_runs_carry_the_character_as_target(book, provider):
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run_id = run(characters.generate_designs(book, "max", 2))
     assert gated.started.wait(WAIT)
     summary = next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)
@@ -478,7 +474,7 @@ def test_character_runs_carry_the_character_as_target(book, provider):
 
 def test_a_result_whose_inputs_changed_is_kept_stale_and_never_selected(book):
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run(illustrations.generate(book, ["ill-1-1"], 1))
     assert gated.started.wait(WAIT)
     edit_description(book, "ill-1-1", "Max now climbs a tree instead")  # while the picture is being made
@@ -495,7 +491,7 @@ def test_a_result_whose_inputs_changed_is_kept_stale_and_never_selected(book):
 
 def test_a_stale_result_is_not_counted_as_made_for_the_rest(book, provider):
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run(illustrations.generate(book, ["ill-1-1"], 1))
     assert gated.started.wait(WAIT)
     edit_description(book, "ill-1-1", "Max now climbs a tree instead")
@@ -560,7 +556,7 @@ def test_generate_more_keeps_accept_as_is_until_a_new_version_is_chosen(book, pr
     assert illustration_status(book.store, "ill-1-1") == "accepted"
 
     failing = FakeImageProvider(fail={1: GenerationError("The picture was refused", "invalid")})
-    book.ctx.image_factory = lambda spec, secrets: failing
+    book.ctx.image_factory = lambda spec: failing
     run_id = run(illustrations.generate(book, ["ill-1-1"], 1))  # "generate more", and it fails
     wait(book)
     summary = next(r for r in book.queue.snapshot()["runs"] if r["run_id"] == run_id)
@@ -663,7 +659,7 @@ def test_cleanup_keeps_selected_references_and_history(book):
 
 def test_cleanup_keeps_what_a_live_run_made_or_uses(book):
     gated = GatedProvider(gate={2})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run(illustrations.generate(book, ["ill-1-1"], 2))
     assert gated.started.wait(WAIT)
     for _ in range(200):  # the first picture is stored a moment after the second request starts
@@ -723,7 +719,7 @@ def test_the_list_shows_every_picture_cover_first_with_its_status(client, ctx, b
     assert by_id["ill-2-1"]["status"] == "missing" and by_id["ill-2-1"]["selected"] is None
     assert by_id["ill-2-1"]["cast"] == [{"character_id": c, "outfit": "everyday"} for c in ("max", "zoe", "rosa")]
     assert data["pilot"] == {"ids": [], "ok": False, "count": 3}
-    assert data["image_provider"] == "openai" and data["paid"] is True and data["versions"] == 3
+    assert data["image_provider"] == "local" and data["versions"] == 3
     assert data["approvals"]["needed"] is True
 
 
@@ -742,10 +738,18 @@ def test_the_list_and_the_versions_of_a_picture_carry_its_check(client, ctx, boo
     assert "check" not in by_id[second]  # a version nobody checked has none
 
 
+def test_the_estimate_and_the_list_say_nothing_about_money(client, book, book_id):
+    estimate = illustrations.batch_estimate(book, ["ill-1-1", "cover"], 2)
+    listed = client.get(url(book_id, "illustrations")).json()
+    for shown in (estimate, listed):
+        assert not {"paid", "cost", "price", "charged"} & set(shown)
+    assert estimate["limit"] == 100 and estimate["requests"] == 4  # the request limit stays
+
+
 def test_estimate_route(client, book_id):
     one = client.post(url(book_id, "illustrations/estimate"), json={"ids": ["ill-1-1", "cover"], "versions": 2})
     assert one.status_code == 200, one.text
-    assert one.json()["requests"] == 4 and one.json()["paid"] is True and one.json()["ids"] == ["ill-1-1", "cover"]
+    assert one.json()["requests"] == 4 and one.json()["ids"] == ["ill-1-1", "cover"]
     pilot = client.post(url(book_id, "illustrations/estimate"), json={"scope": "pilot"}).json()
     assert pilot["ids"] == ["ill-2-1", "ill-1-1", "ill-3-1"] and pilot["requests"] == 9
     rest = client.post(url(book_id, "illustrations/estimate"), json={"scope": "remaining"}).json()
@@ -903,7 +907,7 @@ def test_the_routes_need_the_token(client, book_id):
 
 def test_cancelling_a_batch_keeps_what_was_made_and_the_rest_can_be_made_later(book, provider):
     gated = GatedProvider(gate={2})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run_id = run(illustrations.generate(book, ["ill-1-1", "ill-2-1", "ill-3-1"], 1))
     assert gated.started.wait(WAIT)
     for _ in range(200):  # the first picture is stored a moment after the second request starts
@@ -983,7 +987,7 @@ def test_the_pilot_scenes_changing_after_the_estimate_refuses_the_start(book, cl
 
 def test_a_picture_with_more_versions_on_the_way_is_not_made_again_by_generate_all(book, provider):
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run(illustrations.generate(book, ["ill-3-1"], 1))  # "Generate more" on a picture never made
     assert gated.started.wait(WAIT)
     assert "ill-3-1" not in illustrations.remaining_ids(book)
@@ -999,7 +1003,7 @@ def test_a_picture_with_more_versions_on_the_way_is_not_made_again_by_generate_a
 
 def test_a_paused_run_still_counts_as_on_the_way(book, provider):
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run_id = run(illustrations.generate(book, ["ill-2-1", "ill-3-1"], 1))
     assert gated.started.wait(WAIT)
     book.queue.pause(run_id)
@@ -1016,7 +1020,7 @@ def test_a_paused_run_still_counts_as_on_the_way(book, provider):
 
 def test_a_refused_start_approves_nothing(book, provider):
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run(illustrations.generate(book, ["ill-1-1", "ill-2-1"], 1))
     assert gated.started.wait(WAIT)
     with pytest.raises(Conflict) as refused:
@@ -1112,7 +1116,7 @@ def test_the_list_carries_versions_page_text_and_what_is_being_made(book):
     run(illustrations.generate(book, ["ill-1-1"], 2))
     wait(book)
     gated = GatedProvider(gate={1})
-    book.ctx.image_factory = lambda spec, secrets: gated
+    book.ctx.image_factory = lambda spec: gated
     run(illustrations.generate(book, ["ill-3-1"], 1))
     assert gated.started.wait(WAIT)
     try:

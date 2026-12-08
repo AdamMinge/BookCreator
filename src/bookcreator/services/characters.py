@@ -38,7 +38,6 @@ CHARACTER_FIELDS = (
     "personality",
     "outfits",
     "default_outfit",
-    "use_photos_with_openai",
 )
 
 
@@ -136,7 +135,7 @@ def write_looks(book: OpenBook, character_id: str) -> str:
         lines.append(f"Animal body: {body}")
     lines.append(f"Description: {character.description or '(none)'}")
     lines.append(f"Default outfit: {outfit or '(none)'}")
-    backend = book.ctx.text_factory(book.store.spec, book.ctx.secrets)
+    backend = book.ctx.text_factory(book.store.spec)
     plain = getattr(backend, "plain_text", None)  # the local story model answers JSON otherwise
     if callable(plain):
         backend = plain()

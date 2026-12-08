@@ -58,7 +58,6 @@ from bookcreator.images.prompts import design_request, scene_request
 from bookcreator.presets.loader import list_formats, list_styles
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
-from bookcreator.settings.secrets import Secrets
 
 WAIT = 10.0
 LOCAL_CAPS = local_capabilities(ENGINE_ID)
@@ -155,7 +154,7 @@ def approve(store: BookStore, character_id: str) -> None:
     store.save_state()
 
 
-def make_spec(tmp_path, provider="local", style_local=None) -> BookSpec:
+def make_spec(tmp_path, style_local=None) -> BookSpec:
     style = list_styles(tmp_path / "user")[0]
     if style_local is not None:
         style = style.model_copy(update={"local": style_local})
@@ -171,9 +170,7 @@ def make_spec(tmp_path, provider="local", style_local=None) -> BookSpec:
         ],
         style=style,
         format=fmt,
-        generation=GenerationSettings(
-            text_provider="anthropic", image_provider=provider, openai_model="gpt-image-1", local_engine=""
-        ),
+        generation=GenerationSettings(local_engine=""),
     )
 
 
@@ -187,24 +184,26 @@ def make_plan() -> PagePlan:
     )  # fmt: skip
 
 
-def make_store(tmp_path, provider="local", style_local=None) -> BookStore:
-    store = BookStore.create(tmp_path / f"book-{provider}", make_spec(tmp_path, provider, style_local))
+def make_store(tmp_path, style_local=None) -> BookStore:
+    store = BookStore.create(tmp_path / "book-local", make_spec(tmp_path, style_local))
     store.save_revision("plan", make_plan())
     approve(store, "max")
     approve(store, "leo")
     return store
 
 
-def choose(store: BookStore, tmp_path: Path) -> None:
+def choose(store: BookStore, tmp_path: Path, made_by: str = "local") -> None:
+    """Choose a picture of "ill-both", as the local engine records one, or (`made_by` "openai")
+    as an older BookCreator recorded one OpenAI made: no quality with it."""
     target = Target(kind="illustration", id="ill-both")
     request = scene_request(store.spec, store, "ill-both", capabilities=LOCAL_CAPS)
     staged = png(tmp_path / "chosen.png", "purple")
     metadata = {
         "fingerprint": request.options["fingerprint"],
         "fingerprint_parts": request.options["fingerprint_parts"],
-        "provider": store.spec.generation.image_provider,
+        "provider": made_by,
     }
-    if "local" in request.options:  # what the queue records with a local picture
+    if made_by == "local":  # what the queue records with a local picture
         metadata["local"] = request.options["local"]
     candidate = store.add_candidate(target, staged, metadata)
     store.select(target.key, candidate.id)
@@ -429,8 +428,6 @@ def test_requests_carry_the_quality_and_its_size(tmp_path):
         # about size x size pixels in the picture's shape, multiples of 64
         assert abs(request.width * request.height - fast["size"] ** 2) / fast["size"] ** 2 < 0.15
         assert request.width % 64 == 0 and request.height % 64 == 0
-    with make_store(tmp_path / "o", provider="openai") as store:
-        assert "local" not in design_request(store.spec, store, "max").options
 
 
 def test_quality_change_marks_local_pictures_stale(tmp_path):
@@ -445,21 +442,15 @@ def test_quality_change_marks_local_pictures_stale(tmp_path):
         assert illustration_status(store, "ill-both") == "fresh"
 
 
-def test_quality_change_leaves_openai_books_alone(tmp_path):
-    with make_store(tmp_path, provider="openai") as store:
-        choose(store, tmp_path)
+def test_quality_change_leaves_old_openai_pictures_alone(tmp_path):
+    with make_store(tmp_path) as store:
+        choose(store, tmp_path, made_by="openai")
         before = illustration_fingerprint(store, "ill-both")
+        assert illustration_status(store, "ill-both") == "fresh"
         set_generation(store, local_quality="best")
         assert illustration_status(store, "ill-both") == "fresh"
         assert references_status(store, "max") == "fresh"
         assert illustration_fingerprint(store, "ill-both") == before
-
-
-def test_the_default_quality_keeps_older_pictures_fresh(tmp_path):
-    with make_store(tmp_path, provider="openai") as store:
-        choose(store, tmp_path)
-        set_generation(store, image_provider="local")  # balanced: what every local book made so far
-        assert illustration_status(store, "ill-both") == "fresh"
 
 
 # ------------------------------------------------------------- provider factory
@@ -467,26 +458,21 @@ def test_the_default_quality_keeps_older_pictures_fresh(tmp_path):
 
 def make_ctx(root: Path) -> AppContext:
     config = root / "config"
-    prefs = Preferences(books_dir=str(root / "books"), cache_dir=str(root / "cache"), text_provider="anthropic")
+    prefs = Preferences(books_dir=str(root / "books"), cache_dir=str(root / "cache"))
     return AppContext(
-        config_dir=config, prefs=prefs, secrets=Secrets(), library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
 
 
-class OpenAIKey:
-    def get(self, name):
-        return "sk-test-key-123456" if name == "openai_api_key" else None
-
-
-def test_missing_deps_message_suggests_openai_without_fallback(tmp_path, monkeypatch):
+def test_missing_deps_message_says_what_to_run(tmp_path, monkeypatch):
     monkeypatch.setattr(local, "missing_dependencies", lambda: ["torch", "diffusers"])
     ctx = make_ctx(tmp_path)
     with pytest.raises(GenerationError) as info:
-        ctx.image_factory(make_spec(tmp_path), OpenAIKey())  # an OpenAI key is there, and unused
+        ctx.image_factory(make_spec(tmp_path))
     message = info.value.message
     assert info.value.kind == "invalid"
     assert "uv sync --extra local" in message and "torch" in message
-    assert "OpenAI" in message and "image provider" in message  # an alternative, not a switch
+    assert "OpenAI" not in message  # no paid provider to offer instead
 
 
 def test_a_local_book_without_the_model_says_so_and_never_falls_back(tmp_path, monkeypatch):
@@ -494,7 +480,7 @@ def test_a_local_book_without_the_model_says_so_and_never_falls_back(tmp_path, m
     monkeypatch.setattr(local, "missing_dependencies", lambda: [])
     ctx = make_ctx(tmp_path)
     with pytest.raises(GenerationError) as info:
-        ctx.image_factory(make_spec(tmp_path), OpenAIKey())
+        ctx.image_factory(make_spec(tmp_path))
     assert info.value.kind == "invalid"
     assert "not downloaded" in info.value.message and "Settings" in info.value.message
 
@@ -504,7 +490,7 @@ def test_factory_gives_a_cheap_gpu_worker_client_when_ready(tmp_path, monkeypatc
     monkeypatch.setattr(local, "missing_dependencies", lambda: [])
     ctx = make_ctx(tmp_path)
     write_model(ctx.models_dir, manifest)
-    provider = ctx.image_factory(make_spec(tmp_path), OpenAIKey())
+    provider = ctx.image_factory(make_spec(tmp_path))
     try:
         assert isinstance(provider, LocalImageProvider)
         assert provider.engine == "bookcreator.images.local:LocalEngine"
@@ -512,7 +498,7 @@ def test_factory_gives_a_cheap_gpu_worker_client_when_ready(tmp_path, monkeypatc
         assert provider.capabilities == local_capabilities(ENGINE_ID)
         custom = make_spec(tmp_path)
         custom.generation.local_quality, custom.generation.local_ref_size = "custom", 768
-        assert ctx.image_factory(custom, OpenAIKey()).capabilities.max_references == 4
+        assert ctx.image_factory(custom).capabilities.max_references == 4
         env = provider.extra_env
         assert env["HF_HUB_OFFLINE"] == "1" and env[local.MODELS_DIR_ENV] == str(ctx.models_dir)
     finally:
@@ -568,7 +554,7 @@ def test_readiness_without_deps_says_what_to_run(tmp_path):
     python = fake_python(tmp_path, {"deps": False, "missing": ["torch"], "gpu": None, "vram_gb": None})
     result = local_setup.readiness(tmp_path / "models", python=str(python))
     assert result["deps"] is False and result["gpu"] is None
-    assert "uv sync --extra local" in result["message"] and "OpenAI" in result["message"]
+    assert "uv sync --extra local" in result["message"] and "OpenAI" not in result["message"]
 
 
 @pytest.mark.parametrize("payload,code", [("not json", 0), (GPU_PROBE, 3)])
@@ -759,19 +745,17 @@ def test_models_cannot_be_deleted_while_they_download(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ fix round 1
 
 
-def test_switching_provider_keeps_pictures_fresh_whatever_the_quality(tmp_path):
-    with make_store(tmp_path, provider="openai") as store:  # an OpenAI book snapshotted "best"
+def test_an_old_openai_picture_stays_fresh_whatever_the_quality(tmp_path):
+    with make_store(tmp_path) as store:  # an OpenAI book snapshotted "best", now local
         set_generation(store, local_quality="best")
-        choose(store, tmp_path)
-        set_generation(store, image_provider="local")
+        choose(store, tmp_path, made_by="openai")
+        assert illustration_status(store, "ill-both") == "fresh"
+        set_generation(store, local_quality="fast")
         assert illustration_status(store, "ill-both") == "fresh"
         assert references_status(store, "max") == "fresh"
-    with make_store(tmp_path / "l") as store:  # a local book made at "best", switched to OpenAI
+    with make_store(tmp_path / "l") as store:  # a local book made at "best"
         set_generation(store, local_quality="best")
         choose(store, tmp_path)
-        set_generation(store, image_provider="openai")
-        assert illustration_status(store, "ill-both") == "fresh"
-        set_generation(store, image_provider="local")
         assert illustration_status(store, "ill-both") == "fresh"
         set_generation(store, local_quality="fast")  # local to local: the quality counts
         assert illustration_status(store, "ill-both") == "stale"

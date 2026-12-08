@@ -58,7 +58,7 @@ def ctx(tmp_path):
         text_provider="anthropic", books_dir=str(tmp_path / "books"), cache_dir=str(tmp_path / "cache")
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
     yield ctx
     ctx.shutdown()
@@ -371,7 +371,7 @@ def test_text_for_a_beat_the_panel_does_not_show_is_refused(client, ctx, book_id
 
 def test_a_text_edit_while_a_story_job_runs_is_refused(client, ctx, book_id):
     gated = GatedLLM(["{}"])
-    ctx.text_factory = lambda spec, secrets: gated
+    ctx.text_factory = lambda spec: gated
     assert client.post(url(book_id, "story/outline")).status_code == 200
     assert gated.started.wait(WAIT)
     body = {"beats": [{"id": "b1", "narration": "Late", "lines": []}]}
@@ -596,7 +596,7 @@ def test_test_mode_makes_a_whole_book_whose_pdf_holds_the_chosen_pictures_and_te
 
 def test_a_text_edit_while_a_plan_job_runs_is_refused(client, ctx, book_id):
     gated = GatedLLM(["{}"])
-    ctx.text_factory = lambda spec, secrets: gated
+    ctx.text_factory = lambda spec: gated
     assert client.post(url(book_id, "plan/generate")).status_code == 200
     assert gated.started.wait(WAIT)
     body = {"beats": [{"id": "b1", "narration": "Late", "lines": []}]}
@@ -661,7 +661,7 @@ def test_a_story_edit_during_a_plan_commit_reaches_the_new_plan(client, ctx, boo
         {"pages": [{"panels": [{"description": f"Scene {i}", "cast": []}]} for i in (1, 2, 3)]}
     )
     covers_reply = json.dumps({"cover": {"description": "The cover", "cast": []}})
-    ctx.text_factory = lambda spec, secrets: ScriptedLLM([plan_reply, covers_reply])
+    ctx.text_factory = lambda spec: ScriptedLLM([plan_reply, covers_reply])
     inside = threading.Event()
     real_follow = story_service.follow_story
 

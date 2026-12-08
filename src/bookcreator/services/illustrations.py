@@ -1,13 +1,13 @@
 """The Illustrations step: a grid of every picture, the pilot, batches, and clean-up.
 
-Money comes first. Every request of a batch is built and checked against the image engine before
+The request limit comes first. Every request of a batch is built and checked against the image engine before
 the first one is queued (a scene the engine cannot draw fails the whole batch, naming the scene,
 and nothing starts), and `batch_estimate` counts exactly what `generate` submits. Results are
 candidates and are never chosen for the author; a result whose inputs changed while it was being
 made is kept and simply reads as stale.
 
 Pilot: a few representative scenes are made first so that the author can check that the
-characters look right before the whole book is paid for. The pilot is marked OK by the author; the
+characters look right before the whole book is made. The pilot is marked OK by the author; the
 mark holds only while the pilot scenes and their characters are as they were.
 """
 
@@ -262,11 +262,10 @@ def _over_budget(capabilities: Capabilities | None, pictures: list[Illustration]
 
 
 def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict[str, Any]:
-    """What starting a batch of `ids` would do: the number of image requests (pictures × versions),
-    whether they are paid, and how they compare with the run's request limit. `generate` submits
-    exactly `requests` of them. `over_budget` lists the pictures too big for the engine.
-    `checked`: the new pictures will be checked (a failed one is made again, but only by a free
-    provider: a paid one never makes more than `requests`)."""
+    """What starting a batch of `ids` would do: the number of image requests (pictures × versions)
+    and how they compare with the run's request limit. `generate` submits exactly `requests` of
+    them. `over_budget` lists the pictures too big for the engine. `checked`: the new pictures
+    will be checked (a failed one is made again, within the run's limit)."""
     chosen = _chosen_ids(book.require_plan(_NEEDS_PLAN), ids)
     count = _versions(book, versions)
     generation = book.store.spec.generation
@@ -277,7 +276,6 @@ def batch_estimate(book: OpenBook, ids: list[str], versions: int | None) -> dict
         "versions": count,
         "requests": requests,
         "provider": generation.image_provider,
-        "paid": generation.image_provider == "openai",
         "checked": book.ctx.checks_pictures(),
         "limit": limit,
         "over_limit": requests > limit,
@@ -341,7 +339,7 @@ def _already_made(view: StalenessView, illustration_id: str, current: str) -> bo
 def remaining_ids(book: OpenBook, view: StalenessView | None = None) -> list[str]:
     """The pictures "Generate all" would make: those with no version made from what they are now.
     A picture that has one (even if the author has not chosen it yet), and one accepted as it is,
-    is not paid for twice, and neither is one that a run still going (or paused) will make."""
+    is not made twice, and neither is one that a run still going (or paused) will make."""
     view = view or StalenessView(book.store)
     plan = view.plan
     if plan is None:
@@ -548,7 +546,6 @@ def list_view(book: OpenBook) -> dict[str, Any]:
     generation = spec.generation
     shared = {
         "image_provider": generation.image_provider,
-        "paid": generation.image_provider == "openai",
         "versions": generation.illustration_versions,
         "limit": generation.max_requests_per_run,
         "approvals": approvals_needed(book),

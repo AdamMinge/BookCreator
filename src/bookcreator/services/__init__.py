@@ -60,11 +60,12 @@ class OpenBook:
         if not store.read_only:
             book.queue = JobQueue(
                 store,
-                # Read at run time, so a changed book setting, key or preference applies next run.
-                lambda: ctx.image_factory(store.spec, ctx.secrets),
+                # Read at run time, so a changed book setting or preference applies next run.
+                lambda: ctx.image_factory(store.spec),
                 _ContextEvents(ctx),
                 limit=lambda: store.spec.generation.max_requests_per_run,
-                concurrency=lambda: ctx.prefs.openai_concurrency,
+                # one picture at a time: the local engine has one graphics card (and is `serial`)
+                concurrency=1,
                 # The local AI engine lets go of the graphics card before the picture worker.
                 before_local_gpu=lambda: before_pictures(ctx.engine),
                 # Whether a batch's new pictures are checked (the setting, read at its start).

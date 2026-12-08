@@ -84,12 +84,11 @@ def make_book(root: Path, name="book") -> OpenBook:
         text_provider="anthropic",
         books_dir=str(root / "books"),
         cache_dir=str(root / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     spec = new_book_spec(ctx.prefs, name.title(), "square-picture-book", "anime-film", ctx.presets_dir)
     book = OpenBook.open(BookStore.create(root / name, spec), ctx)
     book.provider = provider  # for the assertions
@@ -103,12 +102,6 @@ def book(tmp_path):
     places.create_place(book, {"name": "Garden", "description": "A green lawn with an apple tree"})
     yield book
     book.close()
-
-
-def set_provider(book, provider):
-    spec = book.store.spec.model_copy(deep=True)
-    spec.generation.image_provider = provider
-    book.store.save_spec(spec)
 
 
 def make_designs(book, pid="garden", count=2):
@@ -266,29 +259,21 @@ def test_place_design_prompt_place_and_thing(book):
     places.create_place(book, {"name": "Teddy", "kind": "thing", "description": "A brown bear with one ear"})
     places.add_photo(book, "teddy", "teddy.png", png_bytes("brown"))
 
-    set_provider(book, "openai")
+    # the photos stay on this computer, so they are always used
     garden = place_design_request(store.spec, store, "garden")
     assert "An establishing view of Garden: A green lawn with an apple tree" in garden.prompt
     assert "No people or animals, no text or signs with writing." in garden.prompt
-    assert (garden.width, garden.height) == (1536, 1024)  # 3:2
-    assert garden.references == []  # OpenAI, and the place does not allow its photos
+    assert (garden.width, garden.height) == (1280, 832)  # 3:2
     assert garden.operation == "design" and garden.options["kinds"] == []
     assert garden.options["fingerprint"] == reference_inputs_fingerprint(store, "garden")
-
-    teddy = place_design_request(store.spec, store, "teddy")
-    assert "Teddy: A brown bear with one ear. The object alone, centred, whole, on a plain light background; no people, no text." in teddy.prompt
-    assert (teddy.width, teddy.height) == (1024, 1024)  # 1:1
-    assert teddy.references == []
-
-    places.update_place(book, "garden", {"use_photos_with_openai": True})
-    garden = place_design_request(store.spec, store, "garden")
     assert [(r.character_id, r.role) for r in garden.references] == [("garden", "photo")]
     assert "Reference image 1: garden — photo of the real place" in garden.prompt
     assert "Keep the layout, landmarks, shapes and colours of the place in the photos" in garden.prompt
     assert "person" not in garden.prompt
 
-    set_provider(book, "local")  # local: the photos stay on this computer, so they are used
     teddy = place_design_request(store.spec, store, "teddy")
+    assert "Teddy: A brown bear with one ear. The object alone, centred, whole, on a plain light background; no people, no text." in teddy.prompt
+    assert (teddy.width, teddy.height) == (1024, 1024)  # 1:1
     assert [(r.character_id, r.role) for r in teddy.references] == [("teddy", "photo")]
     assert "Reference image 1: teddy — photo of the real object" in teddy.prompt
     assert "It must be this exact object: shape, colours, markings." in teddy.prompt
@@ -335,12 +320,12 @@ def test_place_reference_inputs_and_the_photo_rule(book):
     assert local["photos_used"] is True and len(local["photos"]) == 1
     assert rel in find_subject(store.spec, "garden").photos
 
-    # consent is judged under the provider the look was made with
-    set_provider(book, "local")
+    # a look made now is made locally, and judged so
     approve_look(book)
     assert store.state.references["garden"].provider == "local"
-    set_provider(book, "openai")  # switching provider does not make the look stale
     assert references_status(store, "garden") == "fresh"
+    with pytest.raises(BookError, match="use_photos_with_openai"):  # the old consent is not set now
+        places.update_place(book, "garden", {"use_photos_with_openai": True})
 
 
 def test_approve_refuses_old_place_designs_with_the_right_words(book):

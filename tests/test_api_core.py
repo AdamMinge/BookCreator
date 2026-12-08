@@ -5,10 +5,6 @@ import threading
 import time
 from pathlib import Path
 
-import keyring
-import keyring.backend
-import keyring.backends.fail
-import keyring.errors
 import pytest
 import yaml
 from fastapi.testclient import TestClient
@@ -24,7 +20,6 @@ from bookcreator.images.fake import FakeImageProvider
 from bookcreator.jobs.queue import ImageWork
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
-from bookcreator.settings.secrets import SECRET_ENV, Secrets
 
 TOKEN = "t0ken-for-tests"
 PORT = 5555
@@ -39,40 +34,6 @@ NEW_BOOK = {
     "audience": "children",
     "content_pages": 12,
 }
-
-
-class MemoryKeyring(keyring.backend.KeyringBackend):
-    priority = 1
-
-    def __init__(self):
-        self.items: dict[tuple[str, str], str] = {}
-
-    def get_password(self, service, username):
-        return self.items.get((service, username))
-
-    def set_password(self, service, username, password):
-        self.items[(service, username)] = password
-
-    def delete_password(self, service, username):
-        try:
-            del self.items[(service, username)]
-        except KeyError:
-            raise keyring.errors.PasswordDeleteError("not found") from None
-
-
-@pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
-    for var in SECRET_ENV.values():
-        monkeypatch.delenv(var, raising=False)
-
-
-@pytest.fixture(autouse=True)
-def memory_keyring():
-    previous = keyring.get_keyring()
-    backend = MemoryKeyring()
-    keyring.set_keyring(backend)
-    yield backend
-    keyring.set_keyring(previous)
 
 
 class GatedProvider(FakeImageProvider):
@@ -95,7 +56,6 @@ def make_ctx(root: Path, name: str = "config") -> AppContext:
     return AppContext(
         config_dir=config,
         prefs=prefs,
-        secrets=Secrets(),
         library=Library(config),
         presets_dir=config / "presets",
     )
@@ -456,7 +416,7 @@ def test_delete_book_with_active_jobs_is_refused(client, ctx):
         ),
     )
     gated = GatedProvider()
-    ctx.image_factory = lambda spec, secrets: gated
+    ctx.image_factory = lambda spec: gated
     request = ImageRequest("scene", "draw it", "", [], 32, 32)
     work = ImageWork(Target(kind="illustration", id="ill-1"), request, illustration_fingerprint(book.store, "ill-1"))
     asyncio.run(book.queue.submit_images("A picture", [work]))
@@ -512,113 +472,13 @@ def test_settings_validation_is_field_level(client, ctx):
     assert ctx.prefs.default_content_pages == 12
 
 
-def test_secrets_never_echoed(client):
-    assert client.get("/api/secrets").json()["secrets"]["openai_api_key"] == {"source": None, "hint": ""}
-    response = client.put(
-        "/api/secrets/openai_api_key", json={"value": "sk-abcdef1234", "persist": True}
-    )
-    assert response.status_code == 200
-    assert response.json() == {"source": "keyring", "hint": "1234"}
-    listed = client.get("/api/secrets")
-    assert listed.json()["secrets"]["openai_api_key"] == {"source": "keyring", "hint": "1234"}
-    assert listed.json()["keyring_available"] is True
-    assert "sk-abcdef" not in listed.text and "sk-abcdef" not in response.text
-    deleted = client.delete("/api/secrets/openai_api_key")
-    assert deleted.status_code == 200
-    assert client.get("/api/secrets").json()["secrets"]["openai_api_key"]["source"] is None
-
-
-def test_secret_validation_errors_do_not_echo_the_input(client):
-    response = client.put("/api/secrets/openai_api_key", json={"value": ["sk-leaky1234"]})
-    assert response.status_code == 422
-    assert "sk-leaky" not in response.text
-    response = client.put("/api/secrets/openai_api_key", json={"value": "  "})
-    assert response.status_code == 422 and response.json()["detail"][0]["loc"][-1] == "value"
-
-
-def test_secrets_without_keyring(client):
-    previous = keyring.get_keyring()
-    keyring.set_keyring(keyring.backends.fail.Keyring())
-    try:
-        assert client.get("/api/secrets").json()["keyring_available"] is False
-        response = client.put(
-            "/api/secrets/openai_api_key", json={"value": "sk-abcdef1234", "persist": True}
-        )
-        assert response.status_code == 409
-        assert response.json()["code"] == "no_keyring" and response.json()["message"]
-        assert "sk-abcdef" not in response.text
-        session = client.put(
-            "/api/secrets/openai_api_key", json={"value": "sk-abcdef1234", "persist": False}
-        )
-        assert session.json() == {"source": "session", "hint": "1234"}
-    finally:
-        keyring.set_keyring(previous)
-
-
-def test_unknown_secret_is_404(client):
-    assert client.put("/api/secrets/nope", json={"value": "abcdefgh1234"}).status_code == 404
-    assert client.delete("/api/secrets/nope").status_code == 404
-
-
-def test_secret_from_environment_is_reported(client, monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env-9999")
-    assert client.get("/api/secrets").json()["secrets"]["openai_api_key"] == {
-        "source": "env",
-        "hint": "9999",
-    }
-
-
-def test_test_images_without_a_key_says_so(client):
-    response = client.post("/api/settings/test-images")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["ok"] is False and "OpenAI API key" in body["message"]
-
-
-def test_test_images_for_a_local_book_says_the_engine_is_missing(client, ctx):
-    ctx.prefs = ctx.prefs.model_copy(update={"image_provider": "local"})
+def test_test_images_says_the_local_engine_is_missing(client, ctx):
     body = client.post("/api/settings/test-images").json()
     # not installed, or no model yet (it depends on this machine): either way it says so
     assert body["ok"] is False and "local image engine is not ready" in body["message"]
-    assert "OpenAI" in body["message"]  # offered as an alternative, never used instead
 
 
-def test_test_images_checks_model_access_and_never_generates(client, ctx):
-    import httpx
-
-    from bookcreator.images.openai import OpenAIImageProvider
-
-    client.put("/api/secrets/openai_api_key", json={"value": "sk-secret-value-1234"})
-    seen = []
-
-    def respond(request):
-        seen.append((request.method, request.url.path, request.headers["authorization"]))
-        if request.url.path.endswith("/models/refused"):
-            return httpx.Response(401, json={"error": {"message": "bad key sk-secret-value-1234"}})
-        return httpx.Response(200, json={"id": "ok"})
-
-    http = httpx.Client(transport=httpx.MockTransport(respond))
-    models = ["gpt-image-ok"]
-    ctx.image_factory = lambda spec, secrets: OpenAIImageProvider(
-        secrets.get("openai_api_key"), models[0], "low", client=http
-    )
-    body = client.post("/api/settings/test-images").json()
-    assert body["ok"] is True and "gpt-image-ok" in body["message"]
-    assert seen == [("GET", "/v1/models/gpt-image-ok", "Bearer sk-secret-value-1234")]
-
-    models[0] = "refused"
-    body = client.post("/api/settings/test-images").json()
-    assert body["ok"] is False and "401" in body["message"] and "secret" not in body["message"]
-    assert all(method == "GET" for method, _, _ in seen)
-
-
-def test_test_text_without_a_key_says_so_and_never_sends_a_prompt(client, ctx):
-    ctx.prefs = ctx.prefs.model_copy(update={"text_provider": "anthropic"})
-    body = client.post("/api/settings/test-text").json()
-    assert body["ok"] is False and "Anthropic API key" in body["message"]
-
-
-def test_test_text_sends_one_tiny_prompt_and_scrubs_the_key(client, ctx):
+def test_test_text_sends_one_tiny_prompt(client, ctx):
     prompts = []
 
     class Backend:
@@ -626,22 +486,20 @@ def test_test_text_sends_one_tiny_prompt_and_scrubs_the_key(client, ctx):
             prompts.append((system, user))
             return "ok"
 
-    ctx.text_factory = lambda spec, secrets: Backend()
+    ctx.text_factory = lambda spec: Backend()
     assert client.post("/api/settings/test-text").json() == {"ok": True, "message": "Connected."}
     assert len(prompts) == 1 and len(prompts[0][1]) < 100
 
-    client.put("/api/secrets/anthropic_api_key", json={"value": "sk-ant-secret-value-1234"})
-
     class Failing:
         def complete(self, system, user):
-            raise RuntimeError("401 for key sk-ant-secret-value-1234")
+            raise RuntimeError("the engine is not running")
 
-    ctx.text_factory = lambda spec, secrets: Failing()
+    ctx.text_factory = lambda spec: Failing()
     body = client.post("/api/settings/test-text").json()
-    assert body["ok"] is False and "sk-ant-secret-value-1234" not in body["message"]
+    assert body == {"ok": False, "message": "the engine is not running"}
 
 
-def test_test_backends_use_the_factories_check_and_scrub_keys(client, ctx):
+def test_test_backends_use_the_factories_check(client, ctx):
     calls = []
 
     class Backend:
@@ -649,20 +507,17 @@ def test_test_backends_use_the_factories_check_and_scrub_keys(client, ctx):
             calls.append("text")
             return "Connected."
 
-    ctx.text_factory = lambda spec, secrets: Backend()
+    ctx.text_factory = lambda spec: Backend()
     assert client.post("/api/settings/test-text").json() == {"ok": True, "message": "Connected."}
     assert calls == ["text"]
 
-    client.put("/api/secrets/openai_api_key", json={"value": "sk-secret-value-1234"})
-
     class Failing:
         def check(self):
-            raise RuntimeError("401 for key sk-secret-value-1234")
+            raise RuntimeError("no model")
 
-    ctx.image_factory = lambda spec, secrets: Failing()
+    ctx.image_factory = lambda spec: Failing()
     body = client.post("/api/settings/test-images").json()
-    assert body["ok"] is False
-    assert "sk-secret-value" not in body["message"] and "401" in body["message"]
+    assert body == {"ok": False, "message": "no model"}
 
 
 def test_clear_cache_only_touches_the_cache_dir(client, ctx, tmp_path):

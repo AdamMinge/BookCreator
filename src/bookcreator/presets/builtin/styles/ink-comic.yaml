@@ -9,5 +9,4 @@ avoid: photorealism, soft blurry painting, text, speech bubbles, captions, water
 palette: ["#1b1b1f", "#e63946", "#f4d35e", "#2a9d8f", "#f1faee"]
 sample: samples/ink-comic.png
 local: {}
-openai_prompt: ""
 version: 1

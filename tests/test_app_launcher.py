@@ -13,7 +13,6 @@ from bookcreator.core.store import BookStore
 from bookcreator.services import OpenBook
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, new_book_spec
-from bookcreator.settings.secrets import Secrets
 
 
 def make_ctx(tmp_path) -> AppContext:
@@ -21,7 +20,6 @@ def make_ctx(tmp_path) -> AppContext:
     return AppContext(
         config_dir=config,
         prefs=Preferences(books_dir=str(tmp_path / "books"), cache_dir=str(tmp_path / "cache")),
-        secrets=Secrets(),
         library=Library(config),
         presets_dir=config / "presets",
     )

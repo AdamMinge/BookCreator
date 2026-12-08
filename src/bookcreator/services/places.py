@@ -26,7 +26,7 @@ NAME_MAX = 80
 DESCRIPTION_MAX = 600
 
 # What a card edits. Photos are added and removed through `add_photo` and `remove_photo`.
-PLACE_FIELDS = ("name", "kind", "description", "use_photos_with_openai")
+PLACE_FIELDS = ("name", "kind", "description")
 
 
 def _checked(fields: dict[str, Any]) -> dict[str, Any]:

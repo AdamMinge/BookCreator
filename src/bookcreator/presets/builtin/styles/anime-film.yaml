@@ -9,5 +9,4 @@ avoid: photorealism, 3D render, harsh outlines, muddy colours, text, watermark, 
 palette: ["#7fb7e6", "#f6d38a", "#7dbb8b", "#e98f7a", "#2f3e5c"]
 sample: samples/anime-film.png
 local: {}
-openai_prompt: ""
 version: 1

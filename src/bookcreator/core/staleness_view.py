@@ -33,6 +33,7 @@ from bookcreator.core.staleness import (
     PROMPT_VERSION,
     Status,
     fingerprint,
+    known_provider,
     local_quality,
     photo_paths_used,
     recorded_provider,
@@ -164,7 +165,13 @@ class StalenessView:
 
     def reference_inputs(self, subject: AnySubject, provider: str | None = None) -> dict:
         """What a subject's reference images are made from, by the subject's type.
-        `provider` is the one the images are made under; None is the current one."""
+
+        `provider` is the one the images are made under. None: the one its approved references
+        were made under (`recorded_provider`), else the current one (local). A book that was
+        made with OpenAI loads as local, so its references are judged as they were made, not as
+        a new design would be."""
+        if provider is None:
+            provider = recorded_provider(self.store, subject.id)
         if isinstance(subject, Character):
             return self._character_reference_inputs(subject, provider)
         if isinstance(subject, Place):
@@ -204,7 +211,7 @@ class StalenessView:
     def reference_inputs_fingerprint(self, character_id: str, provider: str | None = None) -> str:
         """Inputs of a character's reference images; stored in `ReferenceSet` when approved.
 
-        `provider` is the one the images are made under; None is the current one (new designs)."""
+        `provider`: see `reference_inputs`."""
         return fingerprint(self._reference_inputs(character_id, provider))
 
     def reference_input_parts(
@@ -463,16 +470,16 @@ class StalenessView:
         """True when what the candidate was made from has changed since.
 
         A picture is judged by the illustration's inputs. A design or a view is judged under the
-        *current* image provider, not the one it was made under: that is intended, because a new
-        design would use the photos the current provider allows, so a candidate made without them
-        reads as out of date once they count. (The approved references are the other way round:
-        they are judged as they were made, see `references_status`.) A candidate whose character
-        or picture is gone is not stale."""
+        image provider it was made under, as approving it would judge it (`subjects.approve`):
+        one an older BookCreator made with OpenAI keeps the photo rule it was made by, and a new
+        one is local. (A candidate that does not say, a test's fake: see `reference_inputs`.) A
+        candidate whose character or picture is gone is not stale."""
         target = Target.parse(candidate.target)
         try:
             if target.kind == "illustration":
                 return not self.made_from_current_inputs(target.id, candidate.metadata)
-            current = self.reference_inputs_fingerprint(target.id)
+            made_with = known_provider(candidate.metadata.get("provider"))
+            current = self.reference_inputs_fingerprint(target.id, made_with)
         except BookError:
             return False  # the character or picture it belonged to is gone
         return candidate.metadata.get("fingerprint") != current

@@ -130,13 +130,15 @@ def main(argv: list[str] | None = None) -> int:
 # ----------------------------------------------------------------------- client
 
 
+def _is_key(name: str) -> bool:
+    """An API-key variable (`..._API_KEY`): the app reads none, and a local process needs none."""
+    return name.upper().endswith("_API_KEY")
+
+
 def without_secrets(extra: dict[str, str] | None = None) -> dict[str, str]:
     """Our environment without any API-key variable, plus `extra` (never a key either)."""
-    from bookcreator.settings.secrets import SECRET_ENV
-
-    secret_names = set(SECRET_ENV.values())
-    env = {k: v for k, v in os.environ.items() if k not in secret_names}
-    env.update({k: v for k, v in (extra or {}).items() if k not in secret_names})
+    env = {k: v for k, v in os.environ.items() if not _is_key(k)}
+    env.update({k: v for k, v in (extra or {}).items() if not _is_key(k)})
     return env
 
 

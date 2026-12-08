@@ -242,17 +242,10 @@ def model_status(models_dir: Path) -> str:
     return "missing"
 
 
-OPENAI_ALTERNATIVE = (
-    "Or choose OpenAI as the image provider (in the book's settings, or in Settings for new "
-    "books); BookCreator never switches by itself."
-)
-
-
 def deps_message(missing: list[str]) -> str:
     return (
         f"The local image engine is not ready: it needs extra packages ({', '.join(missing)}). "
-        f"In the BookCreator folder, run: {INSTALL_COMMAND} then restart BookCreator. "
-        + OPENAI_ALTERNATIVE
+        f"In the BookCreator folder, run: {INSTALL_COMMAND} then restart BookCreator."
     )
 
 
@@ -264,12 +257,12 @@ def model_message(status: str) -> str:
     else:
         what = f"its model ({ENGINE_NAME}, {size}) is not downloaded yet"
         action = "Open Settings, Image AI, and click Download."
-    return f"The local image engine is not ready: {what}. {action} {OPENAI_ALTERNATIVE}"
+    return f"The local image engine is not ready: {what}. {action}"
 
 
 NO_GPU_MESSAGE = (
     "The local image engine is not ready: no NVIDIA GPU with CUDA was found. It needs one with "
-    "8 GB of memory or more. " + OPENAI_ALTERNATIVE
+    "8 GB of memory or more."
 )
 
 

@@ -50,7 +50,6 @@ class CharacterFields(BaseModel):
     personality: str | None = Field(default=None, max_length=2000)
     outfits: dict[str, str] | None = None
     default_outfit: str | None = None
-    use_photos_with_openai: bool | None = None
     photos: list[str] | None = None  # only to remove some; photos are added by upload
 
     def given(self) -> dict[str, Any]:

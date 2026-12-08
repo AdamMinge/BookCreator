@@ -13,7 +13,15 @@ from typing import Any, Literal
 
 import platformdirs
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from bookcreator.core.models import (
     BookSpec,
@@ -23,18 +31,18 @@ from bookcreator.core.models import (
     LocalSize,
     LocalSteps,
     StoryInputs,
+    migrate_generation,
 )
 from bookcreator.core.store import BookError, atomic_write
 from bookcreator.engine.models import DEFAULT_STORY_MODEL, is_story_model
 from bookcreator.presets.loader import list_formats, list_styles
-from bookcreator.settings.secrets import Secrets
 
 log = logging.getLogger(__name__)
 
 PREFS_FILE = "prefs.yaml"
 MODELS_DIR = "models"  # the cache folder's subfolder for downloaded local models
-# Stories are written by a story model in the app's own local AI engine. (A book or a prefs file
-# that names another provider keeps it for now.)
+# Stories are written by a story model in the app's own local AI engine, and pictures are made by
+# its picture engine: the only providers there are.
 DEFAULT_TEXT_PROVIDER = "local"
 
 
@@ -47,18 +55,17 @@ def _default_cache_dir() -> str:
 
 
 class Preferences(BaseModel):
-    # Unknown keys are dropped so a prefs file from a newer version still loads.
+    # Unknown keys are dropped so a prefs file from a newer version still loads, and so do the
+    # options of the paid providers an older version had: they are gone on the next save.
     model_config = ConfigDict(extra="ignore")
 
-    text_provider: str | None = DEFAULT_TEXT_PROVIDER
+    text_provider: Literal["local"] = DEFAULT_TEXT_PROVIDER
     text_model: str | None = None
     # The story model the local AI engine writes with (an `engine.models` id of purpose "story").
     # About this computer, not a book: a book uses it unless its own `text_model` names another
     # installed story model.
     story_model: str = DEFAULT_STORY_MODEL
-    image_provider: Literal["openai", "local"] = "openai"
-    openai_model: str = "gpt-image-2.5-flare"
-    openai_quality: Literal["low", "medium", "high"] = "medium"
+    image_provider: Literal["local"] = "local"
     local_engine: str = ""
     local_quality: LocalQuality = "balanced"
     local_steps: LocalSteps = 4
@@ -68,7 +75,6 @@ class Preferences(BaseModel):
     illustration_versions: PositiveInt = 3
     pilot_count: PositiveInt = 3
     max_requests_per_run: PositiveInt = 100
-    openai_concurrency: PositiveInt = 2
     default_format: str = "square-picture-book"
     default_style: str = "anime-film"
     default_language: str = "en"
@@ -79,6 +85,12 @@ class Preferences(BaseModel):
     # Check each new picture with the local picture checker (when it is installed). About this
     # computer, not a book: books do not copy it.
     check_pictures: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate(cls, data: Any) -> Any:
+        # an older prefs file names its providers as a book does (a null provider too)
+        return migrate_generation(data)
 
     @field_validator("story_model", mode="before")
     @classmethod
@@ -130,16 +142,12 @@ def new_book_spec(
     format_id: str,
     style_id: str,
     user_dir: Path,
-    *,
-    secrets: Secrets | None = None,
     **overrides: Any,
 ) -> BookSpec:
     """A new book's settings: presets and generation settings are copied in, not referenced.
 
     `overrides` are `BookSpec` fields (`id`, `language`, `page_size`, `characters`, ...); a
-    `generation` dict is merged over the generation settings taken from `prefs`. Without a text
-    provider in `prefs`, the book gets `DEFAULT_TEXT_PROVIDER` ("local"). (`secrets` is no longer
-    read here; it is accepted so callers need not change.)
+    `generation` dict is merged over the generation settings taken from `prefs`.
     """
     fmt = next((f for f in list_formats(user_dir) if f.id == format_id), None)
     if fmt is None:
@@ -149,11 +157,9 @@ def new_book_spec(
         raise BookError(f"No style preset {style_id!r}")
 
     generation: dict[str, Any] = {
-        "text_provider": prefs.text_provider or DEFAULT_TEXT_PROVIDER,
+        "text_provider": prefs.text_provider,
         "text_model": prefs.text_model,
         "image_provider": prefs.image_provider,
-        "openai_model": prefs.openai_model,
-        "openai_quality": prefs.openai_quality,
         "local_engine": prefs.local_engine,
         "local_quality": prefs.local_quality,
         "local_steps": prefs.local_steps,

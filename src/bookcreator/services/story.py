@@ -136,10 +136,9 @@ async def _submit(
     book: OpenBook, label: str, target: Literal["story", "plan"], run, commit, reports: bool = False
 ) -> str:
     queue = book.require_queue()
-    # a story model in the local AI engine needs the graphics card for the run (the queue frees it)
-    local_gpu = book.store.spec.generation.text_provider == "local"
+    # the story model in the local AI engine needs the graphics card for the run (the queue frees it)
     try:  # the queue refuses a second run of the same target under its own lock
-        return await queue.submit_text(label, TextWork(target, run, commit, reports, local_gpu=local_gpu))
+        return await queue.submit_text(label, TextWork(target, run, commit, reports, local_gpu=True))
     except JobRunning as exc:
         raise Conflict("job_running", RUNNING_MESSAGE) from exc
     except JobError as exc:
@@ -159,7 +158,7 @@ def _llm(book: OpenBook) -> Iterator[Any]:
     """The book's text backend for one run. When the run ends (done, failed or stopped) the
     backend lets go of its model (`release`, the local story model unloads), so the next picture
     batch has the graphics card."""
-    llm = book.ctx.text_factory(book.store.spec, book.ctx.secrets)
+    llm = book.ctx.text_factory(book.store.spec)
     try:
         yield llm
     finally:

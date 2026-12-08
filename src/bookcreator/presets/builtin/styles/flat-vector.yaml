@@ -9,5 +9,4 @@ avoid: photorealism, gradients, heavy texture, outlines, clutter, text, watermar
 palette: ["#ff6b6b", "#ffd93d", "#6bcb77", "#4d96ff", "#fdf6ec"]
 sample: samples/flat-vector.png
 local: {}
-openai_prompt: ""
 version: 1

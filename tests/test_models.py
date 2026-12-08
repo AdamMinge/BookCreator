@@ -325,6 +325,31 @@ def test_a_book_saved_with_the_retired_book_wide_photo_switch_still_loads():
         GenerationSettings.model_validate({**settings, "something_else": 1})
 
 
+def test_an_old_book_names_a_paid_provider_and_loads_as_local():
+    old = {
+        "text_provider": "codex",
+        "text_model": "gpt-5-codex",
+        "image_provider": "openai",
+        "openai_model": "gpt-image-1",
+        "openai_quality": "high",
+        "local_engine": "",
+    }
+    loaded = GenerationSettings.model_validate(old)
+    assert (loaded.text_provider, loaded.image_provider) == ("local", "local")
+    assert loaded.text_model is None  # not a story model of the engine: the chosen one is used
+    dumped = loaded.model_dump()
+    assert "openai_model" not in dumped and "openai_quality" not in dumped  # gone on the next save
+    assert GenerationSettings().model_dump() == {**dumped, "local_engine": ""}  # all defaults
+    with pytest.raises(ValidationError):  # still strict about anything else
+        GenerationSettings.model_validate({**old, "something_else": 1})
+
+
+def test_a_story_model_named_by_an_old_book_is_kept():
+    kept = GenerationSettings.model_validate({"text_provider": "ollama", "text_model": "qwen3.5:9b"})
+    assert (kept.text_provider, kept.text_model) == ("local", "qwen3.5:9b")
+    assert GenerationSettings.model_validate({"text_model": "llama3.1"}).text_model is None
+
+
 def test_story_and_plan_approvals_have_their_own_place_and_old_books_are_migrated():
     from bookcreator.core.models import BookState
 

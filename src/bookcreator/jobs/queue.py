@@ -5,7 +5,7 @@ queue works the same from a route, a test or the quit handler. Runs go one after
 of an image run go up to `concurrency` at a time (one at a time for a `serial` provider such as
 the GPU worker).
 
-Money and the author's choices come first:
+The request limit and the author's choices come first:
   * every provider call is counted and written down *before* it is made, and the run's limit is
     checked before every call, retries and resumed runs included;
   * a call whose outcome is unknown (an ambiguous timeout, a crash mid-request) is never repeated
@@ -24,8 +24,6 @@ phases, one model on the graphics card at a time:
      version has at most `MAX_TRIES` tries. It keeps the try with the fewest problems (passed and
      "unsure" before failed; on a tie, the latest) and the others are deleted, except one the
      author chose meanwhile, which stays, marked with its own result.
-     Only a free provider remakes: with a `paid` one (OpenAI) a failed version is marked, not
-     made again, so a batch never costs more requests than the author confirmed.
 
 Pause stops before the next check or remake, and resume goes on from there. Cancel leaves the
 versions not checked yet "not_checked", and never keeps two tries of a version: a remake that is
@@ -84,11 +82,11 @@ __all__ = ["ImageWork", "JobError", "JobNotFound", "JobQueue", "JobRunning", "Jo
 log = logging.getLogger(__name__)
 
 RETRY_BACKOFF: tuple[float, ...] = (2.0, 8.0)  # seconds before the 2nd and 3rd try
-FINISH_TIMEOUT = 600.0  # the longest "finish the current item" waits (an OpenAI request's own limit)
+FINISH_TIMEOUT = 600.0  # the longest "finish the current item" waits (a slow picture's own limit)
 _RECENT_RUNS = 10  # finished runs listed in a snapshot besides the ones that need attention
 
 INTERRUPTED_ITEM = (
-    "BookCreator closed while this picture was being made. It may have been made (and charged); "
+    "BookCreator closed while this picture was being made. It may have been made; "
     "check, then retry it if you want."
 )
 INTERRUPTED_RUN = "Interrupted when BookCreator closed. Resume to make the rest."
@@ -248,7 +246,7 @@ class JobQueue:
     ) -> str:
         """Queue a picture run. `target` says what it is for ("illustrations", "illustration:<id>",
         "character:<id>") so the UI finds its runs without reading labels; like a text run, a
-        target has one live run at a time (a double click must not spend twice)."""
+        target has one live run at a time (a double click must not start it twice)."""
         if not items:
             raise JobError("There is nothing to make.")
         run = Run(
@@ -443,8 +441,8 @@ class JobQueue:
             self._stopping = True
             provider = self._provider
             interrupt = getattr(provider, "interrupt", None)
-            # Only work we stopped ourselves counts as cancelled; a remote request that fails
-            # now may still have been charged, so it keeps its "unknown".
+            # Only work we stopped ourselves counts as cancelled; a request that fails now may
+            # still have been made, so it keeps its "unknown".
             self._interrupted = callable(interrupt)
         self.cancel()
         if callable(interrupt):
@@ -723,7 +721,7 @@ class JobQueue:
 
     def _drop_locked(self, run: Run, item: Item) -> None:
         """Take a waiting item out of the run. One queued again after an unknown outcome keeps
-        its "unknown": it may still have been made (and paid for) the first time."""
+        its "unknown": it may still have been made the first time."""
         if item.retrying_unknown:
             self._set_item_locked(run, item, "unknown", UNKNOWN_KEPT)
         else:
@@ -1068,7 +1066,7 @@ class JobQueue:
         if loser is not None:
             self._discard_locked(item, loser[0], loser[1])
         live = run.state in LIVE_STATES or run.state == "paused"
-        remake = result["status"] == "failed" and tries < MAX_TRIES and live and not run.paid
+        remake = result["status"] == "failed" and tries < MAX_TRIES and live
         item.stage = "remake" if remake else None
         self._changed(run)
 
@@ -1244,8 +1242,6 @@ class JobQueue:
                 if checker is not None:
                     self._gpu_handed_over = False
                 provider = self._provider
-                if getattr(provider, "paid", False):
-                    run.paid = True  # its failed checks are marked, never remade
                 hand_over = (
                     self._before_local_gpu is not None
                     and getattr(provider, "local_gpu", False)
@@ -1255,7 +1251,7 @@ class JobQueue:
                     self._gpu_handed_over = True
             if checker is not None:
                 _release_checker(checker)
-                self._drop_card_if_free()  # a provider that does not use the card (paid) needs none
+                self._drop_card_if_free()  # a provider that does not use the card needs none
             if hand_over:
                 self._hand_over_gpu()
             try:

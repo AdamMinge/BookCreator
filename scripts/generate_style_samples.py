@@ -66,10 +66,7 @@ def make_store(root: Path, style) -> BookStore:
     spec = BookSpec(
         id="style-sample", title="Style sample", page_size=fmt.default_page_size,
         story=StoryInputs(), characters=[], style=style, format=fmt,
-        generation=GenerationSettings(
-            text_provider="anthropic", image_provider="local", openai_model="gpt-image-1",
-            local_engine="", local_quality=QUALITY,
-        ),
+        generation=GenerationSettings(local_engine="", local_quality=QUALITY),
     )  # fmt: skip
     store = BookStore.create(root / "book", spec)
     scene = Illustration(id="scene-sample", description=SCENE, aspect_ratio=1.0, cast=[])

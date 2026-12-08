@@ -38,7 +38,7 @@ def ctx(tmp_path):
         text_provider="anthropic", books_dir=str(tmp_path / "books"), cache_dir=str(tmp_path / "cache")
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
     yield ctx
     ctx.shutdown()
@@ -215,11 +215,11 @@ def test_the_end_to_end_server_runs_on_the_fake_providers_inside_its_own_folder(
     try:
         assert ctx.fake_providers is True
         # the fake story writer, slowed only when the e2e data folder says so (`text-delay`)
-        assert isinstance(ctx.text_factory(None, None), fake_providers.FakeStoryLLM)
+        assert isinstance(ctx.text_factory(None), fake_providers.FakeStoryLLM)
         # the same fake pictures, slowed only when the e2e data folder says so (`image-delay`)
         from bookcreator.testing.fakes import VaryingImageProvider
 
-        assert isinstance(ctx.image_factory(None, None), VaryingImageProvider)
+        assert isinstance(ctx.image_factory(None), VaryingImageProvider)
         for place in (ctx.config_dir, ctx.presets_dir, Path(ctx.prefs.books_dir), Path(ctx.prefs.cache_dir)):
             assert Path(place).is_relative_to(tmp_path / "e2e"), place
     finally:

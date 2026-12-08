@@ -34,10 +34,9 @@ from bookcreator.core.staleness import (
 )
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore
-from bookcreator.images.base import GenerationError
+from bookcreator.images.base import Capabilities, GenerationError
 from bookcreator.images.budget import reference_budget
 from bookcreator.images.local import local_capabilities
-from bookcreator.images.openai import OpenAIImageProvider
 from bookcreator.images.prompts import scene_request
 from bookcreator.services import NotFound, OpenBook, characters, illustrations, places
 from bookcreator.services import plan as plan_service
@@ -46,7 +45,7 @@ from bookcreator.settings.prefs import Preferences, new_book_spec
 from bookcreator.story.planner import panel_aspect
 from bookcreator.testing.fakes import VaryingImageProvider
 
-OPENAI = OpenAIImageProvider.capabilities
+MANY = Capabilities(16, {"human", "animal", "other"}, None, False)  # many references, every view
 LOCAL = local_capabilities("", 512)  # six reference images
 ROLES = ("canonical", "face", "body", "three_quarter")
 HEADING = "Places and things in this picture:"
@@ -65,12 +64,11 @@ def make_book(root: Path, name="book") -> OpenBook:
         text_provider="anthropic",
         books_dir=str(root / "books"),
         cache_dir=str(root / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     spec = new_book_spec(ctx.prefs, name.title(), "square-picture-book", "anime-film", ctx.presets_dir)
     book = OpenBook.open(BookStore.create(root / name, spec), ctx)
     book.provider = provider
@@ -122,12 +120,6 @@ def book(tmp_path):
     book.close()
 
 
-def set_provider(book, provider):
-    spec = book.store.spec.model_copy(deep=True)
-    spec.generation.image_provider = provider
-    book.store.save_spec(spec)
-
-
 def save_plan(book, *pictures):
     """A story of a beat per picture, and a plan of a page per picture (their shape as a page
     makes it, so that a later edit through the plan's own save changes nothing else)."""
@@ -145,7 +137,7 @@ def save_plan(book, *pictures):
 
 def test_scene_prompt_numbers_place_references_after_characters(book):
     save_plan(book, picture("ill-1", "max", "leo", places_=["garden", "teddy"]))
-    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=OPENAI)
+    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=MANY)
     assert [(r.character_id, r.role) for r in request.references] == [
         ("max", "face"), ("max", "body"), ("max", "three_quarter"),
         ("leo", "face"), ("leo", "body"), ("leo", "three_quarter"),
@@ -172,7 +164,7 @@ def test_scene_prompt_numbers_place_references_after_characters(book):
 
 def test_a_picture_of_a_place_alone_counts_its_references_from_one(book):
     save_plan(book, picture("ill-1", places_=["teddy", "teddy"]))  # named twice: sent once
-    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=OPENAI)
+    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=MANY)
     assert [r.character_id for r in request.references] == ["teddy"]
     assert "Characters in this picture:" not in request.prompt
     assert "It must look exactly like Reference image 1." in request.prompt
@@ -186,7 +178,7 @@ def test_place_numbers_follow_the_running_reference_count_when_an_item_has_sever
     approve(book.store, "garden", ("canonical", "face"))
     approve(book.store, "teddy", ("canonical", "face"))
     save_plan(book, picture("ill-1", "max", places_=["garden", "teddy"]))
-    two_each = replace(OPENAI, scene_roles={**OPENAI.scene_roles, "item": ("canonical", "face")})
+    two_each = replace(MANY, scene_roles={**MANY.scene_roles, "item": ("canonical", "face")})
     request = scene_request(book.store.spec, book.store, "ill-1", capabilities=two_each)
     assert [(r.character_id, r.role) for r in request.references[3:]] == [
         ("garden", "canonical"), ("garden", "face"), ("teddy", "canonical"), ("teddy", "face"),
@@ -200,7 +192,7 @@ def test_place_numbers_follow_the_running_reference_count_when_an_item_has_sever
 
 def test_a_picture_without_places_has_no_places_lines(book):
     save_plan(book, picture("ill-1", "max"))
-    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=OPENAI)
+    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=MANY)
     assert HEADING not in request.prompt and "Reference image 4" not in request.prompt
     assert request.options["places"] == []
 
@@ -210,17 +202,17 @@ def test_scene_refuses_missing_and_stale_place_looks(book):
     store = book.store
     del store.state.references["garden"]
     with pytest.raises(BookError) as missing:
-        scene_request(store.spec, store, "ill-1", capabilities=OPENAI)
+        scene_request(store.spec, store, "ill-1", capabilities=MANY)
     assert str(missing.value) == (
         "Garden has no approved look yet. Approve it in Places & things before making pictures with it."
     )
 
     approve(store, "garden", ("canonical",))
-    scene_request(store.spec, store, "ill-1", capabilities=OPENAI)  # fine again
+    scene_request(store.spec, store, "ill-1", capabilities=MANY)  # fine again
     places.update_place(book, "garden", {"description": "A garden at night"})
     reason = references_reason(store, "garden")
     with pytest.raises(BookError) as stale:
-        scene_request(store.spec, store, "ill-1", capabilities=OPENAI)
+        scene_request(store.spec, store, "ill-1", capabilities=MANY)
     assert str(stale.value) == (
         f"The look of Garden is out of date: {reason} "
         "Make new looks or keep the old one (Accept as is) in Places & things."
@@ -228,7 +220,7 @@ def test_scene_refuses_missing_and_stale_place_looks(book):
     assert "description" in reason
     # keeping the old look lets the scene through, as for a character
     accept_stale(store, "references/garden")
-    scene_request(store.spec, store, "ill-1", capabilities=OPENAI)
+    scene_request(store.spec, store, "ill-1", capabilities=MANY)
 
 
 def references_reason(store, pid):
@@ -243,10 +235,10 @@ def test_a_look_that_changed_after_approval_or_lost_its_file_is_refused_with_wor
     look = store.path(store.state.references["garden"].files["canonical"])
     look.write_bytes(png_bytes("black"))
     with pytest.raises(BookError, match="Garden.*changed after it was approved"):
-        scene_request(store.spec, store, "ill-1", capabilities=OPENAI)
+        scene_request(store.spec, store, "ill-1", capabilities=MANY)
     look.unlink()
     with pytest.raises(BookError, match="Garden.*missing from the book"):
-        scene_request(store.spec, store, "ill-1", capabilities=OPENAI)
+        scene_request(store.spec, store, "ill-1", capabilities=MANY)
 
 
 # --------------------------------------------------------------------- the budget
@@ -256,7 +248,7 @@ def test_budget_refuses_three_characters_and_a_place_locally_with_words(book):
     pic = picture("ill-1", "max", "leo", "zoe", places_=["garden"])
     save_plan(book, pic)
     assert reference_budget(LOCAL, pic) == (7, 6)  # 3 characters x 2 + 1 place
-    assert reference_budget(OPENAI, pic) == (10, 16)  # 3 x 3 + 1
+    assert reference_budget(MANY, pic) == (10, 16)  # 3 x 3 + 1
     request = scene_request(book.store.spec, book.store, "ill-1", capabilities=LOCAL)
     assert len(request.references) == 7  # built whole: never trimmed to fit
     with pytest.raises(GenerationError) as refused:
@@ -294,11 +286,11 @@ def test_light_mode_fits_three_characters_and_a_place_locally(book):
     assert "must match Reference image 4: same layout" in request.prompt
 
 
-def test_light_mode_sends_one_image_per_character_for_openai_and_keeps_places(book):
+def test_light_mode_sends_one_image_per_character_and_keeps_places(book):
     pic = picture("ill-1", "max", "leo", places_=["garden"], detail="light")
     save_plan(book, pic)
-    assert reference_budget(OPENAI, pic) == (3, 16)
-    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=OPENAI)
+    assert reference_budget(MANY, pic) == (3, 16)
+    request = scene_request(book.store.spec, book.store, "ill-1", capabilities=MANY)
     assert [(r.character_id, r.role) for r in request.references] == [
         ("max", "body"), ("leo", "body"), ("garden", "canonical"),
     ]  # fmt: skip
@@ -380,14 +372,14 @@ def test_list_view_says_what_each_picture_needs_and_the_engine_takes(book):
 
 
 def test_list_view_limit_is_null_without_capabilities(book):
-    def no_key(spec, secrets):
-        raise GenerationError("No OpenAI API key. Add one in Settings.", "auth")
+    def not_ready(spec):
+        raise GenerationError("The local image engine is not ready.", "invalid")
 
-    book.ctx.image_factory = no_key
+    book.ctx.image_factory = not_ready
     save_plan(book, picture("ill-1", "max", "leo", places_=["garden"]))
     view = illustrations.list_view(book)
     (item,) = view["illustrations"]
-    assert item["limit"] is None and item["needed"] == 7  # 2 x 3 + 1, and still known
+    assert item["limit"] is None and item["needed"] == 5  # 2 x 2 + 1 (the local views), still known
     assert item["places"] == ["garden"]
 
 
@@ -407,10 +399,10 @@ def test_estimate_lists_over_budget_pictures(book):
 
 
 def test_estimate_has_no_over_budget_when_the_engine_cannot_be_read(book):
-    def no_key(spec, secrets):
-        raise GenerationError("No OpenAI API key. Add one in Settings.", "auth")
+    def not_ready(spec):
+        raise GenerationError("The local image engine is not ready.", "invalid")
 
-    book.ctx.image_factory = no_key
+    book.ctx.image_factory = not_ready
     save_plan(book, picture("ill-1", "max", "leo", "zoe", "ann", places_=["garden"]))
     assert illustrations.batch_estimate(book, ["ill-1"], 1)["over_budget"] == []
 
@@ -486,7 +478,6 @@ def test_declared_capabilities_fallback_keeps_the_reference_size(book):
     from bookcreator.images.engine_options import declared_capabilities
 
     spec = book.store.spec.model_copy(deep=True)
-    spec.generation.image_provider = "local"
     spec.generation.local_engine = "some-other-engine"
     for ref_size, expected in ((512, 6), (768, 4)):
         spec.generation.local_quality = "custom"

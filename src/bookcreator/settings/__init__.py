@@ -1,1 +1,1 @@
-"""Global settings shared by every book: preferences, API keys and the book library."""
+"""Global settings shared by every book: preferences and the book library."""

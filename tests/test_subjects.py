@@ -56,12 +56,11 @@ def make_book(root: Path, name="book") -> OpenBook:
         text_provider="anthropic",
         books_dir=str(root / "books"),
         cache_dir=str(root / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     spec = new_book_spec(ctx.prefs, name.title(), "square-picture-book", "anime-film", ctx.presets_dir)
     return OpenBook.open(BookStore.create(root / name, spec), ctx)
 

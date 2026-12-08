@@ -46,17 +46,9 @@ _FIGURE_RULES = (
 _ANIMAL_FIGURE_RULES = _FIGURE_RULES.replace(", with the full outfit visible,", ",")
 
 
-def aspect_size(aspect: float, provider: str, edge: int = 1024) -> tuple[int, int]:
-    """The (width, height) to ask `provider` for a picture of width/height `aspect`.
-
-    A local engine gets about `edge`² pixels (its quality setting decides `edge`)."""
-    if provider == "openai":
-        if aspect >= 1.2:
-            return (1536, 1024)
-        if aspect <= 1 / 1.2:
-            return (1024, 1536)
-        return (1024, 1024)
-    # Local engines: about edge x edge pixels, multiples of 64, never extreme.
+def aspect_size(aspect: float, edge: int = 1024) -> tuple[int, int]:
+    """The (width, height) to ask the local engine for a picture of width/height `aspect`: about
+    `edge`² pixels (its quality setting decides `edge`), multiples of 64, never extreme."""
     aspect = min(max(aspect, 0.5), 2.0)
     width = round(math.sqrt(edge * edge * aspect) / 64) * 64
     height = round(width / aspect / 64) * 64
@@ -65,7 +57,7 @@ def aspect_size(aspect: float, provider: str, edge: int = 1024) -> tuple[int, in
 
 def _size(spec: BookSpec, aspect: float) -> tuple[int, int]:
     edge = engine_options(spec).get("local", {}).get("size")  # a local engine's quality sets it
-    return aspect_size(aspect, _provider(spec), *([edge] if edge else []))
+    return aspect_size(aspect, *([edge] if edge else []))
 
 
 # ------------------------------------------------------- what a character is
@@ -453,11 +445,8 @@ def _outfit_text(character: Character, outfit: str) -> str:
     return character.outfits[outfit] or outfit
 
 
-def _style_line(spec: BookSpec, provider: str) -> str:
-    style = spec.style
-    text = style.prompt.strip()
-    if provider == "openai" and style.openai_prompt.strip():
-        text = f"{text} {style.openai_prompt.strip()}"
+def _style_line(spec: BookSpec) -> str:
+    text = spec.style.prompt.strip()
     return f"Art style: {text}" if text else ""
 
 
@@ -478,11 +467,8 @@ def _reference_line(
     return "; ".join(items) + "."
 
 
-def _finish(lines: list[str], spec: BookSpec, provider: str) -> str:
-    """Join the prompt lines; OpenAI has no negative prompt, so the style's avoid goes inline."""
-    avoid = spec.style.avoid.strip()
-    if provider == "openai" and avoid:
-        lines = [*lines, f"Avoid: {avoid}"]
+def _finish(lines: list[str]) -> str:
+    """Join the prompt lines (the style's avoid goes to the engine as its negative prompt)."""
     return "\n".join([line for line in lines if line] + [NO_TEXT])
 
 
@@ -498,16 +484,11 @@ def _reference(store: BookStore, rel: str, subject: Subject, role: str) -> Refer
         ) from None
 
 
-def _provider(spec: BookSpec) -> str:
-    return spec.generation.image_provider
-
-
 # --------------------------------------------------------------------- designs
 
 
 def design_request(spec: BookSpec, store: BookStore, character_id: str) -> ImageRequest:
     """One full-figure design of a character, optionally guided by their photos."""
-    provider = _provider(spec)
     character = find_character(spec, character_id)
     photos = [
         _reference(store, rel, character, "photo") for rel in photo_paths_used(spec, character)
@@ -516,7 +497,7 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
 
     outfit = _outfit_text(character, character.default_outfit)
     lines = [
-        _style_line(spec, provider),
+        _style_line(spec),
         f"Character design of {character.name}, {drawn_as(character)}.",
         _real_animal_lines(character, character.default_outfit)
         if _real_animal(character)
@@ -531,14 +512,14 @@ def design_request(spec: BookSpec, store: BookStore, character_id: str) -> Image
         ]
     return ImageRequest(
         operation="design",
-        prompt=_finish(lines, spec, provider),
+        prompt=_finish(lines),
         avoid=spec.style.avoid,
         references=photos,
         width=width,
         height=height,
         seed=None,
         options={
-            "fingerprint": reference_inputs_fingerprint(store, character_id),
+            "fingerprint": reference_inputs_fingerprint(store, character_id, spec.generation.image_provider),
             "kinds": [character.kind],
             "character_id": character_id,
             "outfit": character.default_outfit,
@@ -554,9 +535,7 @@ def _plain(text: str) -> str:
 
 def place_design_request(spec: BookSpec, store: BookStore, place_id: str) -> ImageRequest:
     """One look of a place (an establishing view, 3:2) or a thing (the object alone, 1:1), in the
-    book's style, optionally guided by its photos (all of them locally, for OpenAI only when the
-    place or thing allows it)."""
-    provider = _provider(spec)
+    book's style, optionally guided by its photos."""
     place = find_subject(spec, place_id)
     if not isinstance(place, Place):
         raise BookError(f"{place.name} is not a place or thing")
@@ -564,7 +543,7 @@ def place_design_request(spec: BookSpec, store: BookStore, place_id: str) -> Ima
     description = _plain(place.description)
     if place.kind == "place":
         lines = [
-            _style_line(spec, provider),
+            _style_line(spec),
             f"An establishing view of {place.name}" + (f": {description}" if description else "")
             + ". Drawn in the book's style. No people or animals, no text or signs with writing.",
         ]
@@ -575,7 +554,7 @@ def place_design_request(spec: BookSpec, store: BookStore, place_id: str) -> Ima
         aspect, label = 3 / 2, "photo of the real place"
     else:
         lines = [
-            _style_line(spec, provider),
+            _style_line(spec),
             f"{place.name}" + (f": {description}" if description else "")
             + ". The object alone, centred, whole, on a plain light background; no people, no text.",
         ]
@@ -586,14 +565,14 @@ def place_design_request(spec: BookSpec, store: BookStore, place_id: str) -> Ima
     width, height = _size(spec, aspect)
     return ImageRequest(
         operation="design",
-        prompt=_finish(lines, spec, provider),
+        prompt=_finish(lines),
         avoid=spec.style.avoid,
         references=photos,
         width=width,
         height=height,
         seed=None,
         options={
-            "fingerprint": reference_inputs_fingerprint(store, place_id),
+            "fingerprint": reference_inputs_fingerprint(store, place_id, spec.generation.image_provider),
             "kinds": [],  # the kinds of characters in it: none
             "place_id": place_id,
             "place_kind": place.kind,
@@ -606,7 +585,6 @@ def view_request(
     spec: BookSpec, store: BookStore, character_id: str, canonical_candidate_id: str, role: str
 ) -> ImageRequest:
     """One reference view (face, body, ...) of the approved design; the design is the only reference."""
-    provider = _provider(spec)
     character = find_character(spec, character_id)
     canonical = next(
         (c for c in store.candidates(f"design/{character_id}") if c.id == canonical_candidate_id),
@@ -625,7 +603,7 @@ def view_request(
         else "face, hair, body, colours and outfit"
     )
     lines = [
-        _style_line(spec, provider),
+        _style_line(spec),
         _reference_line([reference], names={character.id: _label(character)}),
         f"Draw {character.name}, {drawn_as(character)}.",
         f"Show {brief}. It must be exactly the character in Reference image 1: same {same}.",
@@ -637,14 +615,14 @@ def view_request(
     ]
     return ImageRequest(
         operation="view",
-        prompt=_finish(lines, spec, provider),
+        prompt=_finish(lines),
         avoid=spec.style.avoid,
         references=[reference],
         width=width,
         height=height,
         seed=None,
         options={
-            "fingerprint": reference_inputs_fingerprint(store, character_id),
+            "fingerprint": reference_inputs_fingerprint(store, character_id, spec.generation.image_provider),
             "kinds": [character.kind],
             "character_id": character_id,
             "role": role,
@@ -768,7 +746,6 @@ def scene_request(
     A caller that makes many requests passes one `view`, so that the page plan and the photo
     hashes are read once.
     """
-    provider = _provider(spec)
     view = view or StalenessView(store)
     if view.plan is None:
         raise BookError("This book has no page plan yet")
@@ -828,7 +805,7 @@ def scene_request(
         framing = "A picture-book scene"
     cast = list({c.id: c for c, _, _ in members}.values())  # each character once, in order
     lines = [
-        _style_line(spec, provider),
+        _style_line(spec),
         f"{framing}: {_names_for_ids(illustration.description, cast)}",
         _cast_line(cast),
     ]
@@ -856,7 +833,7 @@ def scene_request(
     width, height = _size(spec, illustration.aspect_ratio)
     return ImageRequest(
         operation="scene" if illustration.kind == "scene" else "cover",
-        prompt=_finish(lines, spec, provider),
+        prompt=_finish(lines),
         avoid=spec.style.avoid,
         references=references,
         width=width,

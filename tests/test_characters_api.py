@@ -40,12 +40,11 @@ def ctx(tmp_path, provider):
         text_provider="anthropic",
         books_dir=str(tmp_path / "books"),
         cache_dir=str(tmp_path / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     yield ctx
     ctx.shutdown()
 
@@ -376,12 +375,12 @@ def test_write_looks_failures_are_reported(client, ctx, book_id):
         def complete(self, system, user):
             return "   "
 
-    ctx.text_factory = lambda spec, secrets: Empty()
+    ctx.text_factory = lambda spec: Empty()
     cid = client.post(url(book_id, "characters"), json={"name": "Rex"}).json()["character_id"]
     response = client.post(url(book_id, f"characters/{cid}/looks"))
     assert response.status_code == 502 and response.json()["code"] == "text_failed"
     # a provider that cannot be set up (no key, say): a message, not a crash
-    def no_key(spec, secrets):
+    def no_key(spec):
         raise TextError("No Anthropic API key. Add one in Settings, or pick another provider.")
 
     ctx.text_factory = no_key
@@ -407,7 +406,7 @@ def test_looks_are_asked_as_plain_text_and_the_model_is_let_go(client, ctx, book
         def release(self):
             calls.append(f"release(plain={self.plain})")
 
-    ctx.text_factory = lambda spec, secrets: Story()
+    ctx.text_factory = lambda spec: Story()
     cid = client.post(url(book_id, "characters"), json={"name": "Rex"}).json()["character_id"]
     response = client.post(url(book_id, f"characters/{cid}/looks"))
     assert response.status_code == 200 and response.json()["looks"] == "A small brown dog."
@@ -419,7 +418,7 @@ def test_looks_are_cut_to_400_characters(client, ctx, book_id):
         def complete(self, system, user):
             return "  " + "a" * 900 + "  "
 
-    ctx.text_factory = lambda spec, secrets: Long()
+    ctx.text_factory = lambda spec: Long()
     cid = client.post(url(book_id, "characters"), json={"name": "Rex"}).json()["character_id"]
     assert client.post(url(book_id, f"characters/{cid}/looks")).json()["looks"] == "a" * 400
 

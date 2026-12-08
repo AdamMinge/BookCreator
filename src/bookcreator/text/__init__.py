@@ -1,2 +1,2 @@
-"""Story-text backends behind one `complete()` call: the local story model (`local`, the default),
-and Anthropic, OpenAI, Codex CLI and Ollama."""
+"""Story-text backends behind one `complete()` call: the story model of the app's local AI
+engine (`local`)."""

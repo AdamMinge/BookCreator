@@ -48,13 +48,12 @@ def ctx(tmp_path):
         text_provider="anthropic",
         books_dir=str(tmp_path / "books"),
         cache_dir=str(tmp_path / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None, library=Library(config), presets_dir=config / "presets"
+        config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
     )
     provider = VaryingImageProvider()
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     yield ctx
     ctx.shutdown()
 
@@ -125,10 +124,11 @@ def test_create_update_delete_and_the_book_payload(client, book_id):
     assert payload["statuses"]["references"]["teddy"] == "missing"
     assert payload["statuses"]["used_in"]["teddy"] == []
 
-    edited = client.put(url(book_id, "places/teddy"), json={"description": "A brown bear", "use_photos_with_openai": True})
+    edited = client.put(url(book_id, "places/teddy"), json={"description": "A brown bear"})
     assert edited.status_code == 200
     assert edited.json()["spec"]["places"][0]["description"] == "A brown bear"
-    assert edited.json()["spec"]["places"][0]["use_photos_with_openai"] is True
+    # the old consent to send photos to OpenAI is not set by this version
+    assert client.put(url(book_id, "places/teddy"), json={"use_photos_with_openai": True}).status_code == 422
 
     assert client.post(url(book_id, "places"), json={"name": "X", "kind": "person"}).status_code == 422
     assert client.post(url(book_id, "places"), json={"kind": "place"}).status_code == 422
@@ -334,7 +334,7 @@ def test_use_in_scenes_is_refused_while_the_plan_is_being_made(client, ctx, book
             assert proceed.wait(WAIT), "the test never opened the gate"
             return super().complete(system, user)
 
-    ctx.text_factory = lambda spec, secrets: Gated(["{}"])
+    ctx.text_factory = lambda spec: Gated(["{}"])
     assert client.post(url(book_id, "plan/generate")).status_code == 200
     assert started.wait(WAIT)
     try:
@@ -371,7 +371,7 @@ def test_delete_from_story_over_http(client, ctx, book_id):
 
 def test_deleting_a_place_over_http_while_its_designs_are_made_is_a_409(client, ctx, book_id, monkeypatch):
     pid = add_garden(client, book_id)
-    provider = ctx.image_factory(None, None)
+    provider = ctx.image_factory(None)
     gate = Gate(provider, monkeypatch)
     assert client.post(url(book_id, f"places/{pid}/designs"), json={"count": 1}).status_code == 200
     assert gate.started.wait(WAIT)

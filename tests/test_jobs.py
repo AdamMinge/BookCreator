@@ -23,7 +23,6 @@ from bookcreator.jobs.queue import RETRY_BACKOFF, ImageWork, JobError, JobQueue,
 from bookcreator.services import OpenBook
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences, new_book_spec
-from bookcreator.settings.secrets import Secrets
 
 FAKE_ENGINE = "bookcreator.testing.fakes:SlowFakeEngine"
 WAIT = 10.0  # generous upper bound; the tests finish in milliseconds when nothing is wrong
@@ -623,7 +622,6 @@ def make_ctx(root: Path) -> AppContext:
     return AppContext(
         config_dir=config,
         prefs=prefs,
-        secrets=Secrets(),
         library=Library(config),
         presets_dir=config / "presets",
     )
@@ -631,9 +629,8 @@ def make_ctx(root: Path) -> AppContext:
 
 def test_open_book_finish_waits_for_the_current_item(store, tmp_path):
     ctx = make_ctx(tmp_path)
-    ctx.prefs.openai_concurrency = 1
     provider = GatedProvider(gate={1})
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     book = OpenBook.open(store, ctx)
     run_id = asyncio.run(book.queue.submit_images("Pictures", [work(store, i) for i in IDS[:3]]))
     assert provider.started.wait(WAIT)
@@ -656,9 +653,8 @@ def test_open_book_finish_waits_for_the_current_item(store, tmp_path):
 
 def test_open_book_cancel_stops_pending_work(store, tmp_path):
     ctx = make_ctx(tmp_path)
-    ctx.prefs.openai_concurrency = 1
     provider = GatedProvider(gate={1})
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     book = OpenBook.open(store, ctx)
     run_id = asyncio.run(book.queue.submit_images("Pictures", [work(store, i) for i in IDS[:3]]))
     assert provider.started.wait(WAIT)
@@ -792,7 +788,7 @@ def api(tmp_path):
 def test_api_progress_events(api):
     client, ctx, book_id, book = api
     provider = FakeImageProvider()
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     with client.websocket_connect(f"ws://127.0.0.1:{PORT}/api/events?book_id={book_id}") as ws:
         run_id = asyncio.run(
             book.queue.submit_images("Pictures", [work(book.store, i) for i in IDS[:3]])
@@ -815,7 +811,7 @@ def test_api_progress_events(api):
 def test_job_routes(api):
     client, ctx, book_id, book = api
     provider = GatedProvider(gate={1})
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     base = f"/api/books/{book_id}/jobs"
     run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, i) for i in IDS[:2]]))
     assert provider.started.wait(WAIT)
@@ -932,13 +928,12 @@ def test_resume_after_the_book_folder_moved(store, tmp_path):
 
 def two_books(tmp_path, store):
     ctx = make_ctx(tmp_path)
-    ctx.prefs.openai_concurrency = 1
     prefs = Preferences(text_provider="anthropic")
     spec = new_book_spec(prefs, "Other", "square-picture-book", "anime-film", tmp_path / "presets")
     other = BookStore.create(tmp_path / "other", spec)
     other.save_revision("plan", make_plan())
     providers = {store.spec.id: GatedProvider(gate={1}), other.spec.id: GatedProvider(gate={1})}
-    ctx.image_factory = lambda spec, secrets: providers[spec.id]
+    ctx.image_factory = lambda spec: providers[spec.id]
     books = [OpenBook.open(s, ctx) for s in (store, other)]
     for book in books:
         ctx.open_books[book.store.spec.id] = book
@@ -1015,7 +1010,7 @@ def test_controls_can_act_on_one_run(store):
 def test_job_routes_can_target_one_run(api):
     client, ctx, book_id, book = api
     provider = GatedProvider(gate={1})
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     first = asyncio.run(book.queue.submit_images("A", [work(book.store, "ill-1")]))
     second = asyncio.run(book.queue.submit_images("B", [work(book.store, "ill-2")]))
     assert provider.started.wait(WAIT)
@@ -1307,7 +1302,7 @@ def test_details_of_text_work_have_no_open_target(store):
 
 def test_a_run_whose_log_was_deleted_has_no_details(api):
     client, ctx, book_id, book = api
-    ctx.image_factory = lambda spec, secrets: FakeImageProvider()
+    ctx.image_factory = lambda spec: FakeImageProvider()
     run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, "ill-1")]))
     assert book.queue.wait_idle(WAIT)
     base = f"/api/books/{book_id}/jobs"
@@ -1323,7 +1318,7 @@ def test_a_run_whose_log_was_deleted_has_no_details(api):
 
 def test_the_details_route_and_unknown_runs(api):
     client, ctx, book_id, book = api
-    ctx.image_factory = lambda spec, secrets: FakeImageProvider()
+    ctx.image_factory = lambda spec: FakeImageProvider()
     run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, "ill-1")]))
     assert book.queue.wait_idle(WAIT)
     base = f"/api/books/{book_id}/jobs"
@@ -1342,7 +1337,7 @@ def test_the_details_route_and_unknown_runs(api):
 def test_the_list_includes_created_at_and_ended_at(api):
     client, ctx, book_id, book = api
     provider = GatedProvider(gate={1})
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     run_id = asyncio.run(book.queue.submit_images("Pictures", [work(book.store, "ill-1")]))
     assert provider.started.wait(WAIT)
     base = f"/api/books/{book_id}/jobs"
@@ -1420,12 +1415,12 @@ def test_open_book_queue_unloads_the_context_engine(tmp_path, store):
             Engine.unloads += 1
 
     ctx = AppContext(
-        config_dir=tmp_path / "c", prefs=Preferences(), secrets=Secrets(), library=Library(tmp_path / "c"),
+        config_dir=tmp_path / "c", prefs=Preferences(), library=Library(tmp_path / "c"),
         presets_dir=tmp_path / "p",
     )
     ctx.engine = Engine()
     provider = LocalGpuProvider([])
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     book = OpenBook.open(store, ctx)
     submit(book.queue, IDS[:1], store)
     assert book.queue.wait_idle(WAIT)
@@ -1879,7 +1874,7 @@ def test_open_book_queue_checks_with_the_context_checker(tmp_path, store):
     ctx.engine = FakeLocalEngine(installed=True)
     checker = FakePictureChecker({"ill-1": PASSED})
     ctx.checker_factory = lambda: checker
-    ctx.image_factory = lambda spec, secrets: FakeImageProvider()
+    ctx.image_factory = lambda spec: FakeImageProvider()
     book = OpenBook.open(store, ctx)
     submit_checked(book.queue, ["ill-1"], store)
     assert book.queue.wait_idle(WAIT)
@@ -2057,27 +2052,21 @@ def test_controls_answer_at_once_while_the_checker_is_being_asked_for(store):
         queue.close()
 
 
-class PaidPictures(FakeImageProvider):
-    paid = True  # like the OpenAI provider: every request costs money
+class FlaggedPictures(FakeImageProvider):
+    paid = True  # an attribute the queue once read: it no longer means anything
 
 
-def test_with_a_paid_provider_pictures_are_checked_but_never_remade(store):
-    from bookcreator.images.openai import OpenAIImageProvider
-
-    assert OpenAIImageProvider.paid is True
-    assert not getattr(GpuWorkerClient, "paid", False)  # the local engine remakes
-    pictures = PaidPictures()
+def test_every_failed_check_is_remade_whatever_the_provider_says(store):
+    pictures = FlaggedPictures()
     checker = RecordingChecker([], {"ill-1": failed("Ruby is missing")})
     queue = checking_queue(store, pictures, checker)
     run_id = submit_checked(queue, IDS[:2], store)
     assert queue.wait_idle(WAIT)
     queue.close()
-    assert pictures.calls == 2  # what the author confirmed, and no more
-    assert [iid for iid, _ in checker.checked] == ["ill-1", "ill-2"]  # both are checked
-    assert check_of(store, "ill-1") == [{"status": "failed", "problems": ["Ruby is missing"], "tries": 1}]
+    assert pictures.calls == 2 + 2  # two pictures, and ill-1 made twice more (MAX_TRIES)
+    assert check_of(store, "ill-1") == [{"status": "failed", "problems": ["Ruby is missing"], "tries": 3}]
     assert check_of(store, "ill-2") == [{"status": "passed", "problems": [], "tries": 1}]
-    run = run_of(queue, run_id)
-    assert (run["state"], run["requests"], run["phase"]) == ("complete", 2, "checking")
+    assert run_of(queue, run_id)["state"] == "complete"
 
 
 # ------------------------------------------------- the loop survives a log it cannot write

@@ -46,6 +46,7 @@ from bookcreator.core.models import (
     BookState,
     Candidate,
     PagePlan,
+    RecordedProvider,
     ReferenceSet,
     StoryDraft,
     Target,
@@ -628,7 +629,7 @@ class BookStore:
         images: dict[str, bytes],
         fingerprint: str,
         inputs: dict[str, str],
-        provider: Literal["openai", "local"] | None = None,
+        provider: RecordedProvider | None = None,
     ) -> ReferenceSet:
         """Approve a character's references: write `images` (role -> PNG bytes) as a new
         immutable revision and make it the character's approved set. Older revisions are kept.

@@ -243,8 +243,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.debug:
         # Debug level for the app's own records only, on a handler of their own (stderr, the
         # terminal the app was started from; timestamps are in the records). The root logger stays
-        # at WARNING: the Anthropic and OpenAI libraries log full request options at debug level
-        # (prompts, and the photos of characters that opted in), and those must never be printed.
+        # at WARNING: libraries such as httpx log full requests at debug level (prompts, and the
+        # stories and pictures of the book), and those are not for the terminal.
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         app_logger = logging.getLogger("bookcreator")

@@ -44,19 +44,16 @@ def png_bytes(color="red", size=(8, 6), fmt="PNG") -> bytes:
 def make_ctx(root: Path, provider) -> AppContext:
     config = root / "config"
     prefs = Preferences(
-        text_provider="anthropic",
         books_dir=str(root / "books"),
         cache_dir=str(root / "cache"),
-        openai_concurrency=1,
     )
     ctx = AppContext(
         config_dir=config,
         prefs=prefs,
-        secrets=None,  # never read: the image factory below ignores it
         library=Library(config),
         presets_dir=config / "presets",
     )
-    ctx.image_factory = lambda spec, secrets: provider
+    ctx.image_factory = lambda spec: provider
     return ctx
 
 
@@ -284,15 +281,11 @@ def test_description_only_works_without_photos(book):
     assert request.operation == "design"
 
 
-def test_photos_are_only_sent_when_this_character_allows_it(book):
+def test_photos_always_guide_the_designs_they_stay_on_this_computer(book):
     rel = characters.add_photo(book, "max", "Me & Dad.JPG", png_bytes("tan", fmt="JPEG"))
     assert rel.startswith("characters/max/photos/") and (book.store.root / rel).is_file()
     assert book.store.spec.characters[0].photos == [rel]
 
-    make_designs(book, count=1)  # the character's toggle is off
-    assert book.provider.requests[-1].references == []
-
-    characters.update_character(book, "max", {"use_photos_with_openai": True})
     make_designs(book, count=1)
     sent = book.provider.requests[-1].references
     assert [(r.character_id, r.role) for r in sent] == [("max", "photo")]
@@ -326,16 +319,10 @@ def test_photos_are_stored_without_metadata_under_a_neutral_name(book):
 
 def test_what_the_provider_receives_carries_no_metadata_or_original_name(book):
     characters.add_photo(book, "max", "emma-smith-age-5.jpg", photo_bytes())
-    characters.update_character(book, "max", {"use_photos_with_openai": True})
     make_designs(book, count=1)
     (sent,) = book.provider.requests[-1].references
     data = Path(sent.path).read_bytes()
     assert b"Exif" not in data and b"emma-smith" not in data and "emma" not in Path(sent.path).name
-    # and what OpenAI's request carries: the data and the file name sent in the multipart part
-    from bookcreator.images.openai import OpenAIImageProvider
-
-    name, body, _ = OpenAIImageProvider._part(sent)
-    assert name.startswith("photo-") and b"Exif" not in body and b"emma-smith" not in body
 
 
 def test_other_photo_formats_are_cleaned_too(book):
@@ -349,49 +336,17 @@ def test_other_photo_formats_are_cleaned_too(book):
         assert b"emma-smith" not in stored and rel.endswith(suffix)
 
 
-def use_openai_photos(book, on=True):
-    characters.update_character(book, "max", {"use_photos_with_openai": on})
+def test_the_old_photo_consent_cannot_be_set_any_more(book):
+    with pytest.raises(BookError, match="use_photos_with_openai"):
+        characters.update_character(book, "max", {"use_photos_with_openai": True})
+    assert book.store.spec.characters[0].use_photos_with_openai is False
 
 
-def test_a_photo_that_is_not_sent_does_not_stale_the_references(book):
-    approved(book)  # an OpenAI book; the character's toggle is off
-    characters.add_photo(book, "max", "me.png", png_bytes("tan"))
-    assert references_status(book.store, "max") == "fresh"
-
-
-def test_turning_photos_on_or_off_changes_the_references_when_there_are_photos(book):
-    characters.add_photo(book, "max", "me.png", png_bytes("tan"))
-    approved(book)
-    assert references_status(book.store, "max") == "fresh"
-    use_openai_photos(book)
-    assert references_status(book.store, "max") == "stale"
-    reason = references_stale_reason(book.store, "max")
-    assert "photo" in reason and "description" not in reason
-    use_openai_photos(book, False)
-    assert references_status(book.store, "max") == "fresh"  # back to what they were made from
-
-
-def test_the_toggle_without_photos_changes_nothing(book):
-    approved(book)
-    use_openai_photos(book)
-    assert references_status(book.store, "max") == "fresh"
-
-
-def test_a_sent_photo_changes_the_reference_inputs(book):
-    use_openai_photos(book)
+def test_a_new_photo_changes_the_reference_inputs(book):
     approved(book)
     characters.add_photo(book, "max", "me.png", png_bytes("tan"))
     assert references_status(book.store, "max") == "stale"
     assert "photo" in references_stale_reason(book.store, "max")
-
-
-def test_a_local_book_uses_photos_without_the_toggle(book):
-    spec = book.store.spec.model_copy(deep=True)
-    spec.generation.image_provider = "local"
-    book.store.save_spec(spec)
-    approved(book)
-    characters.add_photo(book, "max", "me.png", png_bytes("tan"))
-    assert references_status(book.store, "max") == "stale"
 
 
 def test_prompts_and_staleness_agree_on_which_photos_are_used(book):
@@ -399,14 +354,15 @@ def test_prompts_and_staleness_agree_on_which_photos_are_used(book):
     from bookcreator.images.prompts import design_request
 
     rel = characters.add_photo(book, "max", "me.png", png_bytes("tan"))
-    for provider, toggle in (("openai", False), ("openai", True), ("local", False), ("local", True)):
+    for toggle in (False, True):  # what an older book may say about OpenAI
         spec = book.store.spec.model_copy(deep=True)
-        spec.generation.image_provider = provider
         spec.characters[0].use_photos_with_openai = toggle
         used = photo_paths_used(spec, spec.characters[0])
         attached = design_request(spec, book.store, "max").references
         assert [Path(r.path).relative_to(book.store.root).as_posix() for r in attached] == used
-        assert used == ([rel] if provider == "local" or toggle else [])
+        assert used == [rel]  # locally, always
+        # a picture OpenAI made used it only with the consent, and is judged so
+        assert photo_paths_used(spec, spec.characters[0], "openai") == ([rel] if toggle else [])
 
 
 def test_photos_must_be_images_and_can_be_removed_from_a_character(book):
@@ -483,56 +439,47 @@ def export_to(book, tmp_path, cid="max", name="max.zip") -> Path:
 # --------------------------------------------- the provider an approval is made under
 
 
-class OpenAIProvider(VaryingImageProvider):
-    name = "openai"  # what a real OpenAI run writes into a picture's metadata
-
-
 class LocalProvider(VaryingImageProvider):
-    name = "local"
-
-
-def use_provider(book, name, provider=None):
-    """Switch the book's image provider (and, when given, what makes the pictures)."""
-    spec = book.store.spec.model_copy(deep=True)
-    spec.generation.image_provider = name
-    book.store.save_spec(spec)
-    if provider is not None:
-        book.ctx.image_factory = lambda spec, secrets: provider
+    name = "local"  # what the local engine writes into a picture's metadata
 
 
 @pytest.fixture
 def photo_book(tmp_path):
-    """An OpenAI book whose Max has a photo he does not share with OpenAI."""
-    book = make_book(tmp_path, provider=OpenAIProvider())
-    use_provider(book, "openai")
+    """A book whose Max has a photo."""
+    book = make_book(tmp_path, provider=LocalProvider())
     characters.create_character(book, {"name": "Max", "description": "A tall boy with red hair"})
     characters.add_photo(book, "max", "me.png", png_bytes("tan"))
     yield book
     book.close()
 
 
-def test_approval_records_the_provider_the_design_was_made_with(photo_book):
+def test_an_old_design_made_by_openai_is_approved_as_it_was_made(photo_book, tmp_path):
+    """A design an older BookCreator made with OpenAI (without Max's photo: he never allowed it)
+    can still be chosen: the views are made locally, and the references record OpenAI, so they
+    are judged by the photo rule the design was made by."""
+    from bookcreator.core.models import Target
+    from bookcreator.core.staleness import reference_inputs_fingerprint
+
     book = photo_book
-    designs = make_designs(book)
-    use_provider(book, "local", LocalProvider())  # switched before approving
-    make_views(book, designs[1].id)  # the views are made locally, the design was not
+    store = book.store
+    staged = tmp_path / "old-design.png"
+    staged.write_bytes(png_bytes("purple"))
+    old = store.add_candidate(
+        Target(kind="design", id="max"), staged,
+        {"provider": "openai", "fingerprint": reference_inputs_fingerprint(store, "max", "openai")},
+    )  # fmt: skip
+    make_views(book, old.id)
     select_views(book)
     characters.approve_references(book, "max")
-    reference = book.store.state.references["max"]
+    reference = store.state.references["max"]
     assert reference.provider == "openai"
-    assert references_status(book.store, "max") == "fresh"
-    use_provider(book, "openai", OpenAIProvider())
-    assert references_status(book.store, "max") == "fresh"
+    assert references_status(store, "max") == "fresh"
 
 
-def test_references_made_locally_stay_fresh_when_the_book_switches_to_openai(photo_book):
-    book = photo_book
-    use_provider(book, "local", LocalProvider())
-    approved(book)  # the photo is used locally
-    assert book.store.state.references["max"].provider == "local"
-    assert references_status(book.store, "max") == "fresh"
-    use_provider(book, "openai", OpenAIProvider())  # Max does not share photos with OpenAI
-    assert references_status(book.store, "max") == "fresh"
+def test_references_made_locally_record_the_local_engine(photo_book):
+    approved(photo_book)  # the photo is used locally
+    assert photo_book.store.state.references["max"].provider == "local"
+    assert references_status(photo_book.store, "max") == "fresh"
 
 
 def test_an_approval_from_an_older_design_is_refused(photo_book):
@@ -543,7 +490,6 @@ def test_an_approval_from_an_older_design_is_refused(photo_book):
     characters.update_character(book, "max", {"description": "A tall boy with a blue beard"})
     make_views(book, designs[1].id)  # views of the new description from the old design
     select_views(book)
-    use_provider(book, "local", LocalProvider())
     with pytest.raises(Conflict) as refused:
         characters.approve_references(book, "max")
     assert refused.value.code == "made_from_old_inputs"
@@ -551,15 +497,13 @@ def test_an_approval_from_an_older_design_is_refused(photo_book):
     assert references_status(book.store, "max") == "missing"
 
 
-def test_an_imported_character_records_the_provider_of_the_book_it_joins(photo_book, tmp_path):
+def test_an_imported_character_records_the_local_engine(photo_book, tmp_path):
     approved(photo_book)
     dest = export_to(photo_book, tmp_path)
     other = make_book(tmp_path, "other")
     try:
-        use_provider(other, "local")
         packages.import_character(other, dest)
         assert other.store.state.references["max"].provider == "local"
-        use_provider(other, "openai")
         assert references_status(other.store, "max") == "fresh"
     finally:
         other.close()
@@ -573,7 +517,6 @@ def test_export_needs_approved_references(book, tmp_path):
 
 def test_package_contents(book, tmp_path):
     characters.add_photo(book, "max", "me.png", png_bytes())
-    characters.update_character(book, "max", {"use_photos_with_openai": True})
     approved(book)
     dest = export_to(book, tmp_path)
     with zipfile.ZipFile(dest) as z:

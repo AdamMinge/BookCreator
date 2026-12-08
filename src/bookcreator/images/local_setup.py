@@ -124,7 +124,7 @@ def readiness(
     missing = [str(m) for m in answer.get("missing") or []]
     gpu = answer.get("gpu") if deps else None
     if failed:
-        message = f"{failed} {local.OPENAI_ALTERNATIVE}"
+        message = str(failed)
     elif not deps:
         message = local.deps_message(missing or list(local.REQUIRED_MODULES))
     elif not gpu:

@@ -39,7 +39,6 @@ class PlaceFields(BaseModel):
     name: str = Field(default="", max_length=places.NAME_MAX)
     kind: Literal["place", "thing"] = "place"
     description: str = Field(default="", max_length=places.DESCRIPTION_MAX)
-    use_photos_with_openai: bool = False
 
     _name_given = field_validator("name")(_named)
 

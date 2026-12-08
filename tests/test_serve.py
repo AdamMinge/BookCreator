@@ -62,7 +62,7 @@ def test_without_fresh_nothing_is_removed(tmp_path, monkeypatch):
 
 def test_the_fake_pictures_take_as_long_as_the_delay_file_says(tmp_path):
     ctx = serve.build_context(tmp_path)
-    provider = ctx.image_factory(None, None)
+    provider = ctx.image_factory(None)
     assert provider.delay == 0.0
     delay_file = tmp_path / serve.IMAGE_DELAY_FILE
     delay_file.write_text("0.25\n")
@@ -71,7 +71,7 @@ def test_the_fake_pictures_take_as_long_as_the_delay_file_says(tmp_path):
     assert provider.delay == 0.0
     delay_file.unlink()
     assert provider.delay == 0.0
-    assert ctx.image_factory(None, None) is provider  # numbering of versions never repeats
+    assert ctx.image_factory(None) is provider  # numbering of versions never repeats
 
 
 def test_the_e2e_server_checks_pictures_with_the_fake_checker_and_its_answers_file(tmp_path):
@@ -108,7 +108,7 @@ def test_the_fake_story_takes_as_long_as_the_text_delay_file_says_and_stops_with
     ctx = serve.build_context(tmp_path)
     try:
         assert ctx.prefs.text_provider == "local"
-        llm = ctx.text_factory(None, None)
+        llm = ctx.text_factory(None)
         started = time.monotonic()
         assert llm.complete("s", "u") == "OK"
         assert time.monotonic() - started < 0.2  # no file: no delay

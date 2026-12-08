@@ -91,7 +91,7 @@ def cancel(
 
 @router.post("/books/{book_id}/jobs/{run_id}/retry-unknown")
 def retry_unknown(book_id: str, run_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    """Try again the items whose outcome is unknown (they may be charged again)."""
+    """Try again the items whose outcome is unknown (they may be made a second time)."""
     queue = _queue(ctx, book_id)
     return _act(queue, queue.retry_unknown, run_id)
 

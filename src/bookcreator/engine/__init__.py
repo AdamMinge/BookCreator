@@ -18,9 +18,9 @@ def checker_ready(ctx: Any) -> bool:
 
 
 def story_model_missing(ctx: Any, generation: Any) -> bool:
-    """A book whose text is written locally cannot be written here yet: the engine is not
-    runnable, or no story model is installed in it. False for a book that names another provider."""
-    if generation.text_provider != "local" or not getattr(ctx, "local_text_needs_engine", True):
+    """The book's text cannot be written here yet: the engine is not runnable, or no story model
+    is installed in it. (`generation`: the book's settings; every book's text is written locally.)"""
+    if not getattr(ctx, "local_text_needs_engine", True):
         return False
     from bookcreator.engine.models import story_models
 

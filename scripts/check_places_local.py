@@ -3,8 +3,7 @@
     uv run --extra local python scripts/check_places_local.py [--out DIR]
 
 It is not collected by pytest (it lives outside `tests/` and is not named `test_*`). It needs the `local` extra, the downloaded klein-4B model and an idle CUDA GPU.
-It uses the local engine only: it never calls OpenAI and never reads an API key (the book's
-image provider is "local" and the app context holds no secrets).
+It uses the local engine only (the only one there is).
 
 It makes a throwaway book in a temp folder (Balanced quality), declares 3 characters (descriptions
 only; the first two are the spike's two boys, the third makes the three-character cases
@@ -120,23 +119,22 @@ class CountingProvider:
 
 
 def make_book(root: Path) -> OpenBook:
-    """A throwaway book on the local engine. No secrets: nothing here can reach OpenAI."""
+    """A throwaway book on the local engine."""
     config = root / "config"
     prefs = Preferences(books_dir=str(root / "books"), cache_dir=str(Preferences().cache_dir))
     ctx = AppContext(
-        config_dir=config, prefs=prefs, secrets=None,  # type: ignore[arg-type]
+        config_dir=config, prefs=prefs,
         library=Library(config), presets_dir=config / "presets",
     )  # fmt: skip
     spec = new_book_spec(
         prefs, "Places check", "square-picture-book", "anime-film", ctx.presets_dir,
         generation={
             "image_provider": "local", "local_engine": "", "local_quality": "balanced",
-            "text_provider": "anthropic",
         },
     )  # fmt: skip
     assert spec.generation.image_provider == "local"
     # The queue reads this when it needs a provider: the real local one, wrapped in the counter.
-    ctx.image_factory = lambda spec, secrets: CountingProvider(ctx.default_image_provider(spec, secrets))
+    ctx.image_factory = lambda spec: CountingProvider(ctx.default_image_provider(spec))
     return OpenBook.open(BookStore.create(root / "book", spec), ctx)
 
 

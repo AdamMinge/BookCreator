@@ -1,4 +1,4 @@
-"""Preferences, API keys, connection tests and the cache."""
+"""Preferences, connection tests and the cache."""
 
 from __future__ import annotations
 
@@ -9,12 +9,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends
-from pydantic import BaseModel, ValidationError, field_validator
+from pydantic import BaseModel, ValidationError
 
 from bookcreator.api.deps import ApiError, from_validation_error, get_ctx
 from bookcreator.context import AppContext, BackendNotConfigured
 from bookcreator.settings.prefs import MODELS_DIR, Preferences, new_book_spec, save_prefs
-from bookcreator.settings.secrets import SECRET_ENV, SecretStoreUnavailable
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -49,70 +48,7 @@ def put_settings(
     return prefs.model_dump(mode="json")
 
 
-# ---------------------------------------------------------------------- secrets
-
-
-class SecretBody(BaseModel):
-    value: str
-    persist: bool = False
-
-    @field_validator("value")
-    @classmethod
-    def _not_empty(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("The key is empty")
-        return value
-
-
-def _known(name: str) -> str:
-    if name not in SECRET_ENV:
-        raise ApiError(404, "not_found", f"Unknown secret {name!r}")
-    return name
-
-
-def _describe(ctx: AppContext, name: str) -> dict[str, Any]:
-    """Where the key comes from and its last characters. Never the key."""
-    info = ctx.secrets.info(name)
-    return {"source": info.source, "hint": info.hint} if info else {"source": None, "hint": ""}
-
-
-@router.get("/secrets")
-def list_secrets(ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    return {
-        "keyring_available": ctx.secrets.keyring_available(),
-        "secrets": {name: _describe(ctx, name) for name in SECRET_ENV},
-    }
-
-
-@router.put("/secrets/{name}")
-def put_secret(
-    name: str, body: SecretBody, ctx: AppContext = Depends(get_ctx)
-) -> dict[str, Any]:
-    _known(name)
-    try:
-        ctx.secrets.set(name, body.value, body.persist)
-    except SecretStoreUnavailable as exc:
-        raise ApiError(409, "no_keyring", str(exc)) from None
-    return _describe(ctx, name)
-
-
-@router.delete("/secrets/{name}")
-def delete_secret(name: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
-    _known(name)
-    ctx.secrets.delete(name)
-    return _describe(ctx, name)  # an environment variable is still reported
-
-
 # -------------------------------------------------------------- connection tests
-
-
-def _scrub(ctx: AppContext, message: str) -> str:
-    """Never let a provider's error text carry one of our keys back to the UI."""
-    for name in SECRET_ENV:
-        value = ctx.secrets.get(name)
-        if value:
-            message = message.replace(value, "***")
-    return message
 
 
 def _check_call(backend: Any) -> Any:
@@ -124,15 +60,15 @@ def _check_call(backend: Any) -> Any:
 
 def _check(
     ctx: AppContext,
-    factory: Callable[[Any, Any], Any],
+    factory: Callable[[Any], Any],
     what: str,
     probe: Callable[[Any], Any] = _check_call,
 ) -> dict[str, Any]:
     """Build the backend from the saved settings and `probe` it.
 
-    The default probe calls the backend's `check()`, which must only prove authentication and
-    model access with a call that costs nothing (e.g. listing models), never generate anything,
-    and raise if it fails.
+    The default probe calls the backend's `check()`, which must only prove that the engine and
+    its model are there (e.g. by listing models), never generate anything, and raise if it
+    fails.
     """
     try:
         spec = new_book_spec(
@@ -141,9 +77,8 @@ def _check(
             ctx.prefs.default_format,
             ctx.prefs.default_style,
             ctx.presets_dir,
-            secrets=ctx.secrets,
         )
-        backend = factory(spec, ctx.secrets)
+        backend = factory(spec)
         try:
             result = probe(backend)
         finally:
@@ -154,8 +89,8 @@ def _check(
         return {"ok": False, "message": f"The {what} provider is not configured yet."}
     except Exception as exc:  # a provider can fail in any way; the UI shows the text
         log.info("Connection test failed: %s", type(exc).__name__)
-        return {"ok": False, "message": _scrub(ctx, str(exc) or type(exc).__name__)}
-    return {"ok": True, "message": _scrub(ctx, str(result)) if result else "Connected."}
+        return {"ok": False, "message": str(exc) or type(exc).__name__}
+    return {"ok": True, "message": str(result) if result else "Connected."}
 
 
 def _text_probe(backend: Any) -> Any:

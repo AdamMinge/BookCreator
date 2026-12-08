@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from bookcreator.core.models import Accepted, BookSpec, StylePreset
+from bookcreator.core.models import Accepted, BookSpec, RecordedProvider, StylePreset
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.core.subjects import AnySubject, Subject, find_subject
 
@@ -34,7 +34,10 @@ def fingerprint(obj: Any) -> str:
 
 
 def style_image_fields(style: StylePreset) -> dict:
-    """The parts of a style that change how images look (not its name, sample or version)."""
+    """The parts of a style that change how images look (not its name, sample or version).
+
+    `openai_prompt` is the wording an older BookCreator added for OpenAI: no picture is made with
+    it now, but it stays in, so that a book that set it keeps its fingerprints."""
     return {
         "prompt": style.prompt,
         "avoid": style.avoid,
@@ -55,7 +58,8 @@ def _quality_value(quality: Any, steps: Any = None, size: Any = None, ref_size: 
 
 
 def local_quality(spec: BookSpec) -> dict | None:
-    """The local quality setting a local book's pictures are made with; None for other books."""
+    """The local quality setting the book's pictures are made with (every book is local now; a
+    book that named another provider loads as local)."""
     generation = spec.generation
     if generation.image_provider != "local":
         return None
@@ -84,11 +88,12 @@ def recorded_quality(metadata: dict) -> dict | None:
 
 
 def photo_paths_used(spec: BookSpec, subject: Subject, provider: str | None = None) -> list[str]:
-    """The photos that really go into a subject's pictures: all of them for a local engine
-    (they stay on this computer), only those of a subject that allows it for OpenAI.
+    """The photos that really go into a subject's pictures: all of them for the local engine
+    (they stay on this computer). A picture an older BookCreator made with OpenAI used them only
+    when the subject allowed it (`use_photos_with_openai`), and is judged so.
 
-    `provider` is the one the pictures are made (or were made) under; None is the current one.
-    The one rule for both the prompts (what is attached) and the fingerprints (what counts)."""
+    `provider` is the one the pictures are made (or were made) under; None is the current one
+    (local). The one rule for both the prompts (what is attached) and the fingerprints."""
     if provider is None:
         provider = spec.generation.image_provider
     if provider == "local" or subject.use_photos_with_openai:
@@ -96,12 +101,13 @@ def photo_paths_used(spec: BookSpec, subject: Subject, provider: str | None = No
     return []
 
 
-def known_provider(value: Any) -> Literal["openai", "local"] | None:
-    """`value` if it names an image provider a book can use (a test's fake provider does not)."""
-    return value if value in ("openai", "local") else None
+def known_provider(value: Any) -> RecordedProvider | None:
+    """`value` if it names an image provider a book's pictures were made under (a test's fake
+    provider does not)."""
+    return value if value in get_args(RecordedProvider) else None
 
 
-def recorded_provider(store: BookStore, character_id: str) -> Literal["openai", "local"] | None:
+def recorded_provider(store: BookStore, character_id: str) -> RecordedProvider | None:
     """The provider a character's approved references were made under: the one kept with them,
     else the one in the metadata of the chosen design they came from. None when neither is
     known (the current provider is then the best guess)."""
@@ -132,7 +138,8 @@ def _view(store: BookStore):
 
 def reference_inputs(store: BookStore, subject: AnySubject, provider: str | None = None) -> dict:
     """What a subject's reference images are made from, by the subject's type (a character's
-    dict is what it always was, so its fingerprints do not change)."""
+    dict is what it always was, so its fingerprints do not change). `provider`: see
+    `reference_inputs_fingerprint`."""
     return _view(store).reference_inputs(subject, provider)
 
 
@@ -145,7 +152,8 @@ def reference_inputs_fingerprint(
 ) -> str:
     """Inputs of a character's reference images; stored in `ReferenceSet` when approved.
 
-    `provider` is the one the images are made under; None is the current one (new designs)."""
+    `provider` is the one the images are made under; None: the one the approved references were
+    made under (`recorded_provider`), else the current one. New designs pass the current one."""
     return _view(store).reference_inputs_fingerprint(character_id, provider)
 
 
