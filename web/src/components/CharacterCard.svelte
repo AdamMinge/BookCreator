@@ -331,12 +331,12 @@
   }
   .error {
     margin: 0;
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     font-size: 0.9rem;
   }
   .outfits {
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-s);
     display: grid;
     gap: 0.5rem;
     padding: 0.75rem 1rem;

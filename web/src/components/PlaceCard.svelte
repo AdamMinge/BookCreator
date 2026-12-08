@@ -201,7 +201,7 @@
   }
   .error {
     margin: 0;
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     font-size: 0.9rem;
   }
   .hint {

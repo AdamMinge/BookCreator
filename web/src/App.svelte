@@ -74,7 +74,7 @@
     justify-content: space-between;
     padding: 0.6rem 1.25rem;
     background: var(--surface);
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--border);
   }
   .brand {
     display: inline-flex;
@@ -82,14 +82,15 @@
     gap: 0.6rem;
     font-weight: 700;
     font-size: 1.05rem;
-    color: var(--ink);
+    color: var(--text);
     text-decoration: none;
   }
   .logo {
     width: 1.5rem;
     height: 1.5rem;
     border-radius: 7px;
-    background: var(--accent);
+    background: var(--accent-gradient);
+    box-shadow: var(--btn-glow);
   }
   nav {
     display: flex;
@@ -97,8 +98,8 @@
   }
   nav a {
     padding: 0.35rem 0.8rem;
-    border-radius: var(--radius-sm);
-    color: var(--ink-2);
+    border-radius: var(--radius-s);
+    color: var(--text-muted);
     font-weight: 550;
     text-decoration: none;
   }

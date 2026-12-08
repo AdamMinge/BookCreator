@@ -228,7 +228,7 @@
     flex-wrap: wrap;
   }
   .latest strong {
-    color: var(--done);
+    color: var(--tone-done-fg);
   }
   .progress {
     display: flex;
@@ -253,7 +253,7 @@
     align-items: center;
     flex-wrap: wrap;
     padding: 0.5rem 0;
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--border);
   }
   .what {
     display: flex;

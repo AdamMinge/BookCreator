@@ -136,7 +136,7 @@
   .body {
     border: 2px dashed var(--accent);
     border-radius: 0.4rem;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--handle-wash);
     cursor: move;
   }
   .tail {
@@ -145,8 +145,8 @@
     margin: -0.5rem 0 0 -0.5rem;
     border-radius: 50%;
     border: 2px solid var(--surface);
-    background: var(--accent);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+    background: var(--accent); /* dot */
+    box-shadow: 0 0 0 1px var(--handle-ring);
     cursor: crosshair;
   }
   .body:focus-visible,

@@ -229,7 +229,7 @@
     align-items: center;
     gap: 0.6rem;
     padding: 0.4rem 0.8rem;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--surface-2);
     width: fit-content;
   }

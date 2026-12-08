@@ -238,10 +238,10 @@
     align-content: center;
     justify-items: center;
     min-height: 20rem;
-    border: 2px dashed var(--line-strong);
+    border: 2px dashed var(--border-strong);
     box-shadow: none;
     background: transparent;
-    color: var(--ink);
+    color: var(--text);
     text-decoration: none;
     text-align: center;
     padding: 0 var(--space-5);
@@ -256,8 +256,9 @@
     width: 3.5rem;
     height: 3.5rem;
     border-radius: 50%;
-    background: var(--accent);
-    color: var(--accent-ink);
+    background: var(--accent-btn);
+    box-shadow: var(--btn-glow);
+    color: var(--on-accent);
     font-size: 2rem;
     line-height: 1;
   }
@@ -277,7 +278,7 @@
     aspect-ratio: 4 / 3;
     display: grid;
     place-items: center;
-    background: linear-gradient(135deg, var(--cover-from), var(--cover-to));
+    background: var(--cover-gradient);
     color: var(--accent);
     font-size: 3.5rem;
     font-weight: 700;
@@ -290,7 +291,7 @@
   }
   .missing .cover {
     background: var(--surface-2);
-    color: var(--ink-3);
+    color: var(--text-muted);
   }
   .info {
     padding: 0.9rem 1rem 0.4rem;
@@ -305,7 +306,7 @@
   }
   .progress {
     font-weight: 550;
-    color: var(--done);
+    color: var(--tone-done-fg);
   }
   .actions {
     display: flex;
@@ -319,7 +320,7 @@
     margin-bottom: 0.3rem;
   }
   .dialog-error {
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     font-size: 0.9rem;
     margin-top: 0.4rem;
   }

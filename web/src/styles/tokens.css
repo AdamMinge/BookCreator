@@ -134,6 +134,9 @@
   --cover-gradient: linear-gradient(135deg, #1d2142, #2d1f45);
   --canvas: #07090d;
   --page-shadow: 0 10px 30px #000000a6, 0 2px 6px #00000080;
+  /* Handles drawn over a picture (crop, speech bubble): the same in both themes, they sit on the picture. */
+  --handle-ring: #00000080;
+  --handle-wash: #ffffff0f;
 }
 
 /* Graphite light. Keep the block below (automatic theme) the same as this one. */
@@ -205,6 +208,9 @@
   --cover-gradient: linear-gradient(135deg, #dfe3fb, #f3e3f5);
   --canvas: #dde0e8;
   --page-shadow: 0 8px 24px #1a1d2633, 0 2px 6px #1a1d261f;
+  /* Handles drawn over a picture (crop, speech bubble): the same in both themes, they sit on the picture. */
+  --handle-ring: #00000080;
+  --handle-wash: #ffffff0f;
 }
 
 /* Automatic: light when the system is light (dark otherwise, from :root). The same values as Graphite light. */
@@ -277,5 +283,8 @@
     --cover-gradient: linear-gradient(135deg, #dfe3fb, #f3e3f5);
     --canvas: #dde0e8;
     --page-shadow: 0 8px 24px #1a1d2633, 0 2px 6px #1a1d261f;
+    /* Handles drawn over a picture (crop, speech bubble): the same in both themes, they sit on the picture. */
+    --handle-ring: #00000080;
+    --handle-wash: #ffffff0f;
   }
 }

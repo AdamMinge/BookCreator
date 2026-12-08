@@ -109,9 +109,9 @@
   }
   .over {
     padding: 0.5rem 0.7rem;
-    border-radius: var(--radius-sm);
-    background: var(--attention-soft);
-    color: var(--attention);
+    border-radius: var(--radius-s);
+    background: var(--tone-attention-bg);
+    color: var(--tone-attention-fg);
   }
   .over ul {
     margin: 0.2rem 0;

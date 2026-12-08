@@ -237,7 +237,7 @@
     gap: 0.6rem;
   }
   .page.problem {
-    border-color: var(--danger);
+    border-color: var(--tone-bad-fg);
   }
   .cover {
     background: var(--surface-2);
@@ -255,7 +255,7 @@
   }
   .grip {
     cursor: grab;
-    color: var(--ink-3);
+    color: var(--text-muted);
     user-select: none;
   }
   .beats {
@@ -269,7 +269,7 @@
   .chip {
     border: 1px solid var(--input-border);
     background: var(--surface);
-    color: var(--ink);
+    color: var(--text);
     border-radius: 999px;
     padding: 0.15rem 0.7rem;
     font: inherit;
@@ -283,11 +283,11 @@
   }
   .chip:disabled {
     background: var(--disabled-bg);
-    color: var(--ink-3);
+    color: var(--text-muted);
     cursor: not-allowed;
   }
   .chip[aria-pressed='true']:disabled {
-    border-color: var(--ink-3);
+    border-color: var(--text-muted);
   }
   .panel {
     display: grid;
@@ -311,7 +311,7 @@
   .problems {
     margin: 0;
     padding-left: 1.2rem;
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     font-size: 0.9rem;
   }
   .ops {

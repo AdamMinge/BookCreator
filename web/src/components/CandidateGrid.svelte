@@ -123,18 +123,18 @@
     position: relative;
     padding: 0;
     border: 3px solid transparent;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--surface-2);
     cursor: pointer;
     line-height: 0;
     overflow: hidden;
   }
   .pick:hover:not(:disabled) {
-    border-color: var(--line-strong);
+    border-color: var(--border-strong);
   }
   /* Chosen is a green frame with a tick on the corner, so it is not mistaken for the focus ring. */
   .chosen .pick {
-    border-color: var(--done);
+    border-color: var(--tone-done-fg);
   }
   .tick {
     position: absolute;
@@ -145,8 +145,9 @@
     width: 1.5rem;
     height: 1.5rem;
     border-radius: 50%;
-    background: var(--done);
-    color: var(--accent-ink);
+    border: 1px solid var(--tone-done-border);
+    background: var(--tone-done-bg);
+    color: var(--tone-done-fg);
     font-size: 0.9rem;
     font-weight: 700;
     line-height: 1;
@@ -170,7 +171,7 @@
     display: inline-flex;
     gap: 0.3rem;
     align-items: center;
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
   .meta .badge:not(.check-failed) {
     white-space: nowrap;
@@ -187,7 +188,7 @@
   .notice {
     margin: 0;
     font-size: 0.8rem;
-    color: var(--attention);
+    color: var(--tone-attention-fg);
   }
   .empty {
     margin: 0;

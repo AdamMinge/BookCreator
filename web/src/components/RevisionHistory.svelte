@@ -76,12 +76,12 @@
     align-items: center;
     gap: 0.4rem 0.75rem;
     padding: 0.4rem 0.7rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-s);
     background: var(--surface);
   }
   li.current {
-    border-color: var(--done);
+    border-color: var(--tone-done-fg);
   }
   .when {
     font-weight: 600;

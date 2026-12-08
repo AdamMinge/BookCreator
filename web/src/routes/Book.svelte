@@ -317,12 +317,12 @@
     white-space: nowrap;
   }
   .count {
-    background: var(--attention-soft);
-    color: var(--attention);
+    background: var(--tone-attention-bg);
+    color: var(--tone-attention-fg);
   }
   .side {
     grid-row: 1 / span 3;
-    border-right: 1px solid var(--line);
+    border-right: 1px solid var(--border);
     background: var(--surface);
     overflow-y: auto;
   }
@@ -347,10 +347,10 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
   .crumbs a {
-    color: var(--ink-2);
+    color: var(--text-muted);
     text-decoration: none;
     font-weight: 550;
   }
@@ -365,7 +365,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--ink);
+    color: var(--text);
   }
   .main {
     overflow-y: auto;
@@ -383,7 +383,7 @@
   }
   .bottom {
     grid-column: 2;
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--border);
     background: var(--surface);
     padding-inline: var(--gutter);
     overflow: hidden;

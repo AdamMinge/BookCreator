@@ -22,25 +22,25 @@
     align-items: baseline;
     gap: 0.45rem;
     font-size: 0.875rem;
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
   .dot {
     width: 0.55rem;
     height: 0.55rem;
     border-radius: 50%;
-    background: var(--done);
+    background: var(--tone-done-fg); /* dot */
     align-self: center;
   }
   .saving .dot {
-    background: var(--accent);
+    background: var(--accent); /* dot */
   }
   .unsaved .dot {
-    background: var(--attention);
+    background: var(--tone-attention-fg); /* dot */
   }
   .error {
-    color: var(--danger);
+    color: var(--tone-bad-fg);
   }
   .error .dot {
-    background: var(--danger);
+    background: var(--tone-bad-fg); /* dot */
   }
 </style>

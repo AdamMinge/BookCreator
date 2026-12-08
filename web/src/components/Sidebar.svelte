@@ -54,8 +54,8 @@
     align-items: center;
     gap: 0.6rem;
     padding: 0.55rem 0.65rem;
-    border-radius: var(--radius-sm);
-    color: var(--ink);
+    border-radius: var(--radius-s);
+    color: var(--text);
     text-decoration: none;
     font-weight: 550;
   }
@@ -76,25 +76,25 @@
     font-size: 0.8rem;
     font-weight: 700;
     border: 2px solid var(--input-border);
-    color: var(--ink-2);
+    color: var(--text-muted);
     background: var(--surface);
   }
   /* Finished and approved: the number stays, a small tick sits on the corner. */
   .icon.done {
-    border-color: var(--done);
-    color: var(--done);
+    border-color: var(--tone-done-fg);
+    color: var(--tone-done-fg);
   }
   /* There is a draft, not approved: a half ring. */
   .icon.draft {
     border-color: var(--input-border);
-    border-top-color: var(--ink-2);
-    border-left-color: var(--ink-2);
-    color: var(--ink);
+    border-top-color: var(--text-muted);
+    border-left-color: var(--text-muted);
+    color: var(--text);
   }
   .icon.attention {
-    background: var(--attention-soft);
-    border-color: var(--attention);
-    color: var(--attention);
+    background: var(--tone-attention-bg);
+    border-color: var(--tone-attention-fg);
+    color: var(--tone-attention-fg);
   }
   /* A step that may be skipped: a dashed ring. */
   .icon.optional {
@@ -109,14 +109,16 @@
     width: 0.95rem;
     height: 0.95rem;
     border-radius: 50%;
-    background: var(--done);
-    color: var(--accent-ink);
+    background: var(--tone-done-bg);
+    color: var(--tone-done-fg);
     font-size: 0.6rem;
     line-height: 1;
-    border: 1px solid var(--surface);
+    border: 1px solid var(--tone-done-border);
   }
   .tick.bang {
-    background: var(--attention);
+    background: var(--tone-attention-bg);
+    color: var(--tone-attention-fg);
+    border-color: var(--tone-attention-border);
   }
 
   /* Narrower windows: the same list, a little tighter, with the names still showing. */

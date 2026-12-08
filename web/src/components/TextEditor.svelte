@@ -110,8 +110,8 @@
     gap: 0.9rem;
   }
   fieldset {
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-s);
     padding: 0.6rem 0.8rem 0.8rem;
     display: grid;
     gap: 0.6rem;

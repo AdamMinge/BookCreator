@@ -711,10 +711,10 @@
     width: 100%;
     text-align: left;
     padding: 0.45rem 0.65rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-s);
     background: var(--surface);
-    color: var(--ink);
+    color: var(--text);
     cursor: pointer;
     display: flex;
     justify-content: space-between;
@@ -744,7 +744,7 @@
   .panel-heading {
     font-size: 0.95rem;
     padding-top: 0.2rem;
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--border);
   }
   .panel:first-of-type .panel-heading {
     border-top: 0;

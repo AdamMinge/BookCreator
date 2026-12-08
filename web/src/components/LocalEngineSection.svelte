@@ -149,7 +149,7 @@
   .local {
     display: grid;
     gap: 0.6rem;
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--border);
     padding-top: 0.9rem;
   }
   h3 {
@@ -179,10 +179,10 @@
     width: 16rem;
   }
   .ok {
-    color: var(--done);
+    color: var(--tone-done-fg);
   }
   .bad {
-    color: var(--danger);
+    color: var(--tone-bad-fg);
   }
   p {
     margin: 0;

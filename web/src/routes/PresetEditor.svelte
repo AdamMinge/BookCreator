@@ -569,8 +569,8 @@
     gap: 0.5rem;
     text-align: left;
     padding: 0.5rem 0.65rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-s);
     background: var(--surface);
     cursor: pointer;
   }
@@ -582,7 +582,7 @@
     background: var(--accent-soft);
   }
   .kind {
-    color: var(--ink-2);
+    color: var(--text-muted);
     font-size: 0.8rem;
   }
   .name {
@@ -606,8 +606,8 @@
     gap: 1rem;
   }
   fieldset {
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-l);
     background: var(--surface);
     padding: 0.8rem 1.1rem 1.1rem;
     margin: 0;
@@ -658,14 +658,14 @@
   }
   .sample img {
     max-width: 16rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--line);
+    border-radius: var(--radius-s);
+    border: 1px solid var(--border);
   }
   .swatches {
     display: flex;
     height: 1.5rem;
     max-width: 16rem;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     overflow: hidden;
   }
   .swatches span {

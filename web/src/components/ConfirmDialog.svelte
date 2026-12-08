@@ -102,7 +102,8 @@
     z-index: 100;
     display: grid;
     place-items: center;
-    background: rgb(31 36 48 / 45%);
+    background: var(--backdrop);
+    backdrop-filter: blur(3px);
     padding: 1rem;
   }
   .dialog {
@@ -112,7 +113,7 @@
     gap: 0.9rem;
   }
   .message {
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
   .actions {
     display: flex;

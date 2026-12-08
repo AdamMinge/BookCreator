@@ -209,7 +209,7 @@
     position: fixed;
     inset: 0;
     z-index: 40;
-    background: rgb(31 36 48 / 35%);
+    background: var(--backdrop);
   }
   .drawer {
     position: fixed;
@@ -220,7 +220,7 @@
     width: min(62rem, 94vw);
     overflow-y: auto;
     background: var(--bg);
-    box-shadow: -8px 0 24px rgb(31 36 48 / 18%);
+    box-shadow: var(--shadow-2);
     padding: var(--space-4) var(--space-5) var(--space-5);
     display: grid;
     align-content: start;
@@ -248,19 +248,19 @@
   .notice {
     margin: 0;
     padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--surface-2);
   }
   .page-text {
     padding: var(--space-3) var(--space-4);
-    border-left: 4px solid var(--accent-line);
+    border-left: 4px solid var(--accent-border);
     background: var(--surface);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
   }
   .page-text h3 {
     margin: 0 0 var(--space-1);
     font-size: 0.85rem;
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
   .page-text p {
     margin: 0;

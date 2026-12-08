@@ -47,7 +47,7 @@
   }
   .frame {
     background: var(--surface-2);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     overflow: hidden;
     display: grid;
     place-items: center;

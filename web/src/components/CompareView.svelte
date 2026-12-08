@@ -78,7 +78,8 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgb(20 22 40 / 0.55);
+    background: var(--backdrop);
+    backdrop-filter: blur(3px);
     display: grid;
     place-items: center;
     z-index: 30;
@@ -126,7 +127,7 @@
     overflow: auto;
     max-height: 70vh;
     background: var(--surface-2);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
   }
   img {
     display: block;
