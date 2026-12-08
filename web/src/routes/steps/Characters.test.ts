@@ -270,8 +270,11 @@ describe('Characters', () => {
   })
 
   it('has the OpenAI photo switch per character, and saves it', async () => {
-    vi.mocked(api.put).mockResolvedValue(bookWith())
-    show(bookWith())
+    // only an OpenAI book shows it; the server sends none now (the switch goes in Task 7)
+    const old = bookWith()
+    old.spec.generation.image_provider = 'openai'
+    vi.mocked(api.put).mockResolvedValue(old)
+    show(old)
     const toggle = screen.getByRole('checkbox', { name: 'Use photos with OpenAI' })
     expect(toggle).not.toBeChecked()
     expect(screen.getByText(/The photos stay on this computer/)).toBeInTheDocument()
@@ -379,7 +382,6 @@ describe('Characters', () => {
       screen.getByLabelText('New character'),
       screen.getByLabelText('Add photos…'),
       screen.getByLabelText('Import…'),
-      screen.getByRole('checkbox', { name: 'Use photos with OpenAI' }),
       screen.getByRole('button', { name: 'Remove outfit pyjamas' }),
     ]
     for (const control of controls) expect(control).toBeDisabled()

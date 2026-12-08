@@ -107,6 +107,14 @@ def known_provider(value: Any) -> RecordedProvider | None:
     return value if value in get_args(RecordedProvider) else None
 
 
+def made_with(spec: BookSpec, metadata: dict) -> str:
+    """The image provider a candidate (a design or a view) was made under: the one it records,
+    else the current one (local; a test's fake provider records none a book can use). The one
+    rule for judging a candidate (`StalenessView.candidate_is_stale`) and approving it
+    (`services.subjects.approve`)."""
+    return known_provider(metadata.get("provider")) or spec.generation.image_provider
+
+
 def recorded_provider(store: BookStore, character_id: str) -> RecordedProvider | None:
     """The provider a character's approved references were made under: the one kept with them,
     else the one in the metadata of the chosen design they came from. None when neither is

@@ -8,6 +8,7 @@ says which items that would make out of date.
 import io
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -374,6 +375,46 @@ def test_updating_only_the_name_makes_nothing_stale(client, ctx, made):
     assert answer["differs"] is True and answer["stale"] == {"characters": [], "places": [], "illustrations": []}
     assert update(client, made, "style", False).status_code == 200
     assert set(client.get(book_url(made)).json()["statuses"]["illustrations"].values()) == {"fresh"}
+
+
+def test_the_retired_openai_wording_of_a_style_is_kept_as_stored(client, ctx, made):
+    """It is part of every picture's fingerprint: a PUT never changes it, so updating a book from
+    the preset cannot make its pictures out of date for nothing."""
+    from bookcreator.core.staleness import illustration_fingerprint
+
+    store = ctx.open_books[made].store
+    before = (reference_inputs_fingerprint(store, "max"), illustration_fingerprint(store, "ill-1-1"))
+    mine = listed(client, "style", "my-look")
+    assert mine["openai_prompt"] == ""
+    edited = client.put("/api/presets/style/my-look", json={**body_of(mine), "openai_prompt": "watercolour"})
+    assert edited.status_code == 200 and edited.json()["openai_prompt"] == ""
+    assert listed(client, "style", "my-look")["openai_prompt"] == ""
+    answer = update(client, made, "style", True).json()
+    assert answer["stale"] == {"characters": [], "places": [], "illustrations": []}
+    assert update(client, made, "style", False).status_code == 200
+    assert (reference_inputs_fingerprint(store, "max"), illustration_fingerprint(store, "ill-1-1")) == before
+    assert set(client.get(book_url(made)).json()["statuses"]["illustrations"].values()) == {"fresh"}
+
+    # a style an older version saved with the wording keeps it, whatever a PUT says
+    old = {**body_of(mine), "id": "old-look", "openai_prompt": "soft pastel"}
+    (ctx.presets_dir / "styles").mkdir(parents=True, exist_ok=True)
+    (ctx.presets_dir / "styles" / "old-look.yaml").write_text(yaml.safe_dump(old), encoding="utf-8")
+    kept = client.put("/api/presets/style/old-look", json={**old, "openai_prompt": "", "name": "Renamed"})
+    assert kept.status_code == 200 and kept.json()["openai_prompt"] == "soft pastel"
+    assert kept.json()["name"] == "Renamed"
+
+
+def test_a_book_setting_cannot_carry_a_retired_field_into_the_book(client, made):
+    changed = client.put(book_url(made, "settings"), json={"generation": {
+        "image_provider": "openai", "openai_model": "m", "openai_quality": "high", "text_provider": "anthropic",
+    }})  # fmt: skip
+    assert changed.status_code == 200, changed.text
+    generation = client.get(book_url(made)).json()["spec"]["generation"]
+    assert (generation["image_provider"], generation["text_provider"]) == ("local", "local")
+    assert "openai_model" not in generation
+    assert set(client.get(book_url(made)).json()["statuses"]["illustrations"].values()) == {"fresh"}
+    for field in ("style", "characters", "places"):  # the style and the subjects have their own routes
+        assert client.put(book_url(made, "settings"), json={field: {}}).status_code in (400, 422)
 
 
 def test_book_unchanged_when_preset_deleted(client, ctx, made):

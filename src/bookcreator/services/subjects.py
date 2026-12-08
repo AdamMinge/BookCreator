@@ -23,7 +23,7 @@ import re
 from collections.abc import Callable
 
 from bookcreator.core.models import BookSpec, Target
-from bookcreator.core.staleness import known_provider
+from bookcreator.core.staleness import made_with
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.core.subjects import (
@@ -272,12 +272,11 @@ def approve(book: OpenBook, subject_id: str) -> str:
     # The references were made under the provider of the chosen design, which may not be the
     # current one; each chosen picture is judged under the provider it was made with.
     view = StalenessView(store)
-    provider = known_provider(canonical.metadata.get("provider")) or store.spec.generation.image_provider
+    provider = made_with(store.spec, canonical.metadata)
     for candidate in chosen.values():
         assert candidate is not None
-        made_with = known_provider(candidate.metadata.get("provider")) or provider
         recorded = str(candidate.metadata.get("fingerprint", ""))
-        if recorded != view.reference_inputs_fingerprint(subject_id, made_with):
+        if recorded != view.reference_inputs_fingerprint(subject_id, made_with(store.spec, candidate.metadata)):
             approved_before = view.references_status(subject_id) != "missing"
             raise Conflict(
                 "made_from_old_inputs",

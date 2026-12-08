@@ -35,8 +35,9 @@ export interface GenerationSettings {
   text_provider: string
   text_model: string | null
   image_provider: 'openai' | 'local'
-  openai_model: string
-  openai_quality: 'low' | 'medium' | 'high'
+  /** Retired: the server no longer sends them (an older book's values are dropped). */
+  openai_model?: string
+  openai_quality?: 'low' | 'medium' | 'high'
   local_engine: string
   local_quality: LocalQuality
   local_steps: number

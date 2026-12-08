@@ -156,10 +156,10 @@ describe('Settings local quality', () => {
     expect(sent).toMatchObject({ local_quality: 'custom' })
   })
 
-  it('has a local GPU check that does not run by itself for an OpenAI default', async () => {
+  it('has a local GPU check, which runs by itself for the local default', async () => {
     render(Settings)
     expect(await screen.findByRole('button', { name: 'Check local GPU' })).toBeInTheDocument()
-    expect(vi.mocked(api.get).mock.calls.some((c) => c[0] === '/local/readiness')).toBe(false)
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.some((c) => c[0] === '/local/readiness')).toBe(true))
   })
 })
 

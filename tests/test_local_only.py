@@ -249,3 +249,24 @@ def test_every_old_text_provider_loads_as_local(old):
         {"text_provider": old, "image_provider": "openai", "openai_model": "m", "local_engine": ""}
     )
     assert (generation.text_provider, generation.image_provider) == ("local", "local")
+
+
+def test_a_candidate_that_names_no_known_provider_is_judged_and_approved_as_local(tmp_path):
+    """One rule (`staleness.made_with`) for staleness and approval: a candidate whose provider is
+    not one a book can use (a test's fake) was made now, locally, whatever the old references
+    were made under."""
+    from bookcreator.core.staleness import made_with
+
+    root = _old_openai_book(tmp_path)
+    with BookStore.open(root) as store:
+        assert made_with(store.spec, {"provider": "fake"}) == "local"
+        assert made_with(store.spec, {}) == "local"
+        assert made_with(store.spec, {"provider": "openai"}) == "openai"
+        local = reference_inputs_fingerprint(store, "max", "local")
+        old = reference_inputs_fingerprint(store, "max", "openai")
+        assert local != old  # Max's photo counts locally only
+        view = StalenessView(store)
+        target = Target(kind="design", id="max")
+        fresh = store.add_candidate(target, _png(tmp_path / "f.png", "pink"), {"provider": "fake", "fingerprint": local})
+        stale = store.add_candidate(target, _png(tmp_path / "s.png", "grey"), {"provider": "fake", "fingerprint": old})
+        assert (view.candidate_is_stale(fresh), view.candidate_is_stale(stale)) == (False, True)

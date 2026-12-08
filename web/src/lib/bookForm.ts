@@ -56,8 +56,9 @@ export function toDraft(spec: BookSpec): BookDraft {
     textProvider: g.text_provider,
     textModel: g.text_model ?? '',
     imageProvider: g.image_provider,
-    openaiModel: g.openai_model,
-    openaiQuality: g.openai_quality,
+    // retired: the server no longer has them (the controls go in Task 7); never sent back
+    openaiModel: g.openai_model ?? '',
+    openaiQuality: g.openai_quality ?? 'medium',
     localEngine: g.local_engine,
     localQuality: g.local_quality ?? 'balanced',
     localSteps: String(g.local_steps ?? 4),
@@ -99,7 +100,6 @@ export function validateDraft(d: BookDraft, spec: BookSpec): Errors {
   if (positiveNumber(d.lineHeight) === null) errors['format.typography.line_height'] = POSITIVE_NUMBER
 
   if (!d.textProvider.trim()) errors['generation.text_provider'] = 'Choose a text provider.'
-  if (!d.openaiModel.trim()) errors['generation.openai_model'] = 'Enter the OpenAI image model name.'
   const counts: [string, string][] = [
     ['generation.design_versions', d.designVersions],
     ['generation.illustration_versions', d.illustrationVersions],
@@ -149,8 +149,6 @@ export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpe
   if (ok('generation.text_provider')) g.text_provider = d.textProvider.trim()
   g.text_model = d.textModel.trim() || null
   g.image_provider = d.imageProvider as typeof g.image_provider
-  if (ok('generation.openai_model')) g.openai_model = d.openaiModel.trim()
-  g.openai_quality = d.openaiQuality as typeof g.openai_quality
   g.local_engine = d.localEngine
   g.local_quality = d.localQuality as typeof g.local_quality
   if (ok('generation.local_steps')) g.local_steps = num(d.localSteps)

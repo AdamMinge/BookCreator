@@ -33,8 +33,8 @@ from bookcreator.core.staleness import (
     PROMPT_VERSION,
     Status,
     fingerprint,
-    known_provider,
     local_quality,
+    made_with,
     photo_paths_used,
     recorded_provider,
     recorded_quality,
@@ -470,16 +470,16 @@ class StalenessView:
         """True when what the candidate was made from has changed since.
 
         A picture is judged by the illustration's inputs. A design or a view is judged under the
-        image provider it was made under, as approving it would judge it (`subjects.approve`):
-        one an older BookCreator made with OpenAI keeps the photo rule it was made by, and a new
-        one is local. (A candidate that does not say, a test's fake: see `reference_inputs`.) A
-        candidate whose character or picture is gone is not stale."""
+        image provider it was made under (`staleness.made_with`), as approving it judges it: one
+        an older BookCreator made with OpenAI keeps the photo rule it was made by, and a new one
+        is local. A candidate whose character or picture is gone is not stale."""
         target = Target.parse(candidate.target)
         try:
             if target.kind == "illustration":
                 return not self.made_from_current_inputs(target.id, candidate.metadata)
-            made_with = known_provider(candidate.metadata.get("provider"))
-            current = self.reference_inputs_fingerprint(target.id, made_with)
+            current = self.reference_inputs_fingerprint(
+                target.id, made_with(self.store.spec, candidate.metadata)
+            )
         except BookError:
             return False  # the character or picture it belonged to is gone
         return candidate.metadata.get("fingerprint") != current

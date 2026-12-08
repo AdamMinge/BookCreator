@@ -55,6 +55,11 @@ class StylePreset(_Model):
     version: int = 1
 
 
+# Fields of a style that nothing sets any more but that are in its fingerprint: a preset keeps
+# the value it has (`api.routes.presets.put_preset` ignores a new one).
+RETIRED_STYLE_FIELDS = ("openai_prompt",)
+
+
 class Typography(_Model):
     font: Literal["serif", "sans", "comic"] = "serif"
     body_pt: float = 16

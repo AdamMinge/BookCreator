@@ -26,7 +26,7 @@ from bookcreator.api.deps import (
 )
 from bookcreator.api.routes.books import book_payload
 from bookcreator.context import AppContext
-from bookcreator.core.models import ID_PATTERN, FormatPreset, StylePreset
+from bookcreator.core.models import ID_PATTERN, RETIRED_STYLE_FIELDS, FormatPreset, StylePreset
 from bookcreator.presets.loader import (
     BUILTIN_DIR,
     PresetError,
@@ -113,6 +113,14 @@ def put_preset(
     """Save a user preset (a preset with a built-in's id overrides it)."""
     _kind(kind)
     raw = {k: v for k, v in raw.items() if k not in ("builtin", "user", "sample_url")}  # as listed
+    if kind == "style":
+        # Retired fields are part of every picture's fingerprint: the stored value is kept (the
+        # default for a new preset), whatever the request says, so that updating a book from this
+        # preset never makes its pictures out of date for nothing.
+        stored = _find(ctx, "style", preset_id)
+        kept = stored if isinstance(stored, StylePreset) else None
+        for name in RETIRED_STYLE_FIELDS:
+            raw[name] = getattr(kept, name) if kept else StylePreset.model_fields[name].default
     try:
         preset = _MODEL[kind].model_validate(raw)
     except ValidationError as exc:

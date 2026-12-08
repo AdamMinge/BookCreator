@@ -122,9 +122,8 @@ describe('Places & things', () => {
     await userEvent.type(box, 'A big garden')
     await userEvent.tab()
     expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/places/garden', { description: 'A big garden' })
-    // the OpenAI photo switch is per item, and saved like any field
-    await userEvent.click(within(screen.getByRole('article', { name: 'Teddy' })).getByRole('checkbox', { name: 'Use photos with OpenAI' }))
-    expect(api.put).toHaveBeenLastCalledWith('/books/moon-rabbit/places/teddy', { use_photos_with_openai: true })
+    // every book is local: there is no OpenAI photo switch to show
+    expect(screen.queryByRole('checkbox', { name: 'Use photos with OpenAI' })).not.toBeInTheDocument()
   })
 
   it('generates looks after the description save resolves', async () => {

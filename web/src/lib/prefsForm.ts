@@ -16,8 +16,6 @@ export const FIELDS: PrefField[] = [
   { key: 'text_provider', kind: 'optional-text' },
   { key: 'text_model', kind: 'optional-text' },
   { key: 'image_provider', kind: 'text', required: true },
-  { key: 'openai_model', kind: 'text', required: true, message: 'Enter the OpenAI image model name.' },
-  { key: 'openai_quality', kind: 'text', required: true },
   { key: 'local_engine', kind: 'text' },
   { key: 'local_quality', kind: 'text', required: true },
   { key: 'local_steps', kind: 'int' },
