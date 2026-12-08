@@ -5,6 +5,8 @@ what danger it may hold and how it sounds. An audience guide says how long the s
 words fit, how dark the story may get and how complex its plot may be. Children are written for
 with respect: a young band asks for clear, vivid writing with real feelings and real stakes, never
 for a naive story. The audience always wins over the genre: horror for a five-year-old is spooky.
+For an age range, the youngest reader decides how dark the story may get, and the middle one how
+it reads (`audience`).
 
 The guides are plain English instructions for the model; the story itself is written in the book's
 language.
@@ -12,6 +14,7 @@ language.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal, get_args
 
 from bookcreator.core.models import BookSpec
@@ -271,10 +274,10 @@ def readers(band: Band) -> str:
     return _READERS[band]
 
 
-def author_role(genre: str, band: Band) -> str:
+def author_role(genre: str, band: Band, who: str | None = None) -> str:
     """Who writes this book, by genre and readers: "an author of horror for adults", "an author
     of spooky stories for children aged 5 to 7". The genre is turned down for a young band as in
-    `genre_guide`."""
+    `genre_guide`; `who` names the readers instead of the band (`Audience.readers`)."""
     known = _genre_id(genre) if genre.strip() else None
     if known is not None:
         writes = _YOUNG_WRITES.get(known, _WRITES[known]) if band in YOUNG else _WRITES[known]
@@ -282,7 +285,7 @@ def author_role(genre: str, band: Band) -> str:
         writes = " ".join(genre.split())[:60]
     else:
         writes = "stories" if band in CHILDREN else "fiction"
-    return f"an author of {writes} for {readers(band)}"
+    return f"an author of {writes} for {who or readers(band)}"
 
 
 def genre_label(genre: str) -> str:
@@ -293,33 +296,90 @@ def genre_label(genre: str) -> str:
     return dict(GENRES)[known]
 
 
-def audience_guide(band: Band) -> str:
-    return _AUDIENCE[band]
+def audience_guide(band: Band, darkness: Band | None = None, ages: tuple[int, int] | None = None) -> str:
+    """The guide for readers of `band`. With `darkness` (the youngest reader's band, when it is
+    another) its "Darkness:" line is that band's; with `ages` (a range wider than one band) the
+    first line names the range and says which part of it each line is for."""
+    lines = _AUDIENCE[band].splitlines()
+    if darkness is not None and darkness != band:
+        dark = next(line for line in _AUDIENCE[darkness].splitlines() if line.startswith("Darkness:"))
+        lines = [dark if line.startswith("Darkness:") else line for line in lines]
+    if ages is not None:
+        lines[0] = (
+            f"Audience: ages {ages[0]} to {ages[1]}, a wide range: sentences, words and plot for the "
+            f"middle of it (ages {_BAND_AGES[band]}); darkness for the youngest (ages {_BAND_AGES[darkness or band]})."
+        )
+    return "\n".join(lines)
 
 
 AUDIENCE_WINS = "If the genre and the audience conflict, the audience wins."
 
 
-def story_guide(genre: str, band: Band) -> str:
+def story_guide(genre: str, band: Band, darkness: Band | None = None, ages: tuple[int, int] | None = None) -> str:
     """Everything the writer is told about tone and readers: the genre's guide (as the band
-    allows it), then the audience's, then which of the two wins when they disagree."""
-    return f"{genre_guide(genre, band)}\n{audience_guide(band)}\n{AUDIENCE_WINS}"
+    allows it: `darkness`, the youngest reader's band, when given), then the audience's
+    (`audience_guide`), then which of the two wins when they disagree."""
+    return f"{genre_guide(genre, darkness or band)}\n{audience_guide(band, darkness, ages)}\n{AUDIENCE_WINS}"
+
+
+# Each band's ages, the highest age in it first: a reader of up to 4 is "2-4", and so on.
+_BAND_LIMITS: tuple[tuple[int, Band], ...] = ((4, "2-4"), (7, "5-7"), (10, "8-10"), (13, "11-13"), (17, "teen"))
+_BAND_AGES: dict[Band, str] = {
+    "2-4": "2 to 4", "5-7": "5 to 7", "8-10": "8 to 10", "11-13": "11 to 13", "teen": "14 to 17", "adult": "18 and over",
+}  # fmt: skip
+
+
+def _band_of(age: int) -> Band:
+    for limit, band in _BAND_LIMITS:
+        if age <= limit:
+            return band
+    return "adult"
+
+
+@dataclass(frozen=True)
+class Audience:
+    """A book's readers, as the writer is told about them.
+
+    `band` sets the sentences, the vocabulary and how complex the plot may be; `darkness` how dark
+    the story may get and whether a dark genre is turned down (horror becomes spooky); `readers`
+    names them; `ages` is the age range when it is wider than one band (else None)."""
+
+    band: Band
+    darkness: Band
+    readers: str
+    ages: tuple[int, int] | None = None
+
+
+def audience(spec: BookSpec) -> Audience:
+    """The book's readers (`Audience`).
+
+    With an age range, the middle reader (rounded up) sets the band and the youngest the darkness:
+    a book for ages 5 to 12 reads like one for 8 to 10, with the darkness of 5 to 7. A range within
+    one band is named by that band ("children aged 5 to 7"); a wider one by its ages ("readers aged
+    5 to 12"). Without a range, the audience's words decide (`audience_band`), for both.
+    """
+    if spec.age_range is None:
+        band = audience_band(spec)
+        return Audience(band, band, readers(band))
+    youngest, oldest = spec.age_range
+    band, darkness = _band_of((youngest + oldest + 1) // 2), _band_of(youngest)
+    if darkness == _band_of(oldest):
+        return Audience(band, darkness, readers(band))
+    who = "children" if oldest <= 7 else "readers"
+    return Audience(band, darkness, f"{who} aged {youngest} to {oldest}", (youngest, oldest))
 
 
 def audience_band(spec: BookSpec) -> Band:
-    """The book's readers as one of the bands.
+    """The band that sets the book's sentences, vocabulary and plot.
 
-    With an age range, the oldest reader decides: up to 4 is "2-4", up to 7 "5-7", up to 10
-    "8-10", up to 13 "11-13", up to 17 "teen", older "adult". Without one, the audience's words
-    decide: "teen" or "young adult" is "teen", "child" or "kid" is "5-7", "adult" is "adult";
-    anything else is "8-10".
+    With an age range, the middle reader (rounded up) decides: up to 4 is "2-4", up to 7 "5-7",
+    up to 10 "8-10", up to 13 "11-13", up to 17 "teen", older "adult" (how dark the story may get
+    is the youngest reader's: `audience`). Without one, the audience's words decide: "teen" or
+    "young adult" is "teen", "child" or "kid" is "5-7", "adult" is "adult"; anything else is "8-10".
     """
     if spec.age_range is not None:
-        oldest = spec.age_range[1]
-        for limit, band in ((4, "2-4"), (7, "5-7"), (10, "8-10"), (13, "11-13"), (17, "teen")):
-            if oldest <= limit:
-                return band  # type: ignore[return-value]
-        return "adult"
+        youngest, oldest = spec.age_range
+        return _band_of((youngest + oldest + 1) // 2)
     words = spec.audience.casefold()
     if "teen" in words or "young adult" in words:
         return "teen"

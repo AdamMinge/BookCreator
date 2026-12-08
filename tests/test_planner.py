@@ -962,8 +962,29 @@ def test_the_writer_is_an_author_of_the_books_genre_for_its_readers(tmp_path):
     llm = ScriptedLLM([OUTLINE])
     generate_outline(young, llm)
     system, user = llm.calls[0]
-    assert "an author of spooky stories for children aged 5 to 7" in system
+    assert "an author of spooky stories for children aged 4 to 6" in system  # the real range, wider than a band
     assert "spooky" in user and "dread" not in user  # the audience wins over the genre
+
+
+def test_a_wide_age_range_takes_its_darkness_from_the_youngest_reader(tmp_path):
+    spec = make_spec(tmp_path, age_range=(5, 12))
+    spec.story.genre = "horror"
+    llm = ScriptedLLM([OUTLINE])
+    generate_outline(spec, llm)
+    system, user = llm.calls[0]
+    assert "an author of spooky stories for readers aged 5 to 12" in system
+    assert "aged 11 to 13" not in system and "aged 8 to 10" not in system
+    assert "spooky" in user and "dread" not in user and "real and threatening" not in user
+    assert "no blood or cruelty" in user  # the 5-7 darkness
+    assert "written for readers aged 5 to 12" in user
+
+    older = make_spec(tmp_path, age_range=(11, 13))
+    older.story.genre = "horror"
+    llm = ScriptedLLM([OUTLINE])
+    generate_outline(older, llm)
+    system, user = llm.calls[0]
+    assert "an author of horror for readers aged 11 to 13" in system
+    assert "real and threatening" in user and "Genre: spooky story" not in user
 
 
 # ------------------------------------------------------- chunked writing with word targets
@@ -1024,6 +1045,15 @@ def test_a_rule_error_in_one_part_resends_only_that_part(tmp_path):
     assert "Write part 3 of 3" in resent and "rejected" in resent and "ghost" in resent
 
 
+def test_a_story_part_that_never_works_names_its_part_and_beats(tmp_path):
+    spec = make_spec(tmp_path, pages=16)
+    outline = make_draft(16).outline
+    llm = ScriptedLLM([beats_reply(ids(1, 4)), beats_reply(ids(5, 8))] + ["no json here"] * 3)
+    with pytest.raises(PlanningError, match=r"^Part 3 of 4 \(b9–b12\): the model's answer was not usable after 3 tries: "):
+        write_story(spec, outline, llm)
+    assert len(llm.calls) == 5  # three tries of part 3, then nothing more
+
+
 def test_a_part_with_wrong_ids_is_refused(tmp_path):
     spec = make_spec(tmp_path)
     llm = ScriptedLLM([beats_reply(["b1", "b3"]), beats_reply(ids(1, 2))])
@@ -1052,9 +1082,28 @@ def test_a_picture_book_page_aims_for_most_of_its_text_box_less_room_for_dialogu
     # twice the beats: each has half a page
     half = capacity / 2 - DIALOGUE_LINES * LINE_BREAK_WORDS
     assert word_targets(spec, make_draft(24).outline)["b1"] == (round(half * 0.6), round(half * 0.9))
-    # a tiny text box still asks for 15 words
-    spec.format.typography.body_pt = 40
+    # a small text box still asks for 15 words
+    spec.format.typography.body_pt = 30
     assert word_targets(spec, make_draft(12).outline)["b1"] == (15, 15)
+    # but never more than a tiny one holds
+    spec.format.typography.body_pt = 40
+    tiny = page_word_capacity(spec, spec.format.templates[0])
+    assert tiny < 15 and word_targets(spec, make_draft(12).outline)["b1"] == (tiny, tiny)
+
+
+def test_a_crowded_picture_book_page_never_asks_a_beat_for_more_than_its_share_holds(tmp_path):
+    spec = make_spec(tmp_path, pages=2)  # twelve beats on two pages: six share each text box
+    outline = make_draft(12).outline
+    capacity = page_word_capacity(spec, spec.format.templates[0]) / 6
+    assert capacity < 15  # less than the usual least a page is asked for
+    targets = word_targets(spec, outline)
+    assert all(low <= high <= int(capacity) for low, high in targets.values())
+    assert targets["b1"] == (int(capacity), int(capacity))
+    # a beat written at its high target, with no lines, is not sent back as too long
+    llm = ScriptedLLM([beats_reply(ids(1, 4), words=int(capacity), lines=0), beats_reply(ids(5, 8), words=int(capacity), lines=0),
+                       beats_reply(ids(9, 12), words=int(capacity), lines=0)])
+    write_story(spec, outline, llm)
+    assert len(llm.calls) == 3
 
 
 def test_a_comic_beat_aims_for_its_panels_bubbles_not_the_panels_whole_capacity(tmp_path):
@@ -1495,10 +1544,11 @@ def test_each_picture_book_beat_is_asked_for_sentences_as_well_as_words(tmp_path
     llm = ScriptedLLM([beats_reply(ids(1, 4))])
     write_story(spec, make_draft(4).outline, llm)
     assert f"- b1, about 4–5 sentences (44–67 words).\n  {LABEL}: s" in llm.calls[0][1]
-    spec.format.typography.body_pt = 40  # a tiny text box: 15 words (more than it holds: sent back once)
-    llm = ScriptedLLM([beats_reply(ids(1, 4), words=15)] * 2)
+    spec.format.typography.body_pt = 40  # a tiny text box: what it holds, 13 words, never 15
+    llm = ScriptedLLM([beats_reply(ids(1, 4), words=13, lines=0)])
     write_story(spec, make_draft(4).outline, llm)
-    assert f"- b1, about 1 sentence (15 words).\n  {LABEL}: s" in llm.calls[0][1]
+    assert f"- b1, about 1 sentence (13 words).\n  {LABEL}: s" in llm.calls[0][1]
+    assert len(llm.calls) == 1  # its target fits: not sent back
 
 
 def test_a_sentence_count_never_asks_for_more_words_than_the_range_allows():
@@ -1519,7 +1569,7 @@ def test_each_comic_beat_is_asked_for_lines_and_words_in_total(tmp_path):
     llm = ScriptedLLM([beats_reply(ids(1, 2), words=low), beats_reply(ids(3, 4), words=low)])
     write_story(spec, make_draft(4).outline, llm)
     assert budget.bubbles >= 2
-    assert f"- b1, 2–{budget.bubbles} lines, about {low}–{high} words in total.\n  {LABEL}: s" in llm.calls[0][1]
+    assert f"- b1, 1–{budget.bubbles} lines, about {low}–{high} words in total.\n  {LABEL}: s" in llm.calls[0][1]
 
 
 def test_a_beat_under_seventy_percent_of_its_low_target_is_sent_back(tmp_path):
@@ -1598,7 +1648,8 @@ def test_a_comic_asks_for_at_least_three_lines_when_two_who_can_speak_share_a_be
     user = llm.calls[0][1]
     assert "When two or more characters who can speak are in a beat's cast, write at least 3 lines for that beat" in user
     bubbles = planner.comic_budget(spec, 4).bubbles
-    assert f"- b1, 3–{bubbles} lines, about " in user  # the row's range starts where the rule does
+    # the row gives the panel's range; the least a conversation has is only in the rule above
+    assert f"- b1, 1–{bubbles} lines, about " in user and f"- b1, 3–{bubbles} lines" not in user
     assert "Real animals cannot speak" in user and "A beat with one character in its cast may have fewer" in user
     # a book with one character who can speak (max, and zo the real cat) is not asked for it
     llm = ScriptedLLM([beats_reply(ids(1, 2), words=30), beats_reply(ids(3, 4), words=30)])
@@ -1612,7 +1663,7 @@ def test_a_comic_asks_for_at_least_three_lines_when_two_who_can_speak_share_a_be
     assert "write at least" not in llm.calls[0][1]
 
 
-def test_a_comic_panel_of_two_bubbles_asks_for_as_many_lines_as_it_holds(tmp_path, monkeypatch):
+def test_a_comic_panel_of_two_bubbles_asks_for_as_many_lines_as_it_holds_in_conversation(tmp_path, monkeypatch):
     from bookcreator.story import planner
 
     spec = comic_with_two_talkers(tmp_path)
@@ -1621,7 +1672,7 @@ def test_a_comic_panel_of_two_bubbles_asks_for_as_many_lines_as_it_holds(tmp_pat
     write_story(spec, make_draft(4).outline, llm)
     user = llm.calls[0][1]
     assert "write at least 2 lines for that beat" in user and "at least 3 lines" not in user
-    assert "- b1, 2 lines, about " in user
+    assert "- b1, 1–2 lines, about " in user
     assert "a panel holds at most 2 speech bubbles" in user  # the budget stays the upper limit
 
 
@@ -1998,3 +2049,51 @@ def test_a_beat_with_no_text_gets_a_plain_what_happens_label(tmp_path):
     user = _chunk_prompt(spec, outline, ["b1", "b2"], 1, 1, [], {"b1": (0, 0, 0), "b2": (44, 67, 90)})
     assert "- b1, no text.\n  What happens: s\n" in user
     assert f"- b2, about 4–5 sentences (44–67 words).\n  {LABEL}: s" in user
+
+
+# ------------------------------------------------------- comic targets the bubbles hold (final review m3)
+
+
+@pytest.mark.parametrize(
+    ("budget", "expected"),
+    [((2, 8, 60), (24, 31, 60)),   # 80% of 60 is 48: capped at 2 bubbles of 8 words and a caption of 15
+     ((1, 2, 60), (16, 17, 60)),   # the low end stays below the capped high one
+     ((6, 25, 90), (36, 72, 90))],  # big bubbles: 40-80% of the ceiling as before
+)
+def test_a_comic_beat_is_never_asked_for_more_than_its_full_bubbles_and_a_caption(tmp_path, monkeypatch, budget, expected):
+    from bookcreator.story import planner
+
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    monkeypatch.setattr(planner, "comic_budget", lambda spec, beats: planner.ComicBudget("comic_4", *budget))
+    assert planner.CAPTION_WORDS == 15
+    assert word_targets(spec, make_draft(4).outline)["b1"] == expected[:2]
+    assert planner._limits_for(spec, ids(1, 4))["b1"] == expected
+
+
+def test_a_comic_line_longer_than_any_bubble_is_sent_back_once(tmp_path):
+    from bookcreator.story.capacity import MAX_BUBBLE_WORDS
+
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
+    low, _high = word_targets(spec, make_draft(4).outline)["b1"]
+    assert MAX_BUBBLE_WORDS == 25
+    long_line = " ".join(["word"] * 26)
+    too_long = with_text(beats_reply(ids(1, 2), words=low), beat=1, lines=[("max", long_line)])
+    fine = with_text(beats_reply(ids(1, 2), words=low), beat=1, lines=[("max", " ".join(["word"] * 25))])
+    # sent back once with the length feedback; a second miss is kept
+    llm = ScriptedLLM([too_long, too_long, beats_reply(ids(3, 4), words=low)])
+    draft = write_story(spec, make_draft(4).outline, llm)
+    assert len(llm.calls) == 3
+    feedback = llm.calls[1][1]
+    assert "beat b2 has a line of 26 words, more than a speech bubble holds" in feedback
+    assert "split it into shorter lines" in feedback and "beat b1 has a line" not in feedback
+    assert draft.beats[1].lines[0].text == long_line
+    # a line of 25 words is not sent back
+    llm = ScriptedLLM([fine, beats_reply(ids(3, 4), words=low)])
+    write_story(spec, make_draft(4).outline, llm)
+    assert len(llm.calls) == 2
+    # nor is a long line in a picture book: its text box has no bubbles
+    picture = make_spec(tmp_path)
+    reply = with_text(beats_reply(ids(1, 4)), beat=1, lines=[("max", " ".join(["word"] * 30))])
+    llm = ScriptedLLM([reply])
+    write_story(picture, make_draft(4).outline, llm)
+    assert len(llm.calls) == 1

@@ -60,7 +60,7 @@ from bookcreator.story.capacity import (
     panel_shape,
     word_chars,
 )
-from bookcreator.story.genres import audience_band, author_role, genre_label, readers, story_guide
+from bookcreator.story.genres import audience, audience_band, author_role, genre_label, story_guide
 from bookcreator.text.base import BadAnswer, TextBackend, TextError, checkpoint
 
 T = TypeVar("T")
@@ -294,7 +294,7 @@ def _book_block(spec: BookSpec) -> str:
     rows = [
         f"Working title: {spec.title}",
         f"Book language: {_language_name(spec)}",
-        f"Audience: {spec.audience or 'not given'}; age range: {age}; written for {readers(audience_band(spec))}",
+        f"Audience: {spec.audience or 'not given'}; age range: {age}; written for {audience(spec).readers}",
         f"Format: {spec.format.name} (kind: {spec.format.kind})",
         f"Content pages: exactly {spec.content_pages} (a `spread` template counts as 2 pages)",
         f"Premise: {story.premise or 'not given; invent something fitting the audience'}",
@@ -318,12 +318,14 @@ def _author(spec: BookSpec, doing: str) -> str:
     """The writer's role by genre and readers, and what they are doing: "an author of horror for
     adults, planning a comic"."""
     kind = "comic" if spec.format.kind == "comic" else "picture book"
-    return f"{author_role(spec.story.genre, audience_band(spec))}, {doing} a {kind}"
+    readers = audience(spec)
+    return f"{author_role(spec.story.genre, readers.darkness, readers.readers)}, {doing} a {kind}"
 
 
 def _guide(spec: BookSpec) -> str:
     """The genre and audience guide, with its heading."""
-    return "How this book should read:\n" + story_guide(spec.story.genre, audience_band(spec))
+    readers = audience(spec)
+    return "How this book should read:\n" + story_guide(spec.story.genre, readers.band, readers.darkness, readers.ages)
 
 
 def _natural_language(spec: BookSpec) -> str:
@@ -672,6 +674,14 @@ def _average_bubble_words(spec: BookSpec) -> int:
     return round(AVERAGE_BUBBLE_WORDS * WORD_CHARS["en"] / word_chars(spec.language))
 
 
+CAPTION_WORDS = 15  # a comic beat's short caption, in English words, on top of its full bubbles
+
+
+def _caption_words(spec: BookSpec) -> int:
+    """`CAPTION_WORDS` in the book's language, as `_average_bubble_words`."""
+    return round(CAPTION_WORDS * WORD_CHARS["en"] / word_chars(spec.language))
+
+
 @dataclass(frozen=True)
 class ComicBudget:
     """What one comic beat may hold: its panel's bubbles, the most words one bubble holds (never
@@ -715,13 +725,18 @@ def _limits_for(spec: BookSpec, ids: list[str]) -> dict[str, tuple[int, int, int
 
     A picture-book beat has its page's text box, shared with the other beats `group_beats` puts
     on that page: the range is 60-90% of its share less the dialogue allowance, never under
-    `MIN_PAGE_WORDS` on a page with a text box, and 0 on a page without one; for the youngest
-    readers it is `YOUNGEST_SHARE` of that. A comic beat has its panel's ceiling (`comic_budget`)
-    and 40-80% of it."""
+    `MIN_PAGE_WORDS` on a page with a text box (but never more than the beat's share holds), and 0
+    on a page without one; for the youngest readers it is `YOUNGEST_SHARE` of that. A comic beat has its panel's ceiling (`comic_budget`)
+    and 40-80% of it, its high end never over what its bubbles hold when full plus a short caption
+    (`CAPTION_WORDS`), its low end below its high one."""
     if spec.format.kind == "comic":
         budget = comic_budget(spec, len(ids))
-        ceiling = budget.ceiling if budget else 0
-        low, high = round(ceiling * COMIC_TARGET_LOW), round(ceiling * COMIC_TARGET_HIGH)
+        if budget is None:
+            return {i: (0, 0, 0) for i in ids}
+        ceiling = budget.ceiling
+        # never more than its bubbles hold when full, and a short caption
+        high = min(round(ceiling * COMIC_TARGET_HIGH), budget.bubbles * budget.bubble_words + _caption_words(spec))
+        low = min(round(ceiling * COMIC_TARGET_LOW), max(high - 1, 0))  # below the high one
         return {i: (low, high, ceiling) for i in ids}
     template = _text_template(spec)
     page = page_word_capacity(spec, template) if template else 0
@@ -737,8 +752,9 @@ def _limits_for(spec: BookSpec, ids: list[str]) -> dict[str, tuple[int, int, int
     for i in ids:
         capacity = page / sharing.get(i, average)
         room = max(0.0, capacity - DIALOGUE_LINES * LINE_BREAK_WORDS)
-        low = max(MIN_PAGE_WORDS, round(room * TARGET_LOW))
-        high = max(MIN_PAGE_WORDS, round(room * TARGET_HIGH))
+        most = math.floor(capacity)  # never more than its share of the page holds, `MIN_PAGE_WORDS` included
+        high = min(max(MIN_PAGE_WORDS, round(room * TARGET_HIGH)), most)
+        low = min(max(MIN_PAGE_WORDS, round(room * TARGET_LOW)), high)
         if youngest:
             low, high = round(low * YOUNGEST_SHARE), round(high * YOUNGEST_SHARE)
         out[i] = (low, high, round(capacity))
@@ -769,7 +785,8 @@ def _room(spec: BookSpec, beat: Beat, capacity: int) -> int:
 
 def _length_misses(spec: BookSpec, beats: list[Beat], limits: dict[str, tuple[int, int, int]]) -> list[str]:
     """The beats to send back: under `SHORT_SHARE` of their low target (with what to add), or over
-    what their page or panel holds (on a picture-book page, less the room each of its lines takes)."""
+    what their page or panel holds (on a picture-book page, less the room each of its lines takes);
+    and in a comic, each line longer than `MAX_BUBBLE_WORDS`, the most any speech bubble holds."""
     budget = comic_budget(spec, len(limits))
     more = COMIC_SHORT_ADDITIONS.format(bubbles=budget.bubbles) if budget else SHORT_ADDITIONS
     misses = []
@@ -780,6 +797,13 @@ def _length_misses(spec: BookSpec, beats: list[Beat], limits: dict[str, tuple[in
             misses.append(f"beat {beat.id} is {words} words; aim for {low}–{high}: {more}")
         elif capacity and words > _room(spec, beat, capacity):
             misses.append(f"beat {beat.id} is {words} words; aim for {low}–{high}")
+        if budget is not None:
+            for line in beat.lines:
+                if (count := len(line.text.split())) > MAX_BUBBLE_WORDS:
+                    misses.append(
+                        f"beat {beat.id} has a line of {count} words, more than a speech bubble holds "
+                        f"(at most {budget.bubble_words}): split it into shorter lines"
+                    )
     return misses
 
 
@@ -901,19 +925,19 @@ def _target(
     beat_id: str,
     budget: ComicBudget | None,
     sentence_words: int = SENTENCE_WORDS["en"],
-    fewest_lines: int = 2,
 ) -> str:
     """A beat's length as the writer is asked for it: "about 4–5 sentences (44–67 words)" for a
     picture-book page (`sentence_words` a sentence: `SENTENCE_WORDS` of the book's language),
-    "2–4 lines, about 26–53 words in total" for a comic panel of `budget` (from `fewest_lines`,
-    never more than its bubbles), or "no text"."""
+    "1–4 lines, about 26–53 words in total" for a comic panel of `budget` (never more lines than
+    its bubbles; the least a conversation has is the format note's rule, `_fewest_lines`), or
+    "no text"."""
     low, high, capacity = limits[beat_id]
     if not capacity:
         return "no text"
     words = _count(low, high, "words")
     if budget is not None:
         most = max(budget.bubbles, 1)
-        return f"{_count(min(fewest_lines, most), most, 'lines' if most > 1 else 'line')}, about {words} in total"
+        return f"{_count(1, most, 'lines' if most > 1 else 'line')}, about {words} in total"
     most = max(1, high // sentence_words)  # never more sentences than `high` words hold
     fewest = min(max(1, math.ceil(low / sentence_words)), most)
     return f"about {_count(fewest, most, 'sentences' if most > 1 else 'sentence')} ({words})"
@@ -950,9 +974,8 @@ def _chunk_prompt(
     budget = comic_budget(spec, len(outline.beats)) if spec.format.kind == "comic" else None
     turns = arc_turns(outline)
     per_sentence = sentence_words(spec.language)
-    fewest = (_fewest_comic_lines(spec, budget.bubbles) if budget else None) or 2
     now = "\n".join(
-        f"- {beat_id}, {_target(limits, beat_id, budget, per_sentence, fewest)}.\n"
+        f"- {beat_id}, {_target(limits, beat_id, budget, per_sentence)}.\n"
         f"  {SCENE_LABEL if limits[beat_id][2] else WORDLESS_LABEL}: {summaries[beat_id]}"
         + (f" (a turning point: {turns[beat_id]})" if beat_id in turns else "")
         for beat_id in chunk
@@ -1021,6 +1044,12 @@ def _length_feedback(prompt: str, misses: list[str], beats: list[Beat]) -> str:
     )
 
 
+def _part_name(part: int, parts: int, chunk: list[str]) -> str:
+    """A part of the story by its number and its beats: "part 3 of 4 (b9–b12)"."""
+    beats = chunk[0] if len(chunk) == 1 else f"{chunk[0]}–{chunk[-1]}"
+    return f"part {part} of {parts} ({beats})"
+
+
 def write_story_with_suggestions(
     spec: BookSpec,
     outline: Outline,
@@ -1038,8 +1067,9 @@ def write_story_with_suggestions(
     as a new character; a last try whose only other faults are those of the content checks
     (`_content_problems`) is kept as it is. A chunk whose beats miss their length (`_length_misses`) is sent back once
     with what was wrong; its second answer is kept whatever its length, and if that request fails
-    the first answer is kept: the length never blocks the story. `progress(part, parts)` is
-    called before each chunk."""
+    the first answer is kept: the length never blocks the story. A chunk with no usable answer
+    fails the story, naming the part and its beats ("Part 3 of 4 (b9–b12): ..."). `progress(part,
+    parts)` is called before each chunk."""
     system = _system(_author(spec, "writing"))
     ids = [b.id for b in outline.beats]
     size = chunk_beats(spec)
@@ -1076,7 +1106,10 @@ def write_story_with_suggestions(
         if progress is not None:
             progress(part, len(chunks))
         prompt = _chunk_prompt(spec, outline, chunk, part, len(chunks), written, limits)
-        beats, proposals = ask_json(llm, system, prompt, parse_for(chunk), rescue=rescue_for(chunk))
+        beats, proposals = _asking_for(
+            _part_name(part, len(chunks), chunk),
+            lambda: ask_json(llm, system, prompt, parse_for(chunk), rescue=rescue_for(chunk)),
+        )
         misses = _length_misses(spec, beats, limits)
         if misses:
             if progress is not None:
@@ -1344,7 +1377,7 @@ def _language_prompt(spec: BookSpec, chunk: list[Beat], part: int, parts: int) -
     shown = {"beats": [b.model_dump(mode="json", include={"id", "narration", "lines"}) for b in chunk]}
     return f"""\
 Check the language of part {part} of {parts} of this book's story: {len(chunk)} beats of a {kind} in {language}, \
-written for {readers(audience_band(spec))}, as JSON.
+written for {audience(spec).readers}, as JSON.
 
 {_cast_list(spec)}
 

@@ -14,9 +14,12 @@ from bookcreator.settings.prefs import Preferences
 from bookcreator.story.genres import (
     BANDS,
     GENRES,
+    Audience,
+    audience,
     audience_band,
     audience_guide,
     genre_guide,
+    readers,
     story_guide,
 )
 
@@ -143,8 +146,50 @@ def test_the_whole_guide_carries_the_genre_and_the_audience():
     [((2, 4), "2-4"), ((3, 6), "5-7"), ((6, 7), "5-7"), ((7, 10), "8-10"), ((9, 13), "11-13"),
      ((12, 17), "teen"), ((16, 99), "adult")],
 )
-def test_the_band_follows_the_oldest_reader(ages, band):
+def test_the_band_follows_the_middle_reader(ages, band):
     assert audience_band(make_spec(audience="adults", age_range=ages)) == band
+
+
+@pytest.mark.parametrize(
+    ("ages", "expected"),
+    [((5, 7), Audience("5-7", "5-7", "children aged 5 to 7")),
+     ((11, 13), Audience("11-13", "11-13", "readers aged 11 to 13")),
+     ((30, 60), Audience("adult", "adult", "adults")),
+     ((5, 12), Audience("8-10", "5-7", "readers aged 5 to 12", (5, 12))),
+     ((4, 14), Audience("8-10", "2-4", "readers aged 4 to 14", (4, 14))),
+     ((4, 6), Audience("5-7", "2-4", "children aged 4 to 6", (4, 6)))],
+)
+def test_the_youngest_reader_sets_the_darkness_and_a_wide_range_is_named(ages, expected):
+    assert audience(make_spec(age_range=ages)) == expected
+
+
+@pytest.mark.parametrize("words", ["children", "teenagers", "adults", "my family", ""])
+def test_without_ages_the_audience_words_set_band_and_darkness_alike(words):
+    band = audience_band(make_spec(audience=words))
+    assert audience(make_spec(audience=words)) == Audience(band, band, readers(band))
+
+
+def test_horror_for_ages_5_to_12_is_spooky_with_the_youngest_readers_darkness():
+    a = audience(make_spec(age_range=(5, 12)))
+    guide = story_guide("horror", a.band, a.darkness, a.ages)
+    assert guide.startswith(genre_guide("horror", "5-7"))  # the spooky guide
+    assert "real and threatening" not in guide
+    assert "no blood or cruelty" in guide  # the darkness of 5 to 7
+    assert "Audience: ages 5 to 12" in guide
+    assert "Vocabulary: rich and precise" in guide  # the words of 8 to 10, the middle of the range
+    assert 4 <= len(audience_guide(a.band, a.darkness, a.ages).splitlines()) <= 8
+
+
+def test_horror_for_ages_11_to_13_is_not_turned_down():
+    a = audience(make_spec(age_range=(11, 13)))
+    assert story_guide("horror", a.band, a.darkness, a.ages) == story_guide("horror", "11-13")
+    assert "real and threatening" in story_guide("horror", "11-13")
+
+
+@pytest.mark.parametrize("band", BANDS)
+def test_a_band_with_its_own_darkness_reads_as_before(band):
+    assert audience_guide(band, band) == audience_guide(band)
+    assert story_guide("horror", band, band) == story_guide("horror", band)
 
 
 @pytest.mark.parametrize(
