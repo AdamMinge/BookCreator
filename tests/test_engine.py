@@ -981,7 +981,25 @@ def test_a_waiter_says_it_waits_and_gets_the_card_when_it_is_let_go():
     let_go = threading.Timer(0.1, lambda: lease.release(a))
     let_go.start()
     lease.acquire(b, "story", waiting=seen.append, check=lambda: None, poll=0.01)
-    assert seen == [True, False] and lease.held_by(b)
+    assert seen == ["pictures", None] and lease.held_by(b)  # it says what holds the card
+
+
+def test_a_waiter_says_when_the_card_changes_hands_to_another_kind():
+    from bookcreator.engine.gpu import GpuLease
+
+    lease, a, b, c = GpuLease(), object(), object(), object()
+    lease.try_acquire(a, "story")
+    seen: list = []
+
+    def check():
+        if seen == ["story"]:  # a's story ends and c's pictures take the card first
+            lease.release(a)
+            lease.try_acquire(c, "pictures")
+        elif seen == ["story", "pictures"]:
+            lease.release(c)
+
+    lease.acquire(b, "pictures", waiting=seen.append, check=check, poll=0.001)
+    assert seen == ["story", "pictures", None] and lease.held_by(b)
 
 
 def test_a_waiter_that_is_stopped_stops_waiting_without_the_card():
@@ -1002,7 +1020,7 @@ def test_a_waiter_that_is_stopped_stops_waiting_without_the_card():
     seen: list = []
     with pytest.raises(Stopped):
         lease.acquire(b, "story", check=check, waiting=seen.append, poll=0.001)
-    assert seen == [True, False] and lease.held_by(a)
+    assert seen == ["pictures", None] and lease.held_by(a)
 
 
 def test_before_a_story_model_takes_the_card_every_book_lets_go_of_its_idle_worker():
@@ -1042,14 +1060,14 @@ def test_a_story_run_waits_for_the_pictures_says_so_and_can_be_stopped():
     seen: list = []
     with run_hooks(RunHooks(checkpoint=check, waiting=seen.append)), pytest.raises(Stopped):
         StoryCard(gpu_ctx(lease=lease)).take(object())
-    assert seen == [True, False] and lease.held_by(batch)
+    assert seen == ["pictures", None] and lease.held_by(batch)
 
     seen.clear()
     owner = object()
     threading.Timer(0.1, lambda: lease.release(batch)).start()
     with run_hooks(RunHooks(checkpoint=lambda: None, waiting=seen.append)):
         StoryCard(gpu_ctx(lease=lease)).take(owner)
-    assert seen == [True, False] and lease.held_by(owner)
+    assert seen == ["pictures", None] and lease.held_by(owner)
 
 
 def test_a_story_request_outside_a_run_does_not_wait_it_says_who_has_the_card():

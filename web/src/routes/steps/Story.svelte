@@ -7,15 +7,16 @@
   import Select from '../../components/Select.svelte'
   import StepFooter, { type FooterAction } from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
+  import StoryModelMissing, { STORY_MODEL_MISSING } from '../../components/StoryModelMissing.svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
   import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
   import { message } from '../../lib/errors'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
-  import { navigate } from '../../lib/stores'
   import { createViewSync } from '../../lib/viewSync'
-  import type { BookPayload, Character, JobRun, StoryDraft, StoryInputs, StoryView } from '../../lib/types'
+  import { waitWords } from '../../lib/activity'
+  import type { BookPayload, CardHolder, Character, JobRun, StoryDraft, StoryInputs, StoryView } from '../../lib/types'
 
   let {
     bookId,
@@ -31,14 +32,16 @@
   // the part of the story the live run is writing, when it is written in parts, and the words
   // of the answer written so far (a story model on this computer reports them)
   const part = $derived(mine.findLast((r) => r.state === 'running' && r.progress)?.progress ?? null)
-  // The story waits for the pictures: behind a picture run of this book in its queue, or (the run
-  // says so) for another book's pictures. The graphics card does one at a time.
+  // The story waits for the graphics card: behind a picture run of this book in its queue, or
+  // (the run says so, and what holds the card) for another book's pictures or story. The graphics
+  // card does one at a time.
   const picturesFirst = $derived(
     mine.some((r) => r.state === 'pending') &&
       !mine.some((r) => r.state === 'running') &&
       runs.some((r) => r.kind === 'images' && (r.state === 'running' || r.state === 'pending')),
   )
-  const waiting = $derived(picturesFirst || part?.waiting === true)
+  // what the run waits for: what holds the graphics card (null when it does not wait)
+  const waiting = $derived<CardHolder | null>(picturesFirst ? 'pictures' : (part?.waiting ?? null))
   // a book not in English has its text checked for language once it is written
   const checksLanguage = $derived(book.spec.language.toLowerCase().split(/[-_]/)[0] !== 'en')
   const failure = $derived(lastFailure(mine))
@@ -218,6 +221,8 @@
   const summaryOf = (id: string) => draft?.outline.beats.find((b) => b.id === id)?.summary ?? id
   const hasOutline = $derived((draft?.outline.beats.length ?? 0) > 0)
   const hasStory = $derived((draft?.beats.length ?? 0) > 0)
+  // parts of the story the language check could not check: their text is as first written
+  const unchecked = $derived(hasStory ? (draft?.unchecked_language_parts ?? 0) : 0)
   const suggested = $derived(view?.suggested_characters ?? [])
   const missing = $derived(view?.missing_characters ?? [])
   const speakers = $derived(book.spec.characters)
@@ -227,7 +232,7 @@
   const approved = $derived(view?.approval.status === 'approved')
   // Without the engine or a story model nothing can be written: the note above says why.
   const noModel = $derived(!!view?.story_model_missing && !readOnly)
-  const why = $derived(noModel ? 'story-model-missing' : undefined)
+  const why = $derived(noModel ? STORY_MODEL_MISSING : undefined)
   const outlineButton = $derived<FooterAction>({ label: 'Generate outline', onclick: makeOutline, disabled: busy || noModel, describedBy: why })
   const writeButton = $derived<FooterAction>({ label: 'Write story', onclick: writeStory, disabled: busy || !hasOutline || noModel, describedBy: why })
   const approveButton = $derived<FooterAction>({ label: 'Approve story', onclick: approve, disabled: busy || !hasStory })
@@ -247,16 +252,7 @@
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={overallError} />{/snippet}
   </StepHeader>
 
-  {#if noModel}
-    <div class="banner warning setup">
-      <p id="story-model-missing">
-        Install the local AI engine and a story model in Settings. Until then, Generate outline and Write story cannot be used.
-      </p>
-      <button type="button" class="btn" onclick={() => navigate({ name: 'settings', section: 'local-ai' })}>
-        Open Local AI engine settings
-      </button>
-    </div>
-  {/if}
+  {#if noModel}<StoryModelMissing actions="Generate outline and Write story" />{/if}
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if failure && !generating}
@@ -266,7 +262,7 @@
   {/if}
   {#if generating}
     <p class="banner" role="status" aria-label="Story progress">
-      {#if waiting}Waiting for the pictures to finish…{:else if part?.phase === 'language' && part.parts}Checking the language, part {part.part} of {part.parts}…{:else if part?.parts}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
+      {#if waiting}{waitWords(waiting)}…{:else if part?.phase === 'language' && part.parts}Checking the language, part {part.part} of {part.parts}…{:else if part?.parts}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
       {#if !waiting && part?.words}{part.words} words written.{/if}
       You can keep looking around; the text appears when it is ready.
     </p>
@@ -310,6 +306,11 @@
   {/if}
   {#if checksLanguage}
     <p class="muted note">The text is checked for language once it is written. A read-through is still a good idea.</p>
+  {/if}
+  {#if unchecked > 0}
+    <p class="banner warning">
+      {unchecked === 1 ? '1 part' : `${unchecked} parts`} could not be checked for language. Read {unchecked === 1 ? 'it' : 'them'} through with care.
+    </p>
   {/if}
 
   {#if draft}
@@ -447,17 +448,6 @@
   }
   .note {
     margin: 0;
-  }
-  .setup {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem 1.25rem;
-    flex-wrap: wrap;
-  }
-  .setup p {
-    margin: 0;
-    font-weight: 600;
   }
   .card {
     padding: 1rem 1.25rem;

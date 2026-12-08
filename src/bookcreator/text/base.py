@@ -33,12 +33,13 @@ def _nothing(*args: object) -> None:
 class RunHooks:
     """What the job queue lets a text run's requests do, wherever they are made (the planner,
     a backend): `checkpoint()` raises when the run must stop (cancelled, paused, the app quits);
-    `written(words)` shows how many words of the answer are written; `waiting(True/False)` shows
-    that the request waits for the pictures to finish."""
+    `written(words)` shows how many words of the answer are written; `waiting(holder)` shows
+    that the request waits for the graphics card and what holds it ("pictures" or "story";
+    None when the wait is over)."""
 
     checkpoint: Callable[[], None] = _nothing
     written: Callable[[int], None] = _nothing
-    waiting: Callable[[bool], None] = _nothing
+    waiting: Callable[[str | None], None] = _nothing
 
 
 _HOOKS: ContextVar[RunHooks | None] = ContextVar("bookcreator_text_run", default=None)
@@ -72,7 +73,7 @@ def written(words: int) -> None:
         hooks.written(words)
 
 
-def waiting(on: bool) -> None:
+def waiting(holder: str | None) -> None:
     hooks = _HOOKS.get()
     if hooks is not None:
-        hooks.waiting(on)
+        hooks.waiting(holder)

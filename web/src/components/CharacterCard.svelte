@@ -7,6 +7,7 @@
   import type { AnimalBody, BookPayload, Character, CharacterKind, ItemStatus, JobRun } from '../lib/types'
   import DesignPanel from './DesignPanel.svelte'
   import Select from './Select.svelte'
+  import { STORY_MODEL_MISSING } from './StoryModelMissing.svelte'
   import SubjectCard from './SubjectCard.svelte'
   import ViewsPanel from './ViewsPanel.svelte'
 
@@ -16,6 +17,7 @@
     runs,
     onbook,
     lead = false,
+    noModel = false,
   }: {
     book: BookPayload
     character: Character
@@ -23,6 +25,8 @@
     onbook: (payload: BookPayload) => void
     /** This card has the screen's one primary action (the first character that needs the author). */
     lead?: boolean
+    /** The story model is not installed: "Write from description" cannot be used (the step's note says why). */
+    noModel?: boolean
   } = $props()
 
   const bookId = $derived(book.spec.id)
@@ -251,7 +255,13 @@
         <textarea id="{uid}-looks" class="textarea" rows="2" bind:value={looks} maxlength={LOOKS_MAX} disabled={readOnly} aria-describedby="{uid}-looks-hint" onchange={() => save({ looks })}></textarea>
         <p id="{uid}-looks-hint" class="muted hint">In English. The pictures use this. Leave empty to use the description. At most {LOOKS_MAX} characters.</p>
         <div class="write">
-          <button type="button" class="btn small" disabled={readOnly || writing} onclick={writeLooks}>Write from description</button>
+          <button
+            type="button"
+            class="btn small"
+            disabled={readOnly || writing || noModel}
+            aria-describedby={noModel ? STORY_MODEL_MISSING : undefined}
+            onclick={writeLooks}>Write from description</button
+          >
         </div>
         {#if writeError}<p class="error" role="alert">{writeError}</p>{/if}
       </div>

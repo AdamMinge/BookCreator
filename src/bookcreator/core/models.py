@@ -308,6 +308,9 @@ class StoryDraft(_Model):
     # Characters the model proposed while writing; they are only proposals until the author adds
     # them in Characters, and they travel with the draft they came from.
     suggested_characters: list[Character] = Field(default_factory=list)
+    # Parts of the story the language pass could not check (its request failed, or no answer was
+    # usable): their text is as the model first wrote it. The Story step says so.
+    unchecked_language_parts: int = Field(default=0, ge=0)
 
 
 # ------------------------------------------------------------------- page plan

@@ -947,8 +947,14 @@ def test_a_non_english_story_is_checked_for_language_after_it_is_written(client,
     assert "Polish (pl)" in parts.calls[2][1]
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
     assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2, "phase": "language"}
-    beats = client.get(url(book_id, "story")).json()["draft"]["beats"]
-    assert len(beats) == 6 and all(b["narration"] == " ".join(["słowo"] * 20) for b in beats)
+    story = client.get(url(book_id, "story")).json()["draft"]
+    assert len(story["beats"]) == 6 and all(b["narration"] == " ".join(["słowo"] * 20) for b in story["beats"])
+    assert story["unchecked_language_parts"] == 0
+
+
+def test_a_story_saved_before_the_language_count_loads_with_none_unchecked():
+    old = {"outline": {"title_suggestion": "", "beats": [], "continuity": []}, "beats": []}
+    assert StoryDraft.model_validate(old).unchecked_language_parts == 0
 
 
 def test_a_language_check_that_never_works_keeps_the_text_as_written_and_logs_it(client, ctx, book_id, caplog):
@@ -964,9 +970,10 @@ def test_a_language_check_that_never_works_keeps_the_text_as_written_and_logs_it
     assert len(parts.calls) == 2 + 2 * 3  # two parts written, then each language part tried three times
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
     assert run["state"] == "complete"
-    beats = client.get(url(book_id, "story")).json()["draft"]["beats"]
-    assert all(b["narration"] == " ".join(["word"] * 20) for b in beats)
+    story = client.get(url(book_id, "story")).json()["draft"]
+    assert all(b["narration"] == " ".join(["word"] * 20) for b in story["beats"])
     assert caplog.text.count("kept as written") == 2
+    assert story["unchecked_language_parts"] == 2  # kept with the draft, for the Story step to say so
 
 
 def test_an_english_story_skips_the_language_check(client, ctx, book_id):
@@ -1151,6 +1158,18 @@ def test_the_story_view_says_when_the_story_model_is_missing(client, ctx, book_i
     assert client.get(url(book_id, "story")).json()["story_model_missing"] is True
     ctx.local_text_needs_engine = False  # the e2e server's fake writer
     assert client.get(url(book_id, "story")).json()["story_model_missing"] is False
+
+
+@pytest.mark.parametrize("path", ["plan", "story-model"])
+def test_the_pages_and_the_characters_say_when_the_story_model_is_missing(client, ctx, book_id, path):
+    from bookcreator.testing.fake_providers import FakeLocalEngine
+
+    ctx.engine = FakeLocalEngine()  # not installed
+    assert client.get(url(book_id, path)).json()["story_model_missing"] is True
+    ctx.engine.install()
+    assert client.get(url(book_id, path)).json()["story_model_missing"] is False
+    ctx.engine.models.remove("qwen3.5:9b")
+    assert client.get(url(book_id, path)).json()["story_model_missing"] is True
 
 
 def test_the_apps_own_text_factory_builds_the_local_backend_from_the_preferences(tmp_path):

@@ -7,7 +7,9 @@
   import SaveState from '../../components/SaveState.svelte'
   import StepFooter, { type FooterAction } from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
+  import StoryModelMissing, { STORY_MODEL_MISSING } from '../../components/StoryModelMissing.svelte'
   import { createAction } from '../../lib/action.svelte'
+  import { waitWords } from '../../lib/activity'
   import { api, ApiError } from '../../lib/api'
   import { createAutosave } from '../../lib/autosave'
   import { message } from '../../lib/errors'
@@ -206,7 +208,14 @@
   // One primary: plan the pages, then approve them, then go on to the pictures.
   const busy = $derived(locked || act.working)
   const approved = $derived(view?.approval.status === 'approved')
-  const planButton = $derived<FooterAction>({ label: hasPlan ? 'Plan pages again' : 'Plan pages', onclick: generate, disabled: busy || !hasStory })
+  // Without the engine or a story model the pages cannot be planned: the note above says why.
+  const noModel = $derived(!!view?.story_model_missing && !readOnly)
+  const planButton = $derived<FooterAction>({
+    label: hasPlan ? 'Plan pages again' : 'Plan pages',
+    onclick: generate,
+    disabled: busy || !hasStory || noModel,
+    describedBy: noModel ? STORY_MODEL_MISSING : undefined,
+  })
   const approveButton = $derived<FooterAction>({ label: 'Approve pages', onclick: approve, disabled: busy || !hasPlan || allProblems.some((p) => !p.warning) })
   const footer = $derived.by(() => {
     if (approved) return { primary: continueTo(bookId, 'pages'), secondary: [planButton] }
@@ -223,6 +232,7 @@
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={$planError ?? $countError} />{/snippet}
   </StepHeader>
 
+  {#if noModel}<StoryModelMissing actions="Plan pages" />{/if}
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if view && view.out_of_date_pages.length > 0}
@@ -234,7 +244,7 @@
     <div class="banner error" role="alert">The last try did not work: {failure} Your current plan was kept.</div>
   {/if}
   {#if generating}
-    <p class="banner" role="status" aria-label="Plan progress">{#if part?.waiting}Waiting for the pictures to finish…{:else if part?.parts}Planning the pages, part {part.part} of {part.parts}…{:else}Planning the pages…{/if} They appear here when they are ready.</p>
+    <p class="banner" role="status" aria-label="Plan progress">{#if part?.waiting}{waitWords(part.waiting)}…{:else if part?.parts}Planning the pages, part {part.part} of {part.parts}…{:else}Planning the pages…{/if} They appear here when they are ready.</p>
   {/if}
 
   <div class="card controls">

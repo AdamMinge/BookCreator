@@ -1,4 +1,5 @@
-"""The Story step: premise, outline, story, history and approval."""
+"""The Story step: premise, outline, story, history and approval; and whether the story model
+that writes the book's text is installed (`/story-model`)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from bookcreator.api.deps import get_book, get_ctx, service_errors, writable_boo
 from bookcreator.api.routes.books import GENRE_MAX, book_payload
 from bookcreator.context import AppContext
 from bookcreator.core.models import StoryDraft, StoryInputs
+from bookcreator.engine import story_model_missing
 from bookcreator.services import OpenBook, story
 
 router = APIRouter()
@@ -35,6 +37,14 @@ def story_answer(book: OpenBook, **extra: Any) -> dict[str, Any]:
 @router.get("/books/{book_id}/story")
 def read_story(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     return story_answer(get_book(ctx, book_id))
+
+
+@router.get("/books/{book_id}/story-model")
+def read_story_model(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, bool]:
+    """Whether the book's text can be written here (the Characters step's "Write from
+    description" asks): `story_model_missing` as the Story step has it."""
+    book = get_book(ctx, book_id)
+    return {"story_model_missing": story_model_missing(ctx, book.store.spec.generation)}
 
 
 @router.get("/books/{book_id}/story/revisions")

@@ -126,6 +126,8 @@ def plan_view(book: OpenBook) -> dict[str, Any]:
         "story_beats": len(draft.beats) if draft is not None else 0,
         # pages that show beats the story no longer has: their text could not follow the story
         "out_of_date_pages": out_of_date_pages(plan, draft) if plan is not None else [],
+        # the pages are planned by the story model: the local AI engine or the model is not installed
+        "story_model_missing": story_model_missing(book.ctx, store.spec.generation),
     }
 
 
@@ -187,8 +189,9 @@ async def write_story(book: OpenBook) -> str:
     """Story job: one beat per beat of the current outline, written in parts; the run reports
     the part it is writing (`{"part": n, "parts": m}`), which the Story step shows. A book not in
     English then has its text checked for language by the same model, in parts too
-    (`planner.check_language`), reported with `"phase": "language"`. The run stops between parts
-    when it is cancelled, paused or the app quits."""
+    (`planner.check_language`), reported with `"phase": "language"`; the parts it could not check
+    are counted in the draft (`unchecked_language_parts`). The run stops between parts when it is
+    cancelled, paused or the app quits."""
     draft = book.store.current_story()
     if draft is None or not draft.outline.beats:
         raise Conflict("no_outline", "Make an outline first, then write the story from it.")
@@ -201,13 +204,19 @@ async def write_story(book: OpenBook) -> str:
                 checking = lambda part, parts: report(part, parts, phase="language")  # noqa: E731
                 checked = planner.check_language(spec, result.draft.beats, llm, progress=checking)
                 result.draft = result.draft.model_copy(update={"beats": checked.beats})
-                result.unchecked_language_parts = checked.unchecked  # logged by the planner; not shown yet
+                result.unchecked_language_parts = checked.unchecked  # kept with the draft, shown with the story
             return result
 
     def commit(result: Any) -> None:
         with book.write_lock:
             book.store.save_revision(
-                "story", result.draft.model_copy(update={"suggested_characters": result.suggested_characters})
+                "story",
+                result.draft.model_copy(
+                    update={
+                        "suggested_characters": result.suggested_characters,
+                        "unchecked_language_parts": result.unchecked_language_parts,
+                    }
+                ),
             )
             sync_text(book)
 

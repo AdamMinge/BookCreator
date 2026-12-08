@@ -430,6 +430,31 @@ describe('Drawn as and Body', () => {
     expect(screen.getByRole('button', { name: 'Write from description' })).toBeEnabled()
   })
 
+  it('Write from description waits for the story model: the same install note, linked to the button', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) =>
+      path === '/books/moon-rabbit/story-model' ? { story_model_missing: true } : list('', [], null),
+    )
+    show(bookWith())
+    const note = await screen.findByText(/^Install the local AI engine and a story model in Settings\./)
+    expect(note).toHaveTextContent('Until then, Write from description cannot be used.')
+    const button = screen.getByRole('button', { name: 'Write from description' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription(note.textContent!.trim())
+    expect(screen.getByRole('button', { name: 'Open Local AI engine settings' })).toBeInTheDocument()
+  })
+
+  it('Write from description is there when the story model is installed', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) =>
+      path === '/books/moon-rabbit/story-model' ? { story_model_missing: false } : list('', [], null),
+    )
+    show(bookWith())
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/books/moon-rabbit/story-model'))
+    const button = screen.getByRole('button', { name: 'Write from description' })
+    expect(button).toBeEnabled()
+    expect(button).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText(/Install the local AI engine/)).not.toBeInTheDocument()
+  })
+
   it('Body select shows only for animals, with Real animal and Storybook animal', async () => {
     const { unmount } = render(Characters, { bookId: 'moon-rabbit', book: bookWith(), runs: [], onbook: vi.fn() })
     expect(screen.queryByRole('combobox', { name: 'Body' })).not.toBeInTheDocument()

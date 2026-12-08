@@ -5,11 +5,14 @@ import type { JobRun } from './types'
 const run = (over: Partial<JobRun>): JobRun => ({ run_id: 'r', label: 'L', state: 'running', done: 0, total: 1, current: null, error: null, ...over })
 
 describe('activity helpers', () => {
-  it('says what a live run waits for: pictures wait for a story, a story for pictures', () => {
-    expect(waitNote(run({ kind: 'images', progress: { waiting: true } }))).toBe('Waiting for the story to finish')
-    expect(waitNote(run({ kind: 'text', progress: { waiting: true } }))).toBe('Waiting for the pictures to finish')
+  it('says what a live run waits for: whatever holds the graphics card, whatever the run is', () => {
+    expect(waitNote(run({ kind: 'images', progress: { waiting: 'story' } }))).toBe('Waiting for the story to finish')
+    expect(waitNote(run({ kind: 'text', progress: { waiting: 'pictures' } }))).toBe('Waiting for the pictures to finish')
+    // another book's pictures, or another book's story
+    expect(waitNote(run({ kind: 'images', progress: { waiting: 'pictures' } }))).toBe('Waiting for the pictures to finish')
+    expect(waitNote(run({ kind: 'text', progress: { waiting: 'story' } }))).toBe('Waiting for the story to finish')
     expect(waitNote(run({ kind: 'images', progress: null }))).toBeNull()
-    expect(waitNote(run({ kind: 'images', state: 'cancelled', progress: { waiting: true } }))).toBeNull()
+    expect(waitNote(run({ kind: 'images', state: 'cancelled', progress: { waiting: 'story' } }))).toBeNull()
   })
 
   it('writes durations in whole units', () => {

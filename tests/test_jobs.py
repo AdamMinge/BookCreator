@@ -2343,9 +2343,11 @@ def test_a_story_run_shows_the_words_written_and_when_it_waits_for_pictures(stor
 
     def run(report):
         report(2, 3)
-        text_base.waiting(True)
+        text_base.waiting("pictures")
         seen.append(dict(queue.snapshot()["runs"][-1]["progress"]))
-        text_base.waiting(False)
+        text_base.waiting("story")  # the card changed hands meanwhile
+        seen.append(dict(queue.snapshot()["runs"][-1]["progress"]))
+        text_base.waiting(None)
         text_base.written(12)
         seen.append(dict(queue.snapshot()["runs"][-1]["progress"]))
         text_base.written(40)
@@ -2354,7 +2356,11 @@ def test_a_story_run_shows_the_words_written_and_when_it_waits_for_pictures(stor
     run_id = asyncio.run(queue.submit_text("Story", TextWork("story", run, lambda r: None, reports=True)))
     assert queue.wait_idle(WAIT)
     queue.close()
-    assert seen == [{"part": 2, "parts": 3, "waiting": True}, {"part": 2, "parts": 3, "words": 12}]
+    assert seen == [
+        {"part": 2, "parts": 3, "waiting": "pictures"},
+        {"part": 2, "parts": 3, "waiting": "story"},
+        {"part": 2, "parts": 3, "words": 12},
+    ]
     assert run_of(queue, run_id)["progress"] == {"part": 2, "parts": 3, "words": 40}
     events = [e["progress"] for _, e in hub.events if e.get("run_id") == run_id and e.get("progress")]
     assert {"part": 2, "parts": 3, "words": 12} in events
@@ -2376,7 +2382,7 @@ def test_a_cancelled_story_run_stops_at_the_next_checkpoint(store):
 def test_outside_a_run_the_checkpoints_do_nothing():
     text_base.checkpoint()
     text_base.written(3)
-    text_base.waiting(True)
+    text_base.waiting("pictures")
 
 
 def test_making_pictures_is_true_only_while_a_picture_run_goes(store):
@@ -2499,7 +2505,7 @@ def test_a_story_in_one_book_makes_another_books_pictures_wait_then_they_run(sha
     time.sleep(0.3)
     try:
         assert "make" not in order
-        assert run_of(b, batch)["state"] == "running" and run_of(b, batch)["progress"] == {"waiting": True}
+        assert run_of(b, batch)["state"] == "running" and run_of(b, batch)["progress"] == {"waiting": "story"}
         story.proceed.set()
         assert a.wait_idle(WAIT) and b.wait_idle(WAIT)
         assert order[:4] == ["story", "story unloaded", "make", "make"] and pictures.overlaps == 0
@@ -2522,7 +2528,7 @@ def test_pictures_in_one_book_make_another_books_story_wait_then_it_runs(shared_
     time.sleep(0.3)
     try:
         assert not story.started.is_set()
-        assert run_of(a, story_id)["state"] == "running" and run_of(a, story_id)["progress"]["waiting"] is True
+        assert run_of(a, story_id)["state"] == "running" and run_of(a, story_id)["progress"]["waiting"] == "pictures"
         pictures.proceed.set()
         assert a.wait_idle(WAIT) and b.wait_idle(WAIT)
         assert order == ["make", "make", "release(images)", "story", "story unloaded"]
@@ -2560,6 +2566,81 @@ def test_an_idle_picture_worker_lets_go_during_its_books_export_before_another_b
         export_proceed.set()
 
 
+def test_a_new_picture_worker_never_loads_while_a_story_lets_go_of_the_old_one(store):
+    """`release_idle_gpu` (a story of any book) holds the queue still for the whole release, so
+    the next batch's worker does not load while the old one is still exiting."""
+    from bookcreator.engine.gpu import GpuLease
+
+    order: list[str] = []
+    exiting, exited = threading.Event(), threading.Event()
+    made: list = []
+
+    class SlowExit(GpuPictures):
+        def __init__(self):
+            super().__init__(order)
+            self.number = len(made) + 1
+            made.append(self)
+
+        def generate(self, request):
+            self.order.append(f"make {self.number}")
+            return FakeImageProvider.generate(self, request)
+
+        def release(self):
+            self.order.append(f"exiting {self.number}")
+            exiting.set()
+            assert exited.wait(WAIT), "the test never let the worker exit"
+            self.order.append(f"gone {self.number}")
+
+    lease = GpuLease()
+    queue = JobQueue(store, SlowExit, RecordingHub(), 100, 1, backoff=FAST, gpu=lease)
+    export_started, export_proceed = threading.Event(), threading.Event()
+
+    def export():
+        export_started.set()
+        assert export_proceed.wait(WAIT), "the test never opened the gate"
+
+    try:
+        submit(queue, ["ill-1"], store)
+        asyncio.run(queue.submit_text("Export", TextWork("export", export, lambda r: None)))
+        assert export_started.wait(WAIT) and order == ["make 1"]  # the worker is loaded, idle
+        released: list = []
+        story = threading.Thread(target=lambda: released.append(queue.release_idle_gpu()))
+        story.start()
+        assert exiting.wait(WAIT)
+        submit(queue, ["ill-2"], store)  # the export ends and the next batch is due meanwhile
+        export_proceed.set()
+        time.sleep(0.3)
+        assert order == ["make 1", "exiting 1"] and len(made) == 1  # nothing starts while it exits
+        assert lease.holder_kind() == "pictures"  # the card is still this queue's
+        exited.set()
+        story.join(WAIT)
+        assert released == [True]
+        assert queue.wait_idle(WAIT)
+        assert order[:4] == ["make 1", "exiting 1", "gone 1", "make 2"]
+    finally:
+        export_proceed.set()
+        exited.set()
+        queue.close()
+
+
+def test_pictures_waiting_for_another_books_pictures_say_the_pictures_hold_the_card(shared_card, store):
+    make, other, lease = shared_card
+    order: list[str] = []
+    pictures_a = CardPictures(order, gate={1})
+    a, b, _card = make(pictures_a, CardPictures(order))
+    submit(a, ["ill-1"], store)
+    assert pictures_a.started.wait(WAIT) and lease.holder_kind() == "pictures"
+    batch = submit(b, ["ill-1"], other)
+    time.sleep(0.3)
+    try:
+        assert run_of(b, batch)["state"] == "running" and run_of(b, batch)["progress"] == {"waiting": "pictures"}
+        b.cancel(batch)
+        assert b.wait_stopped(WAIT) and not run_of(b, batch)["progress"]
+    finally:
+        pictures_a.proceed.set()
+    assert a.wait_idle(WAIT)
+
+
 @pytest.mark.parametrize("how", ["cancel", "pause"])
 def test_a_picture_run_waiting_for_the_card_can_be_stopped_and_asks_for_nothing(shared_card, how):
     make, other, lease = shared_card
@@ -2572,7 +2653,7 @@ def test_a_picture_run_waiting_for_the_card_can_be_stopped_and_asks_for_nothing(
     batch = submit(b, ["ill-1", "ill-2"], other)
     time.sleep(0.3)
     try:
-        assert run_of(b, batch)["progress"] == {"waiting": True}
+        assert run_of(b, batch)["progress"] == {"waiting": "story"}
         getattr(b, how)(batch)
         assert b.wait_stopped(WAIT)
         assert pictures.calls == 0 and run_of(b, batch)["requests"] == 0

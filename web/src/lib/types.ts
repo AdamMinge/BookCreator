@@ -304,11 +304,14 @@ export interface JobRun {
   seq?: number
   /** A text run written in parts (the story): the part it is on, and how many there are; with
    * `phase: 'language'` once the story is written and its language is being checked. A run on
-   * the local story model adds the words of the answer written so far, and `waiting` while it
-   * waits for pictures (of any book) to finish. A picture run has only `waiting`, while it waits
-   * for a story (of any book) to finish with the graphics card. */
-  progress?: { part?: number; parts?: number; phase?: 'language'; words?: number; waiting?: boolean } | null
+   * the local story model adds the words of the answer written so far. While a run (a story or a
+   * picture run) waits for the graphics card, `waiting` says what holds it: the pictures or a
+   * story, of any book. */
+  progress?: { part?: number; parts?: number; phase?: 'language'; words?: number; waiting?: CardHolder } | null
 }
+
+/** What holds the graphics card: a picture run, or a story model's run. */
+export type CardHolder = 'pictures' | 'story'
 
 export type ItemState = 'pending' | 'running' | 'complete' | 'failed' | 'unknown' | 'cancelled'
 
@@ -432,6 +435,8 @@ export interface StoryDraft {
   }
   beats: StoryBeat[]
   suggested_characters: Character[]
+  /** Parts of the story the language check could not check; missing in older drafts. */
+  unchecked_language_parts?: number
 }
 
 /** `GET /api/books/{id}/story`; every change answers with the same shape. */
@@ -518,6 +523,8 @@ export interface PlanView {
   story_beats: number
   /** Pages that show a beat the story no longer has: their text could not follow the story. */
   out_of_date_pages: string[]
+  /** The local AI engine or a story model is not installed: the pages cannot be planned. */
+  story_model_missing?: boolean
   book: BookPayload
 }
 

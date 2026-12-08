@@ -40,8 +40,9 @@ show their progress (`written`, `waiting`) through `text.base.run_hooks`.
 Across books (`gpu`, the app's `engine.gpu.GpuLease`): the queue holds the card while its
 picture worker (one that runs on this computer's card) or its checker is loaded, from the first
 request of a batch, or its first check, until it lets go of them. A batch that finds the card
-taken by a story (of any book) waits, says so (`progress: {"waiting": True}`: "Waiting for the
-story to finish") and can be paused or cancelled while it waits; nothing of it was asked yet.
+taken (by a story, or another book's pictures) waits, says what holds it (`progress: {"waiting":
+"story" | "pictures"}`: "Waiting for the story to finish") and can be paused or cancelled while
+it waits; nothing of it was asked yet. A text run that waits says so the same way.
 """
 
 from __future__ import annotations
@@ -233,7 +234,10 @@ class JobQueue:
         self._texting = False  # a text request is in flight: nothing else starts (the same)
         self._gpu = gpu
         self._card: object | None = None  # this queue's hold on `gpu` (a fresh token each time)
-        self._releasing = False
+        self._releasing = False  # the loop lets go of an idle worker and checker
+        # `release_idle_gpu` (another thread) lets go of them: nothing starts until they are gone,
+        # so a new picture worker never loads while the old one is still exiting
+        self._swapping = False
         self._stopping = False  # quitting: nothing new starts
         self._interrupted = False  # quitting with "cancel" killed the (local) work in flight
         self._closed = False
@@ -473,19 +477,30 @@ class JobQueue:
     def release_idle_gpu(self) -> bool:
         """For a story model of any book: let go of the picture worker and the checker (and of
         the card) unless pictures are being made or checked here, also while other work runs
-        (an export). Returns once they have left the card. False when pictures are going."""
+        (an export). Returns once they have left the card. False when pictures are going.
+        Nothing of this queue starts meanwhile (`_swapping`), so its next batch never loads a new
+        picture worker while the old one is still exiting."""
         with self._cond:
             if self._checking or self._making_pictures_locked():
                 return False
+            if self._swapping or self._releasing:  # being let go already: wait until they are gone
+                self._cond.wait_for(lambda: not (self._swapping or self._releasing))
+                return True
             provider, self._provider = self._provider, None
             checker, self._checker = self._checker, None
             if provider is not None or checker is not None:
                 self._gpu_handed_over = False
-        if checker is not None:
-            _release_checker(checker)
-        if provider is not None:
-            _release(provider)
-        self._drop_card_if_free()
+            self._swapping = True
+        try:
+            if checker is not None:
+                _release_checker(checker)
+            if provider is not None:
+                _release(provider)
+            self._drop_card_if_free()
+        finally:
+            with self._cond:
+                self._swapping = False
+                self._cond.notify_all()  # the loop looks again
         return True
 
     # ------------------------------------------------------------- the graphics card
@@ -506,11 +521,11 @@ class JobQueue:
                 if self._closed or self._stopping or run.state not in LIVE_STATES:
                     raise _CardWaitStopped
 
-        def waiting(on: bool) -> None:
+        def waiting(holder: str | None) -> None:
             with self._cond:
                 if self._closed:
                     return
-                run.progress = {"waiting": True} if on else None
+                run.progress = {"waiting": holder} if holder else None
                 self._changed(run)
 
         try:
@@ -670,6 +685,7 @@ class JobQueue:
             and self._provider is None
             and self._checker is None
             and not self._releasing
+            and not self._swapping
         )
 
     # ------------------------------------------------------- state and events
@@ -774,6 +790,7 @@ class JobQueue:
                 log.exception("The job queue hit an unexpected error")
                 with self._cond:
                     self._releasing = False
+                    self._cond.notify_all()  # whoever waits for the release looks again
                     if not self._closed:
                         self._cond.wait(1.0)
 
@@ -835,10 +852,11 @@ class JobQueue:
         a time.
 
         One gate for the whole queue, whatever run the work is of (a paused or cancelled run's
-        work in flight still finishes): nothing starts while a check is in flight, and a check or
-        a remake starts only when nothing else is in flight. So the checker and the picture model
+        work in flight still finishes): nothing starts while a check is in flight or while
+        `release_idle_gpu` lets go of the worker and the checker, and a check or a remake starts
+        only when nothing else is in flight. So the checker and the picture model
         never hold the card together, and the provider is never let go under a request."""
-        if self._stopping or self._checking or self._texting:
+        if self._stopping or self._checking or self._texting or self._swapping:
             return None
         for run in list(self._runs.values()):
             if run.state not in LIVE_STATES:
@@ -1450,7 +1468,8 @@ class JobQueue:
                 self._changed(run)
 
         def progress(**change: Any) -> None:
-            """Words written so far, or waiting for pictures: shown with the part, if any."""
+            """Words written so far, or what the run waits for (`waiting`: what holds the
+            graphics card): shown with the part, if any."""
             with self._cond:
                 if self._closed:
                     return
@@ -1463,7 +1482,7 @@ class JobQueue:
         hooks = RunHooks(
             checkpoint=checkpoint,
             written=lambda words: progress(words=words),
-            waiting=lambda on: progress(waiting=on),
+            waiting=lambda holder: progress(waiting=holder),
         )
         try:
             if work is None:

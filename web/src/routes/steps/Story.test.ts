@@ -262,8 +262,12 @@ describe('Story', () => {
     const status = await screen.findByRole('status', { name: 'Story progress' })
     expect(status).toHaveTextContent('Writing part 2 of 3… 140 words written.')
     // waiting in another book's queue: the run shows it
-    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { progress: { part: 1, parts: 3, waiting: true } })], onbook: vi.fn() })
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { progress: { part: 1, parts: 3, waiting: 'pictures' } })], onbook: vi.fn() })
     expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Waiting for the pictures to finish…')
+    // waiting for another book's story: the run says what holds the card
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: [run('running', { progress: { part: 1, parts: 3, waiting: 'story' } })], onbook: vi.fn() })
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Waiting for the story to finish…')
+    expect(screen.getByRole('status', { name: 'Story progress' })).not.toHaveTextContent(/pictures/)
     // waiting in this book's queue behind a picture batch
     const pictures = run('running', { run_id: 'p1', label: 'Illustrations', target: 'illustrations', kind: 'images' })
     await rerender({ bookId: 'moon-rabbit', book: book(), runs: [pictures, run('pending', { kind: 'text' })], onbook: vi.fn() })
@@ -307,6 +311,25 @@ describe('Story', () => {
     render(Story, { bookId: 'moon-rabbit', book: british, runs: [], onbook: vi.fn() })
     await screen.findByRole('textbox', { name: 'Narration, beat 1' })
     expect(screen.queryByText(note)).not.toBeInTheDocument()
+  })
+
+  it('says how many parts the language check could not check, and nothing when it checked them all', async () => {
+    vi.mocked(api.get).mockResolvedValue(view({ draft: draft({ unchecked_language_parts: 2 }) }))
+    const pl = makePayload({ spec: makeSpec({ characters: [max, zo], language: 'pl' }) })
+    const shown = render(Story, { bookId: 'moon-rabbit', book: pl, runs: [], onbook: vi.fn() })
+    expect(await screen.findByText(/^2 parts could not be checked for language\./)).toBeInTheDocument()
+    shown.unmount()
+    vi.mocked(api.get).mockResolvedValue(view({ draft: draft({ unchecked_language_parts: 1 }) }))
+    const one = render(Story, { bookId: 'moon-rabbit', book: pl, runs: [], onbook: vi.fn() })
+    expect(await screen.findByText(/^1 part could not be checked for language\./)).toBeInTheDocument()
+    one.unmount()
+    for (const checked of [draft({ unchecked_language_parts: 0 }), draft()]) {
+      vi.mocked(api.get).mockResolvedValue(view({ draft: checked }))
+      const all = render(Story, { bookId: 'moon-rabbit', book: pl, runs: [], onbook: vi.fn() })
+      await screen.findByRole('textbox', { name: 'Narration, beat 1' })
+      expect(screen.queryByText(/could not be checked for language/)).not.toBeInTheDocument()
+      all.unmount()
+    }
   })
 
   it('matches runs by target, not by label', async () => {

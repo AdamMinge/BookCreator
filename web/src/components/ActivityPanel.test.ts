@@ -26,16 +26,24 @@ describe('ActivityPanel', () => {
     expect(onaction).toHaveBeenCalledWith('cancel', 'r1')
   })
 
-  it('says what a run waits for while the graphics card is busy with the other kind of work', () => {
-    const pictures: JobRun = { ...run, kind: 'images', progress: { waiting: true } }
-    const shown = render(ActivityPanel, { runs: [pictures], onaction: vi.fn() })
+  it('says what a run waits for: what holds the graphics card', () => {
+    const pictures: JobRun = { ...run, kind: 'images', progress: { waiting: 'story' } }
+    let shown = render(ActivityPanel, { runs: [pictures], onaction: vi.fn() })
     expect(screen.getByText('Waiting for the story to finish')).toBeInTheDocument()
     expect(screen.queryByText('Page 4')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
     shown.unmount()
-    const story: JobRun = { ...run, label: 'Write the story', kind: 'text', current: null, progress: { part: 1, parts: 3, waiting: true } }
-    render(ActivityPanel, { runs: [story], onaction: vi.fn() })
+    // pictures behind another book's pictures
+    shown = render(ActivityPanel, { runs: [{ ...pictures, progress: { waiting: 'pictures' } }], onaction: vi.fn() })
     expect(screen.getByText('Waiting for the pictures to finish')).toBeInTheDocument()
+    shown.unmount()
+    const story: JobRun = { ...run, label: 'Write the story', kind: 'text', current: null, progress: { part: 1, parts: 3, waiting: 'pictures' } }
+    shown = render(ActivityPanel, { runs: [story], onaction: vi.fn() })
+    expect(screen.getByText('Waiting for the pictures to finish')).toBeInTheDocument()
+    shown.unmount()
+    // a story behind another book's story
+    render(ActivityPanel, { runs: [{ ...story, progress: { part: 1, parts: 3, waiting: 'story' } }], onaction: vi.fn() })
+    expect(screen.getByText('Waiting for the story to finish')).toBeInTheDocument()
   })
 
   it('shows an error in plain words', () => {

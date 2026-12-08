@@ -2,6 +2,7 @@
   import CharacterCard from '../../components/CharacterCard.svelte'
   import StepFooter from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
+  import StoryModelMissing from '../../components/StoryModelMissing.svelte'
   import { tick } from 'svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
@@ -40,6 +41,20 @@
 
   const readOnly = $derived(book.read_only)
   const base = $derived(`/books/${encodeURIComponent(bookId)}`)
+
+  // Without the engine or a story model "Write from description" cannot be used: the note says why.
+  let storyModelMissing = $state(false)
+  $effect(() => {
+    if (readOnly) return
+    const asked = base
+    api
+      .get<{ story_model_missing?: boolean }>(`${asked}/story-model`)
+      .then((answer) => {
+        if (asked === base) storyModelMissing = answer?.story_model_missing === true
+      })
+      .catch(() => {}) // the button then fails with the reason, as before
+  })
+  const noModel = $derived(storyModelMissing && !readOnly && book.spec.characters.length > 0)
 
   function attempt<T>(work: () => Promise<T>): Promise<T | undefined> {
     message = null
@@ -98,11 +113,12 @@
     <label class="btn" class:disabled={readOnly} for="import-character">Import…</label>
   </div>
 
+  {#if noModel}<StoryModelMissing actions="Write from description" />{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if message}<div class="banner" role="status">{message}</div>{/if}
 
   {#each characters as character (character.id)}
-    <CharacterCard {book} {character} {runs} {onbook} lead={character.id === lead} />
+    <CharacterCard {book} {character} {runs} {onbook} lead={character.id === lead} {noModel} />
   {:else}
     <p class="muted empty">No characters yet. Add the first one above, or import one from another book.</p>
   {/each}

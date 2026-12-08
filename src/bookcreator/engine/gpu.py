@@ -10,8 +10,8 @@ open book has its own job queue, so a queue's own gates cannot keep two books ap
 - a story model holds it from its first request until the run that uses it ends and has
   unloaded it (`StoryCard`, given to `text.local.LocalTextBackend`).
 
-Whoever waits for it says so (a story run: "Waiting for the pictures to finish"; a picture run:
-"Waiting for the story to finish") and can be stopped while it waits. Before a story model takes
+Whoever waits for it says what holds it (`waiting("pictures")`: "Waiting for the pictures to
+finish"; `waiting("story")`: "Waiting for the story to finish") and can be stopped while it waits. Before a story model takes
 it, every book's idle picture worker lets go of the card, even in a book that runs an export.
 The other side's model is gone by the time the card changes hands: a queue releases its worker
 and checker before it lets go, and a story run unloads its model first. `before_pictures`
@@ -64,19 +64,24 @@ class GpuLease:
         kind: str,
         *,
         check: Callable[[], None] | None = None,
-        waiting: Callable[[bool], None] | None = None,
+        waiting: Callable[[str | None], None] | None = None,
         while_waiting: Callable[[], None] | None = None,
         poll: float = _POLL,
     ) -> None:
-        """Take the card, waiting while another owner has it. While it waits, `waiting(True)`
-        is called once (and `waiting(False)` at the end), and before every look `check()` (it
-        raises to give up) and `while_waiting()`."""
+        """Take the card, waiting while another owner has it. While it waits, `waiting(holder)`
+        says what holds the card ("pictures" or "story"), when the wait starts and whenever the
+        holder changes, and `waiting(None)` at the end; before every look `check()` (it raises to
+        give up) and `while_waiting()` are called."""
         if self.try_acquire(owner, kind):
             return
-        if waiting is not None:
-            waiting(True)
+        shown: str | None = None
         try:
             while True:
+                with self._cond:
+                    holder = self._kind if self._owner is not owner else None
+                if waiting is not None and holder is not None and holder != shown:
+                    shown = holder
+                    waiting(holder)
                 if check is not None:
                     check()
                 if while_waiting is not None:
@@ -89,8 +94,8 @@ class GpuLease:
                     if self._owner is owner:
                         return
         finally:
-            if waiting is not None:
-                waiting(False)
+            if waiting is not None and shown is not None:
+                waiting(None)
 
     def release(self, owner: object) -> None:
         """Let go of the card if `owner` holds it."""

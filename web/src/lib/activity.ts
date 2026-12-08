@@ -1,7 +1,7 @@
 // What the activity drawer and the bar know about runs: which filter a run is in, how long it took
 // in words, and where an item's picture is.
 
-import type { RunItem, JobRun } from './types'
+import type { CardHolder, RunItem, JobRun } from './types'
 import { hrefFor } from './stores'
 
 /** Below this width the drawer covers the step instead of sitting beside it. */
@@ -119,11 +119,16 @@ export const RUN_WORDS: Record<JobRun['state'], string> = {
 export const runWord = (run: JobRun): string =>
   hasUnclear(run) && run.state !== 'unknown' ? RUN_WORDS.unknown : (RUN_WORDS[run.state] ?? run.state)
 
-/** What a live run waits for while the graphics card is someone else's: a story run (of any
- * book) waits for pictures to finish, a picture run for a story. Null when it does not wait. */
+/** What a run waiting for the graphics card says, from what holds the card (the server says
+ * which: `progress.waiting`). */
+export const waitWords = (holder: CardHolder): string =>
+  holder === 'story' ? 'Waiting for the story to finish' : 'Waiting for the pictures to finish'
+
+/** What a live run waits for while the graphics card is someone else's: the pictures or the
+ * story that hold it (of any book). Null when it does not wait. */
 export function waitNote(run: JobRun): string | null {
-  if (!isLive(run) || run.progress?.waiting !== true) return null
-  return run.kind === 'images' ? 'Waiting for the story to finish' : 'Waiting for the pictures to finish'
+  const holder = isLive(run) ? run.progress?.waiting : undefined
+  return holder ? waitWords(holder) : null
 }
 
 /** How a run's word is coloured: for the author's attention, done, or plain. */

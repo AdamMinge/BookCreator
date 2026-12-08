@@ -295,6 +295,38 @@ describe('Pages', () => {
     expect(screen.getByRole('status', { name: 'Plan progress' })).not.toHaveTextContent(/Writing part/)
   })
 
+  it('says to install the local AI engine and a story model before Plan pages can be used', async () => {
+    show({ view: view({ plan: null, revision: null, story_model_missing: true }) })
+    const note = await screen.findByText(/^Install the local AI engine and a story model in Settings\./)
+    expect(note).toHaveTextContent('Until then, Plan pages cannot be used.')
+    const button = screen.getByRole('button', { name: 'Plan pages' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAccessibleDescription(note.textContent!.trim())
+    await userEvent.click(screen.getByRole('button', { name: 'Open Local AI engine settings' }))
+    expect(window.location.hash).toBe('#/settings?section=local-ai')
+    window.location.hash = ''
+  })
+
+  it('says nothing about installing when the story model is there', async () => {
+    show({ view: view({ plan: null, revision: null, story_model_missing: false }) })
+    const button = await screen.findByRole('button', { name: 'Plan pages' })
+    await waitFor(() => expect(button).toBeEnabled())
+    expect(button).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText(/Install the local AI engine/)).not.toBeInTheDocument()
+  })
+
+  it('says what holds the graphics card while the plan waits for it', async () => {
+    vi.mocked(api.get).mockResolvedValue(view())
+    const onbook = vi.fn()
+    const waitingFor = (holder: 'pictures' | 'story') => [run('running', { progress: { part: 1, parts: 5, waiting: holder } })]
+    const { rerender } = render(Pages, { bookId: 'moon-rabbit', book: book(), runs: waitingFor('pictures'), onbook })
+    const status = await screen.findByRole('status', { name: 'Plan progress' })
+    expect(status).toHaveTextContent('Waiting for the pictures to finish…')
+    await rerender({ bookId: 'moon-rabbit', book: book(), runs: waitingFor('story'), onbook })
+    expect(screen.getByRole('status', { name: 'Plan progress' })).toHaveTextContent('Waiting for the story to finish…')
+    expect(screen.getByRole('status', { name: 'Plan progress' })).not.toHaveTextContent(/pictures/)
+  })
+
   it('changes the page count through the book settings', async () => {
     vi.mocked(api.put).mockResolvedValue(book())
     show()
