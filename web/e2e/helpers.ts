@@ -36,7 +36,7 @@ export async function createBook(
   page: Page,
   options: { title: string; pages: number; format: RegExp; style?: RegExp; language?: string },
 ): Promise<string> {
-  await page.getByRole('link', { name: /New book/ }).click()
+  await page.getByRole('link', { name: 'New book', exact: true }).click()
   await page.getByLabel('Title', { exact: true }).fill(options.title)
   const code = options.language ?? 'pl'
   await chooseOption(page, 'Language', LANGUAGES.find((l) => l.code === code)?.name ?? code)

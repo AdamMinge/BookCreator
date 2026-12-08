@@ -58,7 +58,7 @@
     flex-basis: 100%;
     margin: 0;
     font-size: 0.85rem;
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
   .note.visually-hidden {
     flex-basis: auto;

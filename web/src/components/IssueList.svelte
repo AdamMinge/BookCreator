@@ -88,23 +88,23 @@
 
 <style>
   .group {
-    border-left: 4px solid var(--line);
+    border-left: 4px solid var(--border);
     padding-left: 0.9rem;
     display: grid;
     gap: 0.4rem;
   }
   .group.error {
-    border-left-color: var(--danger);
+    border-left-color: var(--tone-bad-fg);
   }
   .group.warning {
-    border-left-color: var(--attention);
+    border-left-color: var(--tone-attention-fg);
   }
   h3 {
     margin: 0;
     font-size: 1rem;
   }
   .count {
-    color: var(--ink-2);
+    color: var(--text-muted);
     font-weight: 500;
   }
   ul {
@@ -134,7 +134,7 @@
     margin: 0.3rem 0 0;
     padding-left: 1.2rem;
     list-style: disc;
-    color: var(--ink-2);
+    color: var(--text-muted);
     font-size: 0.9rem;
   }
 </style>

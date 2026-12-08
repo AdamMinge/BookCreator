@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AppSidebar from './components/AppSidebar.svelte'
   import ConfirmDialog from './components/ConfirmDialog.svelte'
   import QuitNotice from './components/QuitNotice.svelte'
   import TestModeBanner from './components/TestModeBanner.svelte'
@@ -12,34 +13,24 @@
 </script>
 
 <div class="shell">
-  <header class="top">
-    <a class="brand" href="#/" aria-label="BookCreator, your books">
-      <span class="logo" aria-hidden="true"></span>BookCreator
-    </a>
-    <nav aria-label="Main">
-      <a
-        href="#/"
-        aria-current={$route.name === 'library' ? 'page' : $route.name === 'new' || $route.name === 'book' ? 'true' : undefined}>Library</a
-      >
-      <a href="#/presets" aria-current={$route.name === 'presets' ? 'page' : undefined}>Presets</a>
-      <a href="#/settings" aria-current={$route.name === 'settings' ? 'page' : undefined}>Settings</a>
-    </nav>
-  </header>
-  <div><TestModeBanner /></div>
-  <div class="content">
-    {#if $route.name === 'library'}
-      <div class="scroll"><Library /></div>
-    {:else if $route.name === 'new'}
-      <div class="scroll"><NewBook /></div>
-    {:else if $route.name === 'presets'}
-      <div class="scroll"><PresetEditor /></div>
-    {:else if $route.name === 'settings'}
-      <div class="scroll"><Settings section={$route.section ?? null} /></div>
-    {:else}
-      {#key $route.id}
-        <Book id={$route.id} step={$route.step} focus={$route.focus ?? null} />
-      {/key}
-    {/if}
+  <AppSidebar />
+  <div class="column">
+    <div><TestModeBanner /></div>
+    <div class="content">
+      {#if $route.name === 'library'}
+        <div class="scroll"><Library /></div>
+      {:else if $route.name === 'new'}
+        <div class="scroll"><NewBook /></div>
+      {:else if $route.name === 'presets'}
+        <div class="scroll"><PresetEditor /></div>
+      {:else if $route.name === 'settings'}
+        <div class="scroll"><Settings section={$route.section ?? null} /></div>
+      {:else}
+        {#key $route.id}
+          <Book id={$route.id} step={$route.step} focus={$route.focus ?? null} />
+        {/key}
+      {/if}
+    </div>
   </div>
 </div>
 
@@ -64,51 +55,15 @@
 
 <style>
   .shell {
-    display: grid;
-    grid-template-rows: auto auto minmax(0, 1fr);
+    display: flex;
     height: 100%;
   }
-  .top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0.6rem 1.25rem;
-    background: var(--surface);
-    border-bottom: 1px solid var(--line);
-  }
-  .brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.6rem;
-    font-weight: 700;
-    font-size: 1.05rem;
-    color: var(--ink);
-    text-decoration: none;
-  }
-  .logo {
-    width: 1.5rem;
-    height: 1.5rem;
-    border-radius: 7px;
-    background: var(--accent);
-  }
-  nav {
-    display: flex;
-    gap: 0.25rem;
-  }
-  nav a {
-    padding: 0.35rem 0.8rem;
-    border-radius: var(--radius-sm);
-    color: var(--ink-2);
-    font-weight: 550;
-    text-decoration: none;
-  }
-  nav a:hover {
-    background: var(--surface-2);
-  }
-  nav a[aria-current='page'],
-  nav a[aria-current='true'] {
-    background: var(--accent-soft);
-    color: var(--accent);
+  .column {
+    flex: 1;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
   }
   .content {
     min-height: 0;
@@ -116,5 +71,7 @@
   .scroll {
     height: 100%;
     overflow-y: auto;
+    /* the containing block of absolutely positioned content, so the pane clips it rather than the window */
+    position: relative;
   }
 </style>

@@ -127,12 +127,12 @@
     align-items: center;
     padding: 0.8rem;
     border: 2px solid var(--input-border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-l);
     background: var(--surface);
     cursor: pointer;
   }
   .option:hover {
-    border-color: var(--ink-3);
+    border-color: var(--text-muted);
   }
   .option.selected {
     border-color: var(--accent);
@@ -147,12 +147,12 @@
     cursor: pointer;
   }
   .option:has(input:focus-visible) {
-    outline: 3px solid var(--focus);
+    outline: 3px solid var(--accent);
     outline-offset: 2px;
   }
   .thumb {
     height: 4.5rem;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--surface-2);
     display: flex;
     align-items: center;
@@ -161,7 +161,7 @@
     overflow: hidden;
   }
   .page {
-    box-shadow: 2px 2px 0 var(--line);
+    box-shadow: 2px 2px 0 var(--border);
   }
   .page .paper {
     fill: var(--surface);
@@ -173,7 +173,7 @@
     stroke-width: 0.75;
   }
   .page .ink {
-    fill: var(--ink-3);
+    fill: var(--text-muted);
   }
   .thumb img {
     width: 100%;
@@ -194,12 +194,12 @@
     font-weight: 650;
   }
   .desc {
-    color: var(--ink-2);
+    color: var(--text-muted);
     font-size: 0.85rem;
   }
   .error {
     margin-top: 0.4rem;
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     font-size: 0.875rem;
   }
 </style>

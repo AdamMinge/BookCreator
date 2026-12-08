@@ -172,7 +172,7 @@
   .box {
     position: relative;
     overflow: hidden;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--canvas);
   }
   .layer {
@@ -194,7 +194,7 @@
     padding: 0.25rem 0.75rem;
     border-radius: 999px;
     background: var(--surface);
-    border: 1px solid var(--line);
+    border: 1px solid var(--border);
     font-size: 0.875rem;
   }
 </style>

@@ -68,8 +68,8 @@
     width: 5.5rem;
     height: 5.5rem;
     object-fit: cover;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--line);
+    border-radius: var(--radius-s);
+    border: 1px solid var(--border);
   }
   input:focus-visible + label.btn {
     outline: 2px solid var(--accent);
@@ -77,7 +77,7 @@
   }
   label.btn.disabled {
     background: var(--disabled-bg);
-    color: var(--ink-3);
+    color: var(--text-muted);
     cursor: not-allowed;
   }
   .note {

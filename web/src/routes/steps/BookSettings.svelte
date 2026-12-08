@@ -580,8 +580,8 @@
     gap: 1.5rem;
   }
   .advanced {
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-l);
     background: var(--surface);
     padding: 0.4rem 1.25rem;
     display: grid;
@@ -602,7 +602,7 @@
   }
   .advanced summary::before {
     content: '▸';
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
   .advanced[open] summary::before {
     content: '▾';
@@ -625,13 +625,13 @@
     font-weight: 600;
   }
   .hint {
-    color: var(--ink-3);
+    color: var(--text-muted);
     font-size: 0.85rem;
     margin: 0;
   }
   fieldset {
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-l);
     background: var(--surface);
     padding: 1rem 1.25rem 1.25rem;
     margin: 0;
@@ -650,7 +650,7 @@
     gap: 1rem 1.25rem;
   }
   .reload-error {
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     margin-top: 0.4rem;
   }
   .cleanup-note {
@@ -662,7 +662,7 @@
     align-items: center;
     gap: 1rem;
     padding: 0.5rem 0;
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--border);
   }
   .based p {
     margin: 0;
@@ -671,7 +671,7 @@
     gap: 0.2rem 0.6rem;
   }
   .changed {
-    color: var(--attention);
+    color: var(--tone-attention-fg);
     font-weight: 600;
   }
   .preset-ask {

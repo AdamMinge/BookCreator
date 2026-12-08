@@ -61,7 +61,7 @@
     overflow-wrap: anywhere;
   }
   .hint {
-    color: var(--ink-3);
+    color: var(--text-muted);
     font-size: 0.85rem;
   }
 </style>

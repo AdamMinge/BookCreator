@@ -167,8 +167,8 @@
     gap: var(--space-2);
     width: 100%;
     padding: var(--space-3) var(--space-4);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-s);
     background: var(--surface);
   }
   p {
@@ -201,7 +201,7 @@
     flex: none;
     object-fit: cover;
     border-radius: 6px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--border);
   }
   .thumb.none {
     border-style: dashed;

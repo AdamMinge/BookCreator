@@ -83,7 +83,7 @@
     margin-top: var(--space-2);
     padding: var(--space-3) 0 var(--space-4);
     background: var(--bg);
-    border-top: 1px solid var(--line-strong);
+    border-top: 1px solid var(--border-strong);
     display: grid;
     gap: var(--space-2);
   }

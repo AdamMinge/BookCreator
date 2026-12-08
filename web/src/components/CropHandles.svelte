@@ -157,7 +157,7 @@
   .frame {
     position: relative;
     overflow: hidden;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--surface-2);
     cursor: crosshair;
     touch-action: none;
@@ -183,8 +183,8 @@
     margin: -0.55rem 0 0 -0.55rem;
     border-radius: 50%;
     border: 2px solid var(--surface);
-    background: var(--accent);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+    background: var(--accent); /* dot */
+    box-shadow: 0 0 0 1px var(--handle-ring);
     pointer-events: none;
   }
   .zoom {
@@ -197,6 +197,6 @@
   .value {
     min-width: 3rem;
     text-align: right;
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
 </style>

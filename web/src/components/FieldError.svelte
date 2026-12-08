@@ -9,7 +9,7 @@
 <style>
   .field-error {
     margin-top: 0.3rem;
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     font-size: 0.875rem;
   }
 </style>

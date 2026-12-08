@@ -1,0 +1,290 @@
+/*
+ * BookCreator design tokens: the "Graphite" style, shared with the sibling app FlowForge
+ * (FlowForge web/src/styles/tokens.css; keep the two in step by hand). See docs/superpowers/specs/2026-12-08-gui-graphite-design.md.
+ * Dark is the default; light is chosen with data-theme="light", or follows the system with data-theme="auto".
+ * This is the only file with raw colours: components use these variables. Every colour has a dark and a light value
+ * (src/styles/contrast.test.ts checks the text pairs and that both themes define the same tokens).
+ */
+
+/* Shared: size, type and motion, the same in both themes. */
+:root {
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --radius-pill: 999px;
+
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Roboto, 'Noto Sans',
+    'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', monospace;
+  --text-xs: 11px;
+  --text-s: 12px;
+  --text-m: 14px;
+  --text-l: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  /* Slow loops: the pulse of what is live, the shimmer of a loading placeholder (both off with reduced motion). */
+  --dur-pulse: 2.4s;
+  --dur-shimmer: 1.6s;
+
+  /* The app sidebar, open and as a rail of icons. */
+  --sidebar-w: 256px;
+  --rail-w: 72px;
+  /* Page widths: forms and reading steps are narrow; boards of cards and editors are wide. */
+  --page-narrow: 56rem;
+  --page-wide: 110rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur: 0ms;
+  }
+}
+
+/* Graphite dark (default). */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces, from the page up. */
+  --bg: #0b0d12;
+  --sidebar-bg: #0f1218;
+  --header-bg: #0d1016cc;
+  --surface: #141823;
+  --surface-2: #1a1f2b;
+  --surface-3: #222836;
+  --surface-raised: linear-gradient(180deg, #161b27, #121620);
+  --surface-inset: #0b0e14;
+  /* Rows of a list (nav, actions, sections): under the pointer, and the selected one with a hairline ring. */
+  --hover-bg: #1a1f2b;
+  --selected-bg: #1d2230;
+  --selected-border: #2a3142;
+  --border: #1f2533;
+  --border-strong: #2a3142;
+  /* Borders of controls (inputs, selects): at least 3:1 on the page and on cards. */
+  --input-border: #646d84;
+  --input-bg: #0d1017;
+  --disabled-bg: #161a23;
+  --backdrop: #05060ab3;
+
+  /* Text. */
+  --text: #e6e8ee;
+  --text-muted: #8b93a7;
+
+  /* Accent: indigo to violet. The solid accent is for text, links and rings; buttons use the darker gradient. */
+  --accent: #8f95ff;
+  --accent-gradient: linear-gradient(135deg, #6d7cff, #b26bff);
+  --accent-btn: linear-gradient(135deg, #5b5bf0, #8b4dff);
+  /* Hover darkens the fill a little and strengthens the glow: a lighter fill would drop white text below 4.5:1. */
+  --accent-btn-hover: linear-gradient(135deg, #5050e6, #7f3ff5);
+  --on-accent: #ffffff;
+  --accent-soft: #1d2142;
+  --accent-border: #3d4590;
+  --accent-ring: #6d7cff59;
+
+  /* Status tones: coloured text on a deep tint of the same hue. */
+  --tone-attention-fg: #f5c46a;
+  --tone-attention-bg: #2a2213;
+  --tone-attention-border: #5c4520;
+  --tone-running-fg: #a5adff;
+  --tone-running-bg: #1c1f3d;
+  --tone-running-border: #39408a;
+  --tone-waiting-fg: #c9a3ff;
+  --tone-waiting-bg: #241a3a;
+  --tone-waiting-border: #4b3378;
+  --tone-paused-fg: #a3abbd;
+  --tone-paused-bg: #1c212c;
+  --tone-paused-border: #343c4d;
+  --tone-done-fg: #6ee7a8;
+  --tone-done-bg: #12321f;
+  --tone-done-border: #2f7d4f;
+  --tone-bad-fg: #ff8a8a;
+  --tone-bad-bg: #3a1518;
+  --tone-bad-border: #6b2a2e;
+
+  /* Scroll bars. */
+  --scrollbar-thumb: #2a3142;
+  --scrollbar-thumb-hover: #3a4357;
+
+  /* Elevation: two deep soft shadows, the 1 px top highlight of cards and the "you are here" glow. */
+  --shadow-1: 0 1px 2px #00000066, 0 6px 16px #00000059;
+  --shadow-2: 0 10px 30px #00000080, 0 2px 6px #00000066;
+  --inset-hi: inset 0 1px 0 #ffffff0d;
+  --glow: 0 0 0 4px #6d7cff33, 0 0 18px #8a6cff99;
+  --btn-glow: 0 4px 14px #6d7cff40;
+  --btn-glow-hover: 0 6px 20px #6d7cff66;
+
+  /* BookCreator: the test-mode banner, the cover placeholder of a book without pictures, the canvas around a page. */
+  --test-fg: #f0d36b;
+  --test-bg: #2b2610;
+  --test-border: #6b5a1c;
+  --cover-gradient: linear-gradient(135deg, #1d2142, #2d1f45);
+  --canvas: #07090d;
+  --page-shadow: 0 10px 30px #000000a6, 0 2px 6px #00000080;
+  /* Handles drawn over a picture (crop, speech bubble): the same in both themes, they sit on the picture. */
+  --handle-ring: #00000080;
+  --handle-wash: #ffffff0f;
+}
+
+/* Graphite light. Keep the block below (automatic theme) the same as this one. */
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f6f7fb;
+  --sidebar-bg: #eef0f6;
+  --header-bg: #f6f7fbcc;
+  --surface: #ffffff;
+  --surface-2: #f0f2f8;
+  --surface-3: #e6e9f1;
+  --surface-raised: linear-gradient(180deg, #ffffff, #fbfcfe);
+  --surface-inset: #f3f5fa;
+  --hover-bg: #e7eaf2;
+  --selected-bg: #ffffff;
+  --selected-border: #d9dde7;
+  --border: #e3e6ee;
+  --border-strong: #cfd4e0;
+  --input-border: #80889d;
+  --input-bg: #ffffff;
+  --disabled-bg: #eef0f5;
+  --backdrop: #1a1d2666;
+
+  --text: #1a1d26;
+  --text-muted: #596176;
+
+  --accent: #4b4bd6;
+  --accent-gradient: linear-gradient(135deg, #6d7cff, #b26bff);
+  --accent-btn: linear-gradient(135deg, #5b5bf0, #8b4dff);
+  --accent-btn-hover: linear-gradient(135deg, #5050e6, #7f3ff5);
+  --on-accent: #ffffff;
+  --accent-soft: #ebebfd;
+  --accent-border: #c9cbf5;
+  --accent-ring: #5b5bf04d;
+
+  --tone-attention-fg: #8a5200;
+  --tone-attention-bg: #fdf0d8;
+  --tone-attention-border: #f0d6a2;
+  --tone-running-fg: #3b3fc4;
+  --tone-running-bg: #ebecfd;
+  --tone-running-border: #c9cbf5;
+  --tone-waiting-fg: #6a32c4;
+  --tone-waiting-bg: #f2eafe;
+  --tone-waiting-border: #dcc8fb;
+  --tone-paused-fg: #4f586b;
+  --tone-paused-bg: #eceef3;
+  --tone-paused-border: #d3d7e1;
+  --tone-done-fg: #1f6e4d;
+  --tone-done-bg: #e1f3ea;
+  --tone-done-border: #b5dfc8;
+  --tone-bad-fg: #b42318;
+  --tone-bad-bg: #fde8e6;
+  --tone-bad-border: #f3c0ba;
+
+  --scrollbar-thumb: #cdd2de;
+  --scrollbar-thumb-hover: #b3b9c8;
+
+  --shadow-1: 0 1px 2px #1a1d260f, 0 4px 14px #1a1d260f;
+  --shadow-2: 0 12px 32px #1a1d261f, 0 2px 6px #1a1d2614;
+  --inset-hi: inset 0 1px 0 #ffffffb3;
+  --glow: 0 0 0 4px #6d7cff33, 0 0 16px #8a6cff59;
+  --btn-glow: 0 4px 12px #5b5bf033;
+  --btn-glow-hover: 0 6px 18px #5b5bf04d;
+
+  --test-fg: #5c4400;
+  --test-bg: #fff3c4;
+  --test-border: #e0c46c;
+  --cover-gradient: linear-gradient(135deg, #dfe3fb, #f3e3f5);
+  --canvas: #dde0e8;
+  --page-shadow: 0 8px 24px #1a1d2633, 0 2px 6px #1a1d261f;
+  /* Handles drawn over a picture (crop, speech bubble): the same in both themes, they sit on the picture. */
+  --handle-ring: #00000080;
+  --handle-wash: #ffffff0f;
+}
+
+/* Automatic: light when the system is light (dark otherwise, from :root). The same values as Graphite light. */
+@media (prefers-color-scheme: light) {
+  [data-theme='auto'] {
+    color-scheme: light;
+
+    --bg: #f6f7fb;
+    --sidebar-bg: #eef0f6;
+    --header-bg: #f6f7fbcc;
+    --surface: #ffffff;
+    --surface-2: #f0f2f8;
+    --surface-3: #e6e9f1;
+    --surface-raised: linear-gradient(180deg, #ffffff, #fbfcfe);
+    --surface-inset: #f3f5fa;
+    --hover-bg: #e7eaf2;
+    --selected-bg: #ffffff;
+    --selected-border: #d9dde7;
+    --border: #e3e6ee;
+    --border-strong: #cfd4e0;
+    --input-border: #80889d;
+    --input-bg: #ffffff;
+    --disabled-bg: #eef0f5;
+    --backdrop: #1a1d2666;
+
+    --text: #1a1d26;
+    --text-muted: #596176;
+
+    --accent: #4b4bd6;
+    --accent-gradient: linear-gradient(135deg, #6d7cff, #b26bff);
+    --accent-btn: linear-gradient(135deg, #5b5bf0, #8b4dff);
+    --accent-btn-hover: linear-gradient(135deg, #5050e6, #7f3ff5);
+    --on-accent: #ffffff;
+    --accent-soft: #ebebfd;
+    --accent-border: #c9cbf5;
+    --accent-ring: #5b5bf04d;
+
+    --tone-attention-fg: #8a5200;
+    --tone-attention-bg: #fdf0d8;
+    --tone-attention-border: #f0d6a2;
+    --tone-running-fg: #3b3fc4;
+    --tone-running-bg: #ebecfd;
+    --tone-running-border: #c9cbf5;
+    --tone-waiting-fg: #6a32c4;
+    --tone-waiting-bg: #f2eafe;
+    --tone-waiting-border: #dcc8fb;
+    --tone-paused-fg: #4f586b;
+    --tone-paused-bg: #eceef3;
+    --tone-paused-border: #d3d7e1;
+    --tone-done-fg: #1f6e4d;
+    --tone-done-bg: #e1f3ea;
+    --tone-done-border: #b5dfc8;
+    --tone-bad-fg: #b42318;
+    --tone-bad-bg: #fde8e6;
+    --tone-bad-border: #f3c0ba;
+
+    --scrollbar-thumb: #cdd2de;
+    --scrollbar-thumb-hover: #b3b9c8;
+
+    --shadow-1: 0 1px 2px #1a1d260f, 0 4px 14px #1a1d260f;
+    --shadow-2: 0 12px 32px #1a1d261f, 0 2px 6px #1a1d2614;
+    --inset-hi: inset 0 1px 0 #ffffffb3;
+    --glow: 0 0 0 4px #6d7cff33, 0 0 16px #8a6cff59;
+    --btn-glow: 0 4px 12px #5b5bf033;
+    --btn-glow-hover: 0 6px 18px #5b5bf04d;
+
+    --test-fg: #5c4400;
+    --test-bg: #fff3c4;
+    --test-border: #e0c46c;
+    --cover-gradient: linear-gradient(135deg, #dfe3fb, #f3e3f5);
+    --canvas: #dde0e8;
+    --page-shadow: 0 8px 24px #1a1d2633, 0 2px 6px #1a1d261f;
+    /* Handles drawn over a picture (crop, speech bubble): the same in both themes, they sit on the picture. */
+    --handle-ring: #00000080;
+    --handle-wash: #ffffff0f;
+  }
+}

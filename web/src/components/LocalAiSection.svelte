@@ -273,7 +273,7 @@
     list-style: none;
     margin: 0;
     padding: 0.9rem 0 0;
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--border);
     display: grid;
     gap: 0.6rem;
   }
@@ -308,10 +308,10 @@
     font-weight: 600;
   }
   .ok {
-    color: var(--done);
+    color: var(--tone-done-fg);
   }
   .bad {
-    color: var(--danger);
+    color: var(--tone-bad-fg);
   }
   p {
     margin: 0;

@@ -179,7 +179,7 @@
     gap: 1rem;
   }
   .subject:focus-visible {
-    outline: 2px solid var(--focus);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
   .subject.folded {
@@ -210,7 +210,7 @@
     height: 2.75rem;
     object-fit: cover;
     border-radius: 6px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--border);
     display: block;
   }
   .uses {

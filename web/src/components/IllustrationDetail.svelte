@@ -471,12 +471,12 @@
   }
   .error {
     margin: 0;
-    color: var(--danger);
+    color: var(--tone-bad-fg);
     font-size: 0.9rem;
   }
   .cast {
-    border: 1px solid var(--line);
-    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-s);
     display: grid;
     gap: 0.5rem;
     padding: 0.6rem 0.9rem 0.8rem;
@@ -506,7 +506,7 @@
     border-radius: 999px;
     border: 1px solid var(--input-border);
     background: var(--surface);
-    color: var(--ink);
+    color: var(--text);
     cursor: pointer;
   }
   .chip[aria-pressed='true'] {
@@ -541,7 +541,7 @@
     align-items: center;
     gap: 0.6rem;
     padding: 0.4rem 0.8rem;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--surface-2);
     width: fit-content;
   }

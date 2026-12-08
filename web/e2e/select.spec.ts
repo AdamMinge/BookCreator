@@ -6,7 +6,7 @@ import { openApp } from './helpers.ts'
 test('an open dropdown follows its button when the page scrolls', async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 760 })
   await openApp(page)
-  await page.getByRole('link', { name: /New book/ }).click()
+  await page.getByRole('link', { name: 'New book', exact: true }).click()
   const trigger = page.getByRole('combobox', { name: 'Language', exact: true })
   await trigger.scrollIntoViewIfNeeded()
   await trigger.click()

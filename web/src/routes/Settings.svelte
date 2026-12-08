@@ -341,10 +341,10 @@
     flex-wrap: wrap;
   }
   .ok {
-    color: var(--done);
+    color: var(--tone-done-fg);
   }
   .bad {
-    color: var(--danger);
+    color: var(--tone-bad-fg);
   }
   .check {
     display: flex;

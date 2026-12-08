@@ -154,7 +154,7 @@
   }
   label.btn.disabled {
     background: var(--disabled-bg);
-    color: var(--ink-3);
+    color: var(--text-muted);
     cursor: not-allowed;
   }
   input:focus-visible + label.btn {

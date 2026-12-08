@@ -20,12 +20,12 @@
     inset: 0;
     display: grid;
     place-items: center;
-    background: rgb(0 0 0 / 0.35);
+    background: var(--backdrop);
     z-index: 100;
   }
   .notice {
     background: var(--surface);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     padding: 1.25rem 1.5rem;
     max-width: 28rem;
     display: grid;
@@ -33,6 +33,6 @@
   }
   p {
     margin: 0;
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
 </style>

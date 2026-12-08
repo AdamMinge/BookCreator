@@ -392,15 +392,15 @@
     white-space: nowrap;
   }
   .placeholder {
-    color: var(--ink-3);
+    color: var(--text-muted);
   }
   .chevron {
     flex: none;
     width: 0.5rem;
     height: 0.5rem;
     margin-top: -0.2rem;
-    border-right: 2px solid var(--ink-2);
-    border-bottom: 2px solid var(--ink-2);
+    border-right: 2px solid var(--text-muted);
+    border-bottom: 2px solid var(--text-muted);
     transform: rotate(45deg);
   }
   .trigger[aria-expanded='true'] .chevron {
@@ -416,10 +416,10 @@
     gap: var(--space-2);
     padding: var(--space-1);
     border: 1px solid var(--input-border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-s);
     background: var(--surface);
-    color: var(--ink);
-    box-shadow: var(--shadow);
+    color: var(--text);
+    box-shadow: var(--shadow-2);
     width: max-content;
   }
   .find {
@@ -453,7 +453,7 @@
     font-weight: 650;
   }
   .option[aria-disabled='true'] {
-    color: var(--ink-3);
+    color: var(--text-muted);
     cursor: default;
   }
   .option::before {
@@ -473,6 +473,6 @@
   .empty {
     margin: 0;
     padding: var(--space-2) var(--space-3);
-    color: var(--ink-2);
+    color: var(--text-muted);
   }
 </style>

@@ -113,7 +113,7 @@
     margin: 0;
     font-size: 0.9rem;
     font-weight: 650;
-    color: var(--ink);
+    color: var(--text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -168,7 +168,7 @@
     display: flex;
   }
   .error {
-    color: var(--danger);
+    color: var(--tone-bad-fg);
   }
   .alert {
     margin: 0;
