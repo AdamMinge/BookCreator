@@ -1,23 +1,26 @@
 <div align="center">
 
-<img src="packaging/bookcreator.svg" width="112" alt="BookCreator icon: an open book">
+<img src="packaging/bookcreator.svg" width="120" alt="BookCreator icon: an open book">
 
 # BookCreator
 
-**Make picture books and comics with AI, from a desktop app on your own computer.**
+### Picture books and comics, made with AI on your own computer.
 
 You create the characters. BookCreator writes the story, plans the pages, draws every picture in
-the art style you chose, lays out the text and exports a print-ready PDF. You stay in charge the
-whole way: nothing is chosen for you, and every step can be changed and redone.
+the art style you chose, lays out the text and exports a print-ready PDF.<br>
+**You stay in charge the whole way:** nothing is chosen for you, and every step can be changed
+and redone.
 
+[![CI](https://github.com/AdamMinge/BookCreator/actions/workflows/ci.yml/badge.svg)](https://github.com/AdamMinge/BookCreator/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688?logo=fastapi&logoColor=white)
 ![Svelte 5](https://img.shields.io/badge/Svelte_5-interface-FF3E00?logo=svelte&logoColor=white)
 ![Desktop](https://img.shields.io/badge/desktop-pywebview_%2B_Qt-41CD52?logo=qt&logoColor=white)
 ![Local GPU](https://img.shields.io/badge/local_GPU-FLUX.2_klein_4B-76B900?logo=nvidia&logoColor=white)
+![No account](https://img.shields.io/badge/no_account-no_API_key-8A2BE2)
 
-[Highlights](#-highlights) ·
 [Art styles](#-art-styles) ·
+[Highlights](#-highlights) ·
 [How it works](#-how-it-works) ·
 [Quick start](#-quick-start) ·
 [AI on this computer](#-ai-on-this-computer) ·
@@ -28,35 +31,10 @@ whole way: nothing is chosen for you, and every step can be changed and redone.
 
 ---
 
-## ✨ Highlights
-
-- **A whole book, step by step.** It goes from an idea to an outline, the story, the pages, the
-  pictures, the layout and finally the PDF. The sidebar shows how far each step is.
-- **Characters that stay recognisable.** Each character gets an approved look and a set of
-  reference pictures (such as face and body) that go with every picture they appear in.
-- **Places and things too.** Grandma's garden or a yellow toy sailboat can have their own approved
-  look. They can start from your own photos, redrawn in the book's style.
-- **Many versions to choose from.** Every picture is made in several versions, and you pick the
-  one you like. A small *pilot* comes first, so you can check the look before the whole book is
-  drawn.
-- **Going back is safe.** Every story and plan is kept as a version. When something changes, the
-  app marks exactly which pictures it affects, and you can **Redraw** them, **Keep all as they
-  are**, or review them one by one.
-- **Picture books and comics.** Choose an A4 picture book, a 21 × 21 cm square picture book, or
-  an A4 comic with one to four panels per page and speech bubbles you can drag.
-- **Styles and formats you can extend.** Five built-in art styles and three formats. Duplicate
-  any of them and edit it into your own.
-- **Everything on your computer.** A local story model writes the story and a local GPU engine
-  draws the pictures. There is no account, no API key and nothing to pay, and nothing leaves your
-  computer except the model downloads.
-- **Clear activity.** A side panel lists everything that runs, with a timeline and a per-picture
-  result, so you always know what is being made, how far it is, and what needs you.
-- **26 story languages**, including English and Polski.
-
 ## 🎨 Art styles
 
-Each built-in style comes with a sample made on the local engine. These are the samples the app
-shows when you choose a style.
+Five built-in styles, each shown with a sample made on the local engine (the same samples the app
+shows when you choose a style). Duplicate any of them and edit it into your own.
 
 <table>
   <tr>
@@ -67,6 +45,62 @@ shows when you choose a style.
     <td align="center" width="20%"><img src="src/bookcreator/presets/builtin/samples/ink-comic.png" width="150" alt="Ink comic sample"><br><b>Ink comic</b><br><sub>Bold ink, made for comics</sub></td>
   </tr>
 </table>
+
+## ✨ Highlights
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>📖 A whole book, step by step</h4>
+      From an idea to an outline, the story, the pages, the pictures, the layout and finally the
+      PDF. The sidebar shows how far each step is.
+    </td>
+    <td width="50%" valign="top">
+      <h4>🧒 Characters that stay recognisable</h4>
+      Each character gets an approved look and a set of reference pictures (such as face and
+      body) that go with every picture they appear in.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>🏡 Places and things too</h4>
+      Grandma's garden or a yellow toy sailboat can have their own approved look. They can start
+      from your own photos, redrawn in the book's style.
+    </td>
+    <td valign="top">
+      <h4>🖼️ Many versions to choose from</h4>
+      Every picture is made in several versions, and you pick the one you like. A small
+      <i>pilot</i> comes first, so you can check the look before the whole book is drawn.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>↩️ Going back is safe</h4>
+      Every story and plan is kept as a version. When something changes, the app marks exactly
+      which pictures it affects: <b>Redraw</b> them, <b>Keep all as they are</b>, or review them
+      one by one.
+    </td>
+    <td valign="top">
+      <h4>💬 Picture books and comics</h4>
+      An A4 picture book, a 21 × 21 cm square picture book, or an A4 comic with one to four panels
+      per page and speech bubbles you can drag.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h4>🔒 Everything on your computer</h4>
+      A local story model writes the story and a local GPU engine draws the pictures. No account,
+      no API key, nothing to pay, and nothing leaves your computer except the model downloads.
+    </td>
+    <td valign="top">
+      <h4>📊 Clear activity</h4>
+      A side panel lists everything that runs, with a timeline and a per-picture result, so you
+      always know what is being made, how far it is, and what needs you.
+    </td>
+  </tr>
+</table>
+
+<p align="center"><b>🌍 26 story languages</b>, including English and Polski.</p>
 
 ## 🧭 How it works
 
@@ -83,14 +117,14 @@ flowchart LR
 
 | Step | What you do |
 |---|---|
-| **Book settings** | Title, audience, language, format and art style. |
-| **Characters** | Describe each character. Optionally add photos. Generate looks, choose one and approve it. |
-| **Places & things** | Optional. Do the same for places and objects that come back on many pages. |
-| **Story** | Give the idea and the tone. The AI writes an outline, then the story. You edit it and approve it. |
-| **Pages** | The story is spread over the number of pages you chose. Split, merge or reword any page. |
-| **Illustrations** | Make a pilot, then every picture, each in several versions. Choose the one you like. |
-| **Layout** | Place the text and the speech bubbles. Crop and zoom the pictures. |
-| **Export** | A PDF for printing at home or at a print shop, with checks for resolution and missing pieces. |
+| ⚙️ **Book settings** | Title, audience, language, format and art style. |
+| 🧒 **Characters** | Describe each character. Optionally add photos. Generate looks, choose one and approve it. |
+| 🏡 **Places & things** | Optional. Do the same for places and objects that come back on many pages. |
+| ✍️ **Story** | Give the idea and the tone. The AI writes an outline, then the story. You edit it and approve it. |
+| 📄 **Pages** | The story is spread over the number of pages you chose. Split, merge or reword any page. |
+| 🎨 **Illustrations** | Make a pilot, then every picture, each in several versions. Choose the one you like. |
+| 📐 **Layout** | Place the text and the speech bubbles. Crop and zoom the pictures. |
+| 🖨️ **Export** | A PDF for printing at home or at a print shop, with checks for resolution and missing pieces. |
 
 ## 🚀 Quick start
 
@@ -106,6 +140,8 @@ flowchart LR
 ### Install and run
 
 ```bash
+git clone https://github.com/AdamMinge/BookCreator.git && cd BookCreator
+
 uv sync --extra local          # with the picture engine's packages (torch with CUDA … large)
 npm --prefix web ci            # the interface's dependencies
 npm --prefix web run build     # builds the interface into src/bookcreator/web_dist
@@ -116,9 +152,11 @@ uv run --extra local bookcreator   # add --debug to log what the app does
 > [!NOTE]
 > A plain `uv sync` removes the extra again, so keep passing `--extra local`.
 
-On the first run, open **Settings** and install the local AI engine and the story model, then
-download the picture engine's model (see [AI on this computer](#-ai-on-this-computer)). Until
-then, the Story step says what is missing and has a button that opens Settings at that place.
+### First run
+
+Open **Settings** and install the local AI engine and the story model, then download the picture
+engine's model (see [AI on this computer](#-ai-on-this-computer)). Until then, the Story step says
+what is missing and has a button that opens Settings at that place.
 
 ### Add it to the application menu
 
@@ -165,7 +203,12 @@ A run stops at your request limit (100 by default), so a mistake cannot run on a
 - **Already running Ollama yourself?** The app uses it, and says so in Settings. Its own settings
   then decide what it sends online.
 
-## 🏡 Places & things
+## 📚 Inside the app
+
+<details>
+<summary><b>🏡 Places & things</b>: recurring places and objects with their own approved look</summary>
+
+<br>
 
 Besides characters, a book can have **places** (Grandma's garden, a kitchen) and **things** (a
 red bike, a toy sailboat) that come back on many pages.
@@ -179,6 +222,7 @@ red bike, a toy sailboat) that come back on many pages.
 
 **The reference budget.** An image engine takes only so many reference images per picture, and
 BookCreator never drops one quietly.
+
 - Each character brings 2 images, and each place or thing brings 1.
 - The local engine takes 6 (at 512 px or less: Fast, Balanced and Best) or 4 (at a custom 768
   px).
@@ -186,15 +230,9 @@ BookCreator never drops one quietly.
 - One click, **Use one image per character for this picture**, makes it fit. The characters come
   out a little less faithful.
 
-<details>
-<summary><b>Measured on the local GPU</b> (RTX 4060 Laptop, 8 GB, klein-4B NF4, Balanced)</summary>
-
-<br>
-
-`scripts/check_places_local.py` is a manual check that needs the GPU. Pytest does not collect
-it. It works through the app's own prompt builder and services: it makes the looks of
-three characters, a cottage and a toy sailboat, then three pictures and one refusal. The times
-include loading the model. The memory is the whole board's peak.
+**Measured on the local GPU** (RTX 4060 Laptop, 8 GB, klein-4B NF4, Balanced) with
+`scripts/check_places_local.py`, a manual check through the app's own prompt builder and
+services. The times include loading the model; the memory is the whole board's peak.
 
 | Picture | Needed / limit | Time | Peak memory |
 |---|---|---|---|
@@ -207,7 +245,10 @@ The place never took over a picture or got pasted in, and the characters stayed 
 
 </details>
 
-## ↩️ Going back and changing your mind
+<details>
+<summary><b>↩️ Going back and changing your mind</b>: versions, precise "out of date", presets</summary>
+
+<br>
 
 - **Nothing is lost.** Every outline, story and page plan is saved as a version, and you can
   restore an older one.
@@ -220,7 +261,12 @@ The place never took over a picture or got pasted in, and the characters stayed 
   existing book until you choose **Update from preset**. The app first tells you which pictures
   that would make out of date.
 
-## 📊 Activity
+</details>
+
+<details>
+<summary><b>📊 Activity</b>: everything that runs, with pause, resume, cancel and try again</summary>
+
+<br>
 
 The **Activity** button in a book's header opens a side panel that you can hide. The button's
 count shows how many runs are going or need you.
@@ -236,26 +282,35 @@ count shows how many runs are going or need you.
 
 The bottom bar stays a one-line summary and briefly says when a run ends.
 
+</details>
+
 ## 🔒 Your data and privacy
 
 - **Nothing leaves this computer** except the model downloads (the engine and the models, when
   you press Install or Download). Your stories, characters, photos and pictures stay here.
 - **Photos stay on this computer.** The picture engine uses them here to draw a likeness. They
   are saved without their metadata (EXIF, GPS).
-- **Old API keys.** Earlier versions of BookCreator could use paid services and kept their keys in
-  the operating system's keyring (service `bookcreator`). This version never reads them. To
-  remove them:
-
-  ```bash
-  uvx keyring del bookcreator openai_api_key
-  uvx keyring del bookcreator anthropic_api_key
-  ```
-
-  A key that is not there gives an error, which you can ignore. If you had set
-  `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` in your shell, you can remove those lines too.
 - **Books are plain folders** in your books folder (default `~/Documents/BookCreator`): YAML,
   JSON and images that you can back up, copy or move.
 - **Preferences and your own presets** live in `~/.config/bookcreator`.
+
+<details>
+<summary>Upgrading from a version that used paid services?</summary>
+
+<br>
+
+Earlier versions of BookCreator could use paid services and kept their keys in the operating
+system's keyring (service `bookcreator`). This version never reads them. To remove them:
+
+```bash
+uvx keyring del bookcreator openai_api_key
+uvx keyring del bookcreator anthropic_api_key
+```
+
+A key that is not there gives an error, which you can ignore. If you had set `OPENAI_API_KEY` or
+`ANTHROPIC_API_KEY` in your shell, you can remove those lines too.
+
+</details>
 
 ## ⚠️ Limits
 
@@ -264,7 +319,7 @@ The bottom bar stays a one-line summary and briefly says when a run ends.
 - The PDF is RGB, for printing at home or at a print shop that accepts RGB PDFs. There is no
   PDF/X and no CMYK conversion.
 
-## 🛠️ Development
+## 🔧 Development
 
 ```bash
 uv run pytest -q                   # backend tests: no GPU, no downloads
@@ -274,7 +329,12 @@ npx --prefix web playwright test   # end to end: whole books in a real browser
 ```
 
 The end-to-end tests start `bookcreator.testing.serve` with fake providers and a temporary data
-folder. Install the browser once with `npx --prefix web playwright install chromium`.
+folder, and serve the built interface (run `npm --prefix web run build` first). Install the
+browser once with `npx --prefix web playwright install chromium`.
+
+**Continuous integration.** [GitHub Actions](.github/workflows/ci.yml) runs all four on every
+push to `master` and every pull request, without the `local` extra: no GPU, no torch, nothing
+downloaded. Tests that need the GPU are marked `gpu` and skipped there.
 
 > [!TIP]
 > `BOOKCREATOR_FAKE_PROVIDERS=1 uv run bookcreator` starts the desktop app with fake text and
@@ -301,9 +361,8 @@ src/bookcreator/
 ├── settings/       preferences
 └── testing/        fake providers and the test server
 web/                the interface: Svelte 5 + TypeScript (Vite, Vitest, Playwright)
-scripts/            one-off GPU scripts: style samples, the places check
+scripts/            manual GPU scripts: style samples, the places check
 packaging/          desktop entry and icon
-docs/superpowers/   design documents and implementation plans
 ```
 
 </details>

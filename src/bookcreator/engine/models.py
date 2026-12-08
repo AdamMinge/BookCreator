@@ -58,9 +58,9 @@ MODELS: dict[str, EngineModel] = {
         bytes=3_337_225_651,
         purpose="checker",
     ),
-    # The story model: Qwen3.5 9B in 4-bit, the pick of the story-model spike (Task 4,
-    # docs/superpowers/notes/2026-12-07-story-model-spike.md, "The pick, after the rerun"): every
-    # answer valid, a 12-page book in about 4 minutes, fully on an 8 GB card at num_ctx 8192.
+    # The story model: Qwen3.5 9B in 4-bit, the pick of the story-model spike (Task 4, after the
+    # rerun): every answer valid, a 12-page book in about 4 minutes, fully on an 8 GB card at
+    # num_ctx 8192.
     # Its Polish needs a read-through. No alternative is listed: Bielik 11B writes better Polish
     # but this engine cannot run it in JSON mode. Size: the registry manifest, 2026-12-07.
     "qwen3.5:9b": EngineModel(
