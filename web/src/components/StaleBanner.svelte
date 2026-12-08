@@ -37,7 +37,7 @@
 
 <section class="banner warning stale-banner" aria-label="Out of date pictures">
   <p class="what"><strong>{sentence}</strong></p>
-  <p class="muted how">Redrawing says what it costs before anything is made. Keeping them accepts each picture as it is now, until what it is made from changes again.</p>
+  <p class="muted how">Redrawing says how many pictures it will make before anything is made. Keeping them accepts each picture as it is now, until what it is made from changes again.</p>
   <div class="actions">
     <button type="button" class="btn" {disabled} onclick={onredraw}>Redraw {pictures(total)}…</button>
     <button type="button" class="btn" {disabled} onclick={onkeep}>Keep all as they are</button>

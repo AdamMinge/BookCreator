@@ -22,7 +22,6 @@ const max = {
   outfits: { everyday: '' },
   default_outfit: 'everyday',
   photos: [] as string[],
-  use_photos_with_openai: false,
   looks: '',
   animal_body: 'real' as const,
 }

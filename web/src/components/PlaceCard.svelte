@@ -31,7 +31,6 @@
   const bookId = $derived(book.spec.id)
   const status = $derived<ItemStatus | undefined>(book.statuses.references[place.id])
   const reason = $derived(book.statuses.reference_reasons?.[place.id] ?? null)
-  const imageProvider = $derived(book.spec.generation.image_provider)
   const readOnly = $derived(book.read_only)
   const usedIn = $derived(book.statuses.used_in?.[place.id] ?? [])
   // the look is one picture; the pictures change when the plan or the pictures using it change
@@ -118,12 +117,9 @@
   {look}
   {usedIn}
   photos={place.photos}
-  useWithOpenai={place.use_photos_with_openai}
-  {imageProvider}
   photoOf={what}
   onaddphotos={addPhotos}
   onremovephoto={removePhoto}
-  ontogglephotos={(value) => save({ use_photos_with_openai: value })}
   onremove={() => remove()}
   {problem}
   problemAction={offerStory ? { label: 'Remove it from the story too', onclick: () => remove(true) } : null}

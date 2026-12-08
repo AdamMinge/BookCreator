@@ -12,7 +12,6 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { api, ApiError } from '../lib/api'
 import Settings from './Settings.svelte'
 
-let secrets: unknown
 const engine = {
   state: 'not_installed',
   source: 'app',
@@ -25,64 +24,75 @@ const engine = {
   models: [],
 }
 
+const readiness = {
+  deps: true,
+  missing: [],
+  gpu: 'NVIDIA GeForce RTX 4060 Laptop GPU',
+  vram_gb: 8,
+  models: { 'black-forest-labs/FLUX.2-klein-4B': 'ready' },
+  ready: true,
+  message: 'The local image engine is ready.',
+  download_bytes: 15_980_131_745,
+  install_command: 'uv sync --extra local',
+  engine: 'FLUX.2 klein 4B',
+  download: { state: 'idle', done: 0, total: 0, message: '' },
+}
+
 function serve() {
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path === '/settings') return prefs
-    if (path === '/secrets') return secrets
     if (path === '/presets') return presets
     if (path === '/engine') return engine
+    if (path === '/local/readiness') return readiness
     throw new Error(`unexpected GET ${path}`)
   })
 }
 
 beforeEach(() => {
-  secrets = {
-    keyring_available: true,
-    secrets: {
-      openai_api_key: { source: 'env', hint: 'ab12' },
-      anthropic_api_key: { source: null, hint: '' },
-    },
-  }
   serve()
 })
 
-describe('Settings keys', () => {
-  it('shows a key from the environment as such and does not let it be edited', async () => {
+describe('Settings, local only', () => {
+  it('asks for no keys and never asks the server for any', async () => {
     render(Settings)
-    expect(await screen.findByText('from environment')).toBeInTheDocument()
-    expect(screen.getByLabelText('OpenAI API key')).toBeDisabled()
-    expect(screen.getByLabelText('Anthropic API key')).toBeEnabled()
+    await screen.findByRole('heading', { name: 'Local AI engine' })
+    expect(screen.queryByRole('heading', { name: /keys/i })).not.toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/\bkeys?\b/i)
+    expect(vi.mocked(api.get).mock.calls.map((c) => c[0])).not.toContain('/secrets')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('offers a session-only key when there is no keyring', async () => {
-    vi.mocked(api.put).mockImplementation(async (path: string, body: unknown) => {
-      if ((body as { persist: boolean }).persist) {
-        throw new ApiError(409, 'No keyring is available', { code: 'no_keyring' })
-      }
-      return { source: 'session', hint: 'wxyz' }
-    })
+  it('has no provider to choose, and no model box for one', async () => {
     render(Settings)
-    await userEvent.type(await screen.findByLabelText('Anthropic API key'), 'sk-test-wxyz')
-    const group = within(screen.getByRole('group', { name: 'Anthropic API key settings' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save key' }))
-    expect(api.put).toHaveBeenCalledWith('/secrets/anthropic_api_key', { value: 'sk-test-wxyz', persist: true })
-
-    const session = await screen.findByRole('button', { name: 'Use for this session only' })
-    expect(screen.getByText(/No keyring is available/)).toBeInTheDocument()
-    await userEvent.click(session)
-    expect(api.put).toHaveBeenLastCalledWith('/secrets/anthropic_api_key', { value: 'sk-test-wxyz', persist: false })
-    expect(await screen.findByText('this session only')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Use for this session only' })).toBeNull()
+    await screen.findByRole('heading', { name: 'Local AI engine' })
+    expect(screen.queryByRole('combobox', { name: /provider/i })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/provider/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Text model')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/image model/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Image quality')).not.toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/provider/i)
   })
 
-  it('shows a short key without a hint', async () => {
-    secrets = {
-      keyring_available: true,
-      secrets: { openai_api_key: { source: 'keyring', hint: '' }, anthropic_api_key: { source: null, hint: '' } },
-    }
+  it('says stories and pictures are made on this computer, and tests each', async () => {
+    vi.mocked(api.post).mockResolvedValue({ ok: true, message: 'Connected.' })
     render(Settings)
-    expect(await screen.findByText('saved in the system keyring')).toBeInTheDocument()
-    expect(screen.queryByText(/ending in/)).toBeNull()
+    const stories = within(await screen.findByRole('region', { name: 'Stories' }))
+    expect(stories.getByText(/written on this computer/)).toBeInTheDocument()
+    await userEvent.click(stories.getByRole('button', { name: 'Test story model' }))
+    expect(api.post).toHaveBeenCalledWith('/settings/test-text')
+    const pictures = within(screen.getByRole('region', { name: 'Pictures' }))
+    await userEvent.click(pictures.getByRole('button', { name: 'Test picture engine' }))
+    expect(api.post).toHaveBeenCalledWith('/settings/test-images')
+  })
+
+  it('never sends a provider or a text model when the settings are saved', async () => {
+    vi.mocked(api.put).mockImplementation(async (_p: string, body: unknown) => ({ ...prefs, ...(body as object) }))
+    render(Settings)
+    await screen.findByLabelText('Local quality')
+    await choose(document.body, 'Local quality', /^Best/)
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    const sent = Object.assign({}, ...vi.mocked(api.put).mock.calls.map((c) => c[1]))
+    expect(sent).toEqual({ local_quality: 'best' })
   })
 })
 
@@ -156,10 +166,10 @@ describe('Settings local quality', () => {
     expect(sent).toMatchObject({ local_quality: 'custom' })
   })
 
-  it('has a local GPU check, which runs by itself for the local default', async () => {
+  it('checks the local GPU by itself, and offers to check again', async () => {
     render(Settings)
-    expect(await screen.findByRole('button', { name: 'Check local GPU' })).toBeInTheDocument()
-    await waitFor(() => expect(vi.mocked(api.get).mock.calls.some((c) => c[0] === '/local/readiness')).toBe(true))
+    expect(await screen.findByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(vi.mocked(api.get).mock.calls.some((c) => c[0] === '/local/readiness')).toBe(true)
   })
 })
 
@@ -168,11 +178,5 @@ describe('Settings, Local AI engine', () => {
     render(Settings, { section: 'local-ai' })
     const heading = await screen.findByRole('heading', { name: 'Local AI engine' })
     await waitFor(() => expect(document.activeElement).toBe(heading))
-  })
-
-  it('offers the local story model as the text provider, and it is the default', async () => {
-    render(Settings)
-    const select = await screen.findByRole('combobox', { name: 'Text provider' })
-    expect(select).toHaveTextContent('Local (this computer)')
   })
 })

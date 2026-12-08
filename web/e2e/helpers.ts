@@ -166,10 +166,11 @@ export async function chooseVersions(page: Page): Promise<number> {
 }
 
 async function confirmBatch(page: Page): Promise<void> {
-  // the cost question (the review may be open behind it)
+  // the question before a batch (the review may be open behind it): every picture is made here
   const go = /^(Make \d+ images?|Approve and generate)$/
   const dialog = page.getByRole('dialog').filter({ has: page.getByRole('button', { name: go }) })
   await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText(/This will make \d+ image requests? on this computer\./)
   await dialog.getByRole('button', { name: go }).click()
   await expect(dialog).toBeHidden()
 }

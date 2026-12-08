@@ -31,15 +31,12 @@ const max = {
   outfits: { everyday: '', pyjamas: 'blue pyjamas' },
   default_outfit: 'everyday',
   photos: [] as string[],
-  use_photos_with_openai: false,
   looks: '',
   animal_body: 'real' as const,
 }
 
-function book(readOnly = false, provider: 'openai' | 'local' = 'openai'): BookPayload {
-  const payload = makePayload({ spec: makeSpec({ characters: [max], content_pages: 3 }), read_only: readOnly })
-  payload.spec.generation.image_provider = provider
-  return payload
+function book(readOnly = false): BookPayload {
+  return makePayload({ spec: makeSpec({ characters: [max], content_pages: 3 }), read_only: readOnly })
 }
 
 function ill(id: string, name: string, over: Partial<IllustrationInfo> = {}): IllustrationInfo {
@@ -68,8 +65,7 @@ function view(over: Partial<IllustrationsView> = {}): IllustrationsView {
     illustrations: [ill('cover', 'Cover'), ill('ill-1-1', 'Page 1'), ill('ill-2-1', 'Page 2'), ill('ill-3-1', 'Page 3')],
     pilot: { ids: [], ok: false, count: 3 },
     remaining: ['cover', 'ill-1-1', 'ill-2-1', 'ill-3-1'],
-    image_provider: 'openai',
-    paid: true,
+    image_provider: 'local',
     versions: 3,
     limit: 100,
     approvals: { needed: false, story: 'approved', plan: 'approved' },
@@ -84,8 +80,7 @@ function estimate(over: Partial<BatchEstimate> = {}): BatchEstimate {
     scenes: 3,
     versions: 3,
     requests: 9,
-    provider: 'openai',
-    paid: true,
+    provider: 'local',
     checked: false,
     limit: 100,
     over_limit: false,
@@ -141,7 +136,7 @@ function show(options: { view?: IllustrationsView; runs?: JobRun[]; readOnly?: b
   const onbook = vi.fn()
   const result = render(Illustrations, {
     bookId: 'moon-rabbit',
-    book: book(options.readOnly, current.image_provider),
+    book: book(options.readOnly),
     runs: options.runs ?? [],
     onbook,
     focus: options.focus ?? null,
@@ -206,15 +201,15 @@ describe('Illustrations grid', () => {
   })
 })
 
-describe('Batches ask first, and tell the truth about the cost', () => {
-  it('shows the request count and "paid" for OpenAI before the pilot starts', async () => {
+describe('Batches ask first, and say how many pictures they make', () => {
+  it('shows the request count before the pilot starts', async () => {
     show()
     vi.mocked(api.post).mockResolvedValueOnce(estimate())
     await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
 
     expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'pilot' })
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('This will make 9 image requests to OpenAI (paid).')).toBeInTheDocument()
+    expect(within(dialog).getByText('This will make 9 image requests on this computer.')).toBeInTheDocument()
     expect(within(dialog).getByText(/3 pictures, 3 versions each/)).toBeInTheDocument()
     expect(within(dialog).getByText(/A run stops after 100 requests/)).toBeInTheDocument()
     expect(api.post).toHaveBeenCalledTimes(1) // nothing was started yet
@@ -252,20 +247,21 @@ describe('Batches ask first, and tell the truth about the cost', () => {
     )
   })
 
-  it('says it is free when the images are made on this computer', async () => {
-    show({ view: view({ image_provider: 'local', paid: false }) })
-    vi.mocked(api.post).mockResolvedValueOnce(estimate({ provider: 'local', paid: false }))
+  it('says the pictures are made on this computer, and nothing about money', async () => {
+    show()
+    expect(await screen.findByText(/Pictures are made on this computer\./)).toBeInTheDocument()
+    vi.mocked(api.post).mockResolvedValueOnce(estimate())
     await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('This will make 9 image requests on this computer (free).')).toBeInTheDocument()
-    expect(within(dialog).queryByText(/paid/)).not.toBeInTheDocument()
+    expect(within(dialog).getByText('This will make 9 image requests on this computer.')).toBeInTheDocument()
+    expect(dialog).not.toHaveTextContent(/free|pa[i]d|charge|co[s]t/i)
   })
 
   it('says one request in the singular', async () => {
     show()
     vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1'], scenes: 1, versions: 1, requests: 1 }))
     await userEvent.click(await screen.findByRole('button', { name: 'Generate pilot' }))
-    expect(await screen.findByText('This will make 1 image request to OpenAI (paid).')).toBeInTheDocument()
+    expect(await screen.findByText('This will make 1 image request on this computer.')).toBeInTheDocument()
   })
 
   it('warns before starting when the count is over the run limit', async () => {
@@ -344,7 +340,7 @@ describe('The pilot', () => {
     vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['cover', 'ill-2-1'], scenes: 2, requests: 6, pilot_ok: true }))
     await userEvent.click(screen.getByRole('button', { name: 'Generate all' }))
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'remaining' })
-    expect(await screen.findByText('This will make 6 image requests to OpenAI (paid).')).toBeInTheDocument()
+    expect(await screen.findByText('This will make 6 image requests on this computer.')).toBeInTheDocument()
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r2', ids: [], requests: 6 })
     await userEvent.click(screen.getByRole('button', { name: 'Make 6 images' }))
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/remaining', sentWith(['cover', 'ill-2-1'], { skip_pilot: false }))
@@ -517,7 +513,7 @@ describe('A picture in detail', () => {
     vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1'], scenes: 1, versions: 3, requests: 3 }))
     await userEvent.click(await screen.findByRole('button', { name: 'Generate more' }))
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'ids', ids: ['ill-1-1'] })
-    expect(await screen.findByText('This will make 3 image requests to OpenAI (paid).')).toBeInTheDocument()
+    expect(await screen.findByText('This will make 3 image requests on this computer.')).toBeInTheDocument()
     vi.mocked(api.post).mockResolvedValueOnce({ run_id: 'r3', ids: ['ill-1-1'], requests: 3 })
     await userEvent.click(screen.getByRole('button', { name: 'Make 3 images' }))
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/generate', sentWith(['ill-1-1']))
@@ -587,8 +583,8 @@ describe('A picture in detail', () => {
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(drawer).not.toBeInTheDocument())
     // the address left the picture, then named it again (the activity drawer's "Open")
-    await rerender({ bookId: 'moon-rabbit', book: book(false, 'openai'), runs: [], onbook: vi.fn(), focus: null })
-    await rerender({ bookId: 'moon-rabbit', book: book(false, 'openai'), runs: [], onbook: vi.fn(), focus: 'illustration/ill-1-1' })
+    await rerender({ bookId: 'moon-rabbit', book: book(false), runs: [], onbook: vi.fn(), focus: null })
+    await rerender({ bookId: 'moon-rabbit', book: book(false), runs: [], onbook: vi.fn(), focus: 'illustration/ill-1-1' })
     expect(await screen.findByRole('dialog', { name: 'Review pictures' })).toBeInTheDocument()
   })
 
@@ -722,7 +718,7 @@ describe('Going back: the pictures a new look made out of date', () => {
     expect(banner).toHaveTextContent("2 pictures were drawn with Max's old look.")
     expect(within(banner).getByRole('button', { name: 'Keep all as they are' })).toBeEnabled()
 
-    // Redraw: the cost first, then exactly those pictures
+    // Redraw: the count first, then exactly those pictures
     vi.mocked(api.post).mockResolvedValueOnce(estimate({ ids: ['ill-1-1', 'ill-3-1'], scenes: 2, requests: 6 }))
     await userEvent.click(within(banner).getByRole('button', { name: 'Redraw 2 pictures…' }))
     expect(api.post).toHaveBeenLastCalledWith('/books/moon-rabbit/illustrations/estimate', { scope: 'ids', ids: ['ill-1-1', 'ill-3-1'] })
@@ -828,7 +824,7 @@ describe('One primary action', () => {
 })
 
 describe('Places and things in a picture', () => {
-  const garden = { id: 'garden', name: 'Garden', kind: 'place' as const, description: 'A garden', photos: [] as string[], use_photos_with_openai: false }
+  const garden = { id: 'garden', name: 'Garden', kind: 'place' as const, description: 'A garden', photos: [] as string[] }
   const teddy = { ...garden, id: 'teddy', name: 'Teddy', kind: 'thing' as const }
   const withPlaces = (): BookPayload => {
     const payload = book()

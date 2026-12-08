@@ -20,7 +20,7 @@ whole way: nothing is chosen for you, and every step can be changed and redone.
 [Art styles](#-art-styles) ·
 [How it works](#-how-it-works) ·
 [Quick start](#-quick-start) ·
-[AI providers](#-ai-providers) ·
+[AI on this computer](#-ai-on-this-computer) ·
 [Privacy](#-your-data-and-privacy) ·
 [Development](#-development)
 
@@ -46,10 +46,11 @@ whole way: nothing is chosen for you, and every step can be changed and redone.
   an A4 comic with one to four panels per page and speech bubbles you can drag.
 - **Styles and formats you can extend.** Five built-in art styles and three formats. Duplicate
   any of them and edit it into your own.
-- **Paid or free pictures.** Use OpenAI, or the **local GPU engine**, which is free and where
-  nothing leaves your computer.
+- **Everything on your computer.** A local story model writes the story and a local GPU engine
+  draws the pictures. There is no account, no API key and nothing to pay, and nothing leaves your
+  computer except the model downloads.
 - **Clear activity.** A side panel lists everything that runs, with a timeline and a per-picture
-  result, so you always know what is being made, what it costs, and what needs you.
+  result, so you always know what is being made, how far it is, and what needs you.
 - **26 story languages**, including English and Polski.
 
 ## 🎨 Art styles
@@ -100,17 +101,24 @@ flowchart LR
 | 🐍 **[uv](https://docs.astral.sh/uv/)** | Installs the pinned Python 3.12 by itself. |
 | 🟩 **[Node.js](https://nodejs.org/) 20+** | Builds the interface once. |
 | 📄 **WeasyPrint libraries** | Debian/Ubuntu: `sudo apt install libpango-1.0-0 libpangoft2-1.0-0` |
-| 🎮 **NVIDIA GPU, 8 GB+** | Only for the optional local image engine. |
+| 🎮 **NVIDIA GPU, 8 GB+** | Draws the pictures and runs the story model. |
 
 ### Install and run
 
 ```bash
-uv sync                        # add --extra local for the local GPU engine
+uv sync --extra local          # with the picture engine's packages (torch with CUDA … large)
 npm --prefix web ci            # the interface's dependencies
 npm --prefix web run build     # builds the interface into src/bookcreator/web_dist
 
-uv run bookcreator             # add --debug to log what the app does
+uv run --extra local bookcreator   # add --debug to log what the app does
 ```
+
+> [!NOTE]
+> A plain `uv sync` removes the extra again, so keep passing `--extra local`.
+
+On the first run, open **Settings** and install the local AI engine and the story model, then
+download the picture engine's model (see [AI on this computer](#-ai-on-this-computer)). Until
+then, the Story step says what is missing and has a button that opens Settings at that place.
 
 ### Add it to the application menu
 
@@ -122,42 +130,39 @@ The script writes `~/.local/share/applications/bookcreator.desktop`, pointing at
 `.venv/bin/bookcreator`, and installs an icon. Nothing is installed system-wide. Run `uv sync`
 first, and run the script again if you move the checkout.
 
-## 🤖 AI providers
+## 🤖 AI on this computer
 
-Choose the providers in **Settings**. Each book keeps its own copy of the settings it uses.
+BookCreator is local only: the stories and the pictures are made on this computer. There is no
+account and no API key, and nothing is paid for. Four pieces do the work:
 
-| | Provider | Cost | Where your data goes |
+| | What it does | Download | Where to get it |
 |---|---|---|---|
-| ✍️ Text | **Anthropic** | Paid, needs a key | Anthropic |
-| ✍️ Text | **OpenAI** | Paid, needs a key | OpenAI |
-| ✍️ Text | **Codex CLI** | Your Codex login, no key | OpenAI, through `codex` |
-| ✍️ Text | **Ollama** | Free | Stays on this computer |
-| 🎨 Pictures | **OpenAI** | Paid, needs a key | OpenAI |
-| 🎨 Pictures | **Local GPU engine** | Free | Stays on this computer |
+| 🧠 **Local AI engine** | Runs the story model and the picture checker ([Ollama](https://ollama.com), set up and run by BookCreator). | about 1.7 GB | **Settings → Local AI engine** |
+| ✍️ **Story model** | Qwen3.5 9B. Writes the outline, the story and the page plan. | about 6.6 GB | **Settings → Local AI engine** |
+| 🔍 **Picture checker** | Checks each new picture for the right characters and makes a wrong one again (up to 2 more times). You can switch it off. | about 3.3 GB | **Settings → Local AI engine** |
+| 🎨 **Picture engine** | FLUX.2 klein 4B on your NVIDIA GPU. Draws every picture. | about 16 GB | **Settings → Pictures → Local GPU engine** |
 
-Every paid batch is announced before it starts, with the number of requests it will make. A run
-stops at your request limit (100 by default).
+Nothing is downloaded by itself. Each **Install** or **Download** button shows the size first,
+and you can cancel and continue later. The models are kept in the cache folder.
 
-### 🖥️ The local GPU engine (optional)
+Every batch of pictures is announced before it starts, with the number of pictures it will make.
+A run stops at your request limit (100 by default), so a mistake cannot run on and on.
 
-```bash
-uv sync --extra local          # torch with CUDA, diffusers, bitsandbytes … (large)
-uv run --extra local bookcreator
-```
-
-> [!NOTE]
-> A plain `uv sync` removes the extra again, so keep passing `--extra local`.
-
-- **Settings → Image AI → Local GPU engine** shows what is ready and what is missing: the GPU,
-  the packages and the model.
-- **The model** (FLUX.2 klein 4B, about 16 GB) is never downloaded by itself. Press
-  **Download**. You can cancel it and continue later.
-- **Quality** is *Fast*, *Balanced* or *Best*. More detail takes more time and memory. A picture
-  takes about 12–30 s on an RTX 4060 Laptop (8 GB).
-- **At most 3 characters** fit in one picture. Four fit in memory but came out wrong in every
-  try on an 8 GB card, so the app refuses them and says why.
-- **No silent fallback.** A book that uses the local engine never switches to OpenAI. If
-  something is missing, the app says what.
+- **One graphics card, taking turns.** An 8 GB card holds one model at a time, so stories and
+  pictures take turns. A story waits while pictures are being made ("Waiting for the pictures to
+  finish"), and pictures wait while a story is being written. You can stop either one while it
+  waits.
+- **Books in other languages.** The story model writes in the book's language. A book that is not
+  in English gets a language check, which rereads the text and fixes it. Read the story through
+  all the same before you print it: the model's Polish, for example, is good but not perfect.
+- **The picture engine** shows what is ready and what is missing (the GPU, the packages and the
+  model) in **Settings → Pictures → Local GPU engine**.
+  - **Quality** is *Fast*, *Balanced* or *Best*. More detail takes more time and memory. A
+    picture takes about 12–30 s on an RTX 4060 Laptop (8 GB).
+  - **At most 3 characters** fit in one picture. Four fit in memory but came out wrong in every
+    try on an 8 GB card, so the app refuses them and says why.
+- **Already running Ollama yourself?** The app uses it, and says so in Settings. Its own settings
+  then decide what it sends online.
 
 ## 🏡 Places & things
 
@@ -173,8 +178,7 @@ red bike, a toy sailboat) that come back on many pages.
 
 **The reference budget.** An image engine takes only so many reference images per picture, and
 BookCreator never drops one quietly.
-- Each character brings 3 images with OpenAI and 2 with the local engine. Each place or thing
-  brings 1.
+- Each character brings 2 images, and each place or thing brings 1.
 - The local engine takes 6 (at 512 px or less: Fast, Balanced and Best) or 4 (at a custom 768
   px).
 - A picture over the limit is refused before anything starts, and the refusal names the picture.
@@ -186,8 +190,8 @@ BookCreator never drops one quietly.
 
 <br>
 
-`scripts/check_places_local.py` is a manual check. Pytest does not collect it, and it makes no
-paid request. It works through the app's own prompt builder and services: it makes the looks of
+`scripts/check_places_local.py` is a manual check that needs the GPU. Pytest does not collect
+it. It works through the app's own prompt builder and services: it makes the looks of
 three characters, a cottage and a toy sailboat, then three pictures and one refusal. The times
 include loading the model. The memory is the whole board's peak.
 
@@ -226,22 +230,28 @@ count shows how many runs are going or need you.
 - **The details** show a timeline (started, paused by you, resumed, cancelled, finished) and
   every picture's result. Pictures that were made have an **Open** button that goes straight to
   them.
-- **A request that may have been paid twice is never retried silently.** "Try again" says that
-  it may be charged again.
+- **Pictures that may already have been made are never tried again silently.** "Try again" says
+  that it may make some of them twice.
 
 The bottom bar stays a one-line summary and briefly says when a run ends.
 
 ## 🔒 Your data and privacy
 
-- **Keys** are kept in the operating system's keyring. They are never shown again and never
-  written to a file.
-  - Environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) take priority over the keyring.
-  - On a computer without a working keyring, the app offers to keep a key for this session only.
-- **Photos stay on this computer.**
-  - They go to OpenAI only for the character, place or thing whose own **Use photos with
-    OpenAI** switch you ticked. It is off by default, and each one has its own switch.
-  - The local engine never sends anything anywhere.
-  - Photos are saved without their metadata (EXIF, GPS).
+- **Nothing leaves this computer** except the model downloads (the engine and the models, when
+  you press Install or Download). Your stories, characters, photos and pictures stay here.
+- **Photos stay on this computer.** The picture engine uses them here to draw a likeness. They
+  are saved without their metadata (EXIF, GPS).
+- **Old API keys.** Earlier versions of BookCreator could use paid services and kept their keys in
+  the operating system's keyring (service `bookcreator`). This version never reads them. To
+  remove them:
+
+  ```bash
+  uvx keyring del bookcreator openai_api_key
+  uvx keyring del bookcreator anthropic_api_key
+  ```
+
+  A key that is not there gives an error, which you can ignore. If you had set
+  `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` in your shell, you can remove those lines too.
 - **Books are plain folders** in your books folder (default `~/Documents/BookCreator`): YAML,
   JSON and images that you can back up, copy or move.
 - **Preferences and your own presets** live in `~/.config/bookcreator`.
@@ -256,7 +266,7 @@ The bottom bar stays a one-line summary and briefly says when a run ends.
 ## 🛠️ Development
 
 ```bash
-uv run pytest -q                   # backend tests: no keys, no GPU, nothing paid
+uv run pytest -q                   # backend tests: no GPU, no downloads
 npm --prefix web test              # interface tests (Vitest)
 npm --prefix web run check         # type checks (svelte-check)
 npx --prefix web playwright test   # end to end: whole books in a real browser
@@ -267,7 +277,7 @@ folder. Install the browser once with `npx --prefix web playwright install chrom
 
 > [!TIP]
 > `BOOKCREATOR_FAKE_PROVIDERS=1 uv run bookcreator` starts the desktop app with fake text and
-> image providers: no keys, no GPU, no cost. A **Test mode** banner shows, and books made in it
+> image providers: no GPU, no downloads. A **Test mode** banner shows, and books made in it
 > are marked *Made in test mode*. It is for development only: it is read in one place
 > (`context.default_context`), only the exact value `1` switches it on, and it is off by default.
 
@@ -281,12 +291,13 @@ src/bookcreator/
 ├── core/           the book model, storage, validation, "out of date" tracking
 ├── services/       story, plan, characters, places, illustrations, layout, export
 ├── story/          the story writer and the page planner
-├── text/           text AI providers: Anthropic, OpenAI, Codex CLI, Ollama
-├── images/         prompts, the reference budget, OpenAI and local GPU engines
+├── engine/         the local AI engine (Ollama), its models, the graphics card's turns
+├── text/           the story model's client
+├── images/         prompts, the reference budget, the local GPU engine
 ├── jobs/           the run queue, its logs, pause / resume / cancel
 ├── render/         HTML → PDF (WeasyPrint) and the print checks
 ├── presets/        built-in styles, formats and their sample pictures
-├── settings/       preferences and keys (keyring)
+├── settings/       preferences
 └── testing/        fake providers and the test server
 web/                the interface: Svelte 5 + TypeScript (Vite, Vitest, Playwright)
 scripts/            one-off GPU scripts: style samples, the places check

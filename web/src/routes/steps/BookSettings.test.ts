@@ -366,3 +366,55 @@ describe('Genre', () => {
     expect(screen.queryByLabelText('Your genre')).not.toBeInTheDocument()
   })
 })
+
+describe('AI for this book, local only', () => {
+  const story = (id: string, name: string, installed: boolean) => ({
+    id, tag: id, name, bytes: 6_600_000_000, purpose: 'story', state: installed ? 'installed' : 'not_installed',
+    installed, done: 0, total: 0, message: '',
+  })
+  const engine = {
+    state: 'stopped', source: 'app', message: '', done: 0, total: 0, installed: true, version: '0.40.21', download_bytes: 0,
+    models: [
+      { ...story('checker', 'Picture checker', true), purpose: 'checker' },
+      story('qwen3.5:9b', 'Qwen3.5 9B', true),
+      story('other:4b', 'Other 4B', false),
+    ],
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => (path === '/engine' ? engine : null))
+  })
+
+  it('has no provider to choose, and no fields for one', () => {
+    show()
+    expect(screen.queryByLabelText(/provider/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/image model/i)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Image quality')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Text model')).not.toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(/provider/i)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('offers the story models, the one chosen in Settings first, and saves a choice for this book', async () => {
+    vi.mocked(api.put).mockImplementation(async () => makePayload())
+    show()
+    const select = screen.getByRole('combobox', { name: 'Story model' })
+    expect(select).toHaveTextContent('The one chosen in Settings')
+    await userEvent.click(select)
+    const options = await screen.findAllByRole('option')
+    expect(options.map((o) => o.textContent?.trim())).toEqual(['The one chosen in Settings', 'Qwen3.5 9B', 'Other 4B (not installed)'])
+    await userEvent.keyboard('{Escape}')
+    await choose(document.body, 'Story model', 'Qwen3.5 9B')
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    expect(vi.mocked(api.put).mock.calls.at(-1)![1]).toEqual({ generation: { text_model: 'qwen3.5:9b' } })
+  })
+
+  it('still shows the book’s own story model when the engine cannot be read', async () => {
+    vi.mocked(api.get).mockRejectedValue(new Error('down'))
+    const payload = makePayload()
+    payload.spec.generation.text_model = 'qwen3.5:9b'
+    render(BookSettings, { bookId: 'moon-rabbit', book: payload, onsaved: vi.fn() })
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Story model' })).toHaveTextContent('qwen3.5:9b'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})

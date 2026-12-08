@@ -9,7 +9,7 @@
   import SaveState from './SaveState.svelte'
 
   // The card of one subject (a character, a place or a thing): its name and kind, where its
-  // look stands, its photos with the consent to use them, and Remove. Approved, it folds to one row
+  // look stands, its photos (they stay on this computer), and Remove. Approved, it folds to one row
   // (name, the approved look, "in 4 pictures", Edit); otherwise it is open. What it is described by
   // (`fields`) and how its look is made (`extra`) come from the kind of subject.
   let {
@@ -25,12 +25,9 @@
     look = [],
     usedIn = [],
     photos,
-    useWithOpenai,
-    imageProvider,
     photoOf = 'character',
     onaddphotos,
     onremovephoto,
-    ontogglephotos,
     canExport = false,
     onexport,
     onremove,
@@ -57,13 +54,10 @@
     /** The pictures the subject is in. */
     usedIn?: string[]
     photos: string[]
-    useWithOpenai: boolean
-    imageProvider: 'openai' | 'local'
-    /** What its photos show ("character", "place", "thing"), for what the photo switch says. */
+    /** What its photos show ("character", "place", "thing"), for what the photo note says. */
     photoOf?: string
     onaddphotos: (files: File[]) => void
     onremovephoto: (path: string) => void
-    ontogglephotos: (value: boolean) => void
     canExport?: boolean
     onexport?: () => void
     /** Remove it from the book, once the author confirmed. */
@@ -136,13 +130,10 @@
       <PhotoInput
         {bookId}
         {photos}
-        {useWithOpenai}
-        {imageProvider}
         what={photoOf}
         disabled={readOnly}
         onadd={onaddphotos}
         onremove={onremovephoto}
-        ontoggle={ontogglephotos}
       />
     </div>
 

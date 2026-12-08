@@ -6,7 +6,7 @@ import { DATA_DIR, PORT, TOKEN } from './e2e/settings.ts'
 const WEB = import.meta.dirname
 
 // The end-to-end suite drives the real backend with fake providers (`bookcreator.testing.serve`):
-// no keys, no GPU, no cost. Run it with `npx --prefix web playwright test` (it is not part of
+// no GPU, nothing downloaded. Run it with `npx --prefix web playwright test` (it is not part of
 // `npm test`, which is vitest only).
 export default defineConfig({
   testDir: join(WEB, 'e2e'),

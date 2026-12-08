@@ -32,12 +32,11 @@ export interface StyleSnapshot {
 }
 
 export interface GenerationSettings {
-  text_provider: string
+  /** Always "local": stories and pictures are made on this computer. */
+  text_provider: 'local'
+  /** The book's own story model (an engine model id); null: the one chosen in Settings. */
   text_model: string | null
-  image_provider: 'openai' | 'local'
-  /** Retired: the server no longer sends them (an older book's values are dropped). */
-  openai_model?: string
-  openai_quality?: 'low' | 'medium' | 'high'
+  image_provider: 'local'
   local_engine: string
   local_quality: LocalQuality
   local_steps: number
@@ -120,7 +119,6 @@ export interface Character {
   outfits: Record<string, string>
   default_outfit: string
   photos: string[]
-  use_photos_with_openai: boolean
 }
 
 export type PlaceKind = 'place' | 'thing'
@@ -132,7 +130,6 @@ export interface Place {
   kind: PlaceKind
   description: string
   photos: string[]
-  use_photos_with_openai: boolean
 }
 
 export interface StoryInputs {
@@ -277,11 +274,6 @@ export interface StepStatus {
 }
 
 export type PresetKind = 'format' | 'style'
-
-export interface SecretInfo {
-  source: 'env' | 'keyring' | 'session' | null
-  hint: string
-}
 
 /** A job run as pushed over the event socket (see the job queue). */
 export interface JobRun {
@@ -586,8 +578,7 @@ export interface IllustrationsView {
   pilot: { ids: string[]; ok: boolean; count: number }
   /** The pictures "Generate all" would make now (the ones with no version yet). */
   remaining: string[]
-  image_provider: 'openai' | 'local'
-  paid: boolean
+  image_provider: 'local'
   versions: number
   limit: number
   approvals: ApprovalsNeeded
@@ -602,9 +593,8 @@ export interface BatchEstimate {
   scenes: number
   versions: number
   requests: number
-  provider: 'openai' | 'local'
-  paid: boolean
-  /** The new pictures will be checked (a free provider then makes a failed one again). */
+  provider: 'local'
+  /** The new pictures will be checked (a failed one is made again, within the run's limit). */
   checked: boolean
   limit: number
   over_limit: boolean

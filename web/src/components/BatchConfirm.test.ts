@@ -10,7 +10,6 @@ function estimate(over: Partial<BatchEstimate> = {}): BatchEstimate {
     versions: 3,
     requests: 9,
     provider: 'local',
-    paid: false,
     checked: false,
     limit: 100,
     over_limit: false,
@@ -69,19 +68,19 @@ describe('BatchConfirm and the reference budget', () => {
 describe('BatchConfirm and the picture check', () => {
   const REMAKES = 'Pictures with the wrong characters are made again, up to 2 more times.'
 
-  it('says that failed pictures are made again, for a local book with the check on', () => {
-    const { dialog } = show({ provider: 'local', paid: false, checked: true })
+  it('says that failed pictures are made again, when the check is on', () => {
+    const { dialog } = show({ checked: true })
     expect(within(dialog).getByText(REMAKES)).toBeInTheDocument()
   })
 
   it('says nothing of it when the check is off', () => {
-    const { dialog } = show({ provider: 'local', paid: false, checked: false })
+    const { dialog } = show({ checked: false })
     expect(dialog).not.toHaveTextContent(REMAKES)
   })
 
-  it('says nothing of it for a paid provider', () => {
-    const { dialog } = show({ provider: 'openai', paid: true, checked: true })
-    expect(dialog).not.toHaveTextContent(REMAKES)
-    expect(dialog).toHaveTextContent('This will make 9 image requests to OpenAI (paid).')
+  it('says the pictures are made on this computer, and nothing about money', () => {
+    const { dialog } = show({ checked: true })
+    expect(dialog).toHaveTextContent('This will make 9 image requests on this computer.')
+    expect(dialog).not.toHaveTextContent(/free|pa[i]d|charge|co[s]t/i)
   })
 })

@@ -94,7 +94,7 @@ describe('activity helpers', () => {
     expect(runTone(run({ state: 'running' }))).toBe('')
   })
 
-  it('warns that trying again may be paid again, with the number that may not have been made', () => {
-    expect(unclearNote(run({ state: 'complete', unknown: 3 }))).toBe('3 may or may not have been made. Trying again may be charged again.')
+  it('warns that trying again may make some twice, with the number that may not have been made', () => {
+    expect(unclearNote(run({ state: 'complete', unknown: 3 }))).toBe('3 may or may not have been made. Trying again may make some of them twice.')
   })
 })

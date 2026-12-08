@@ -28,7 +28,6 @@
   const bookId = $derived(book.spec.id)
   const status = $derived<ItemStatus | undefined>(book.statuses.references[character.id])
   const reason = $derived(book.statuses.reference_reasons?.[character.id] ?? null)
-  const imageProvider = $derived(book.spec.generation.image_provider)
   const readOnly = $derived(book.read_only)
   const usedIn = $derived(book.statuses.used_in?.[character.id] ?? [])
   const ROLE_WORDS: Record<string, string> = { canonical: 'design', face: 'face', body: 'full body', three_quarter: 'three-quarter' }
@@ -83,7 +82,7 @@
     void save({ name: name.trim() })
   }
 
-  // "Write from description": the text provider drafts the line; it fills the box and is saved
+  // "Write from description": the story model drafts the line; it fills the box and is saved
   // like typing (the route itself saves nothing). The description it reads is saved first.
   let writing = $state(false)
   let writeError = $state<string | null>(null)
@@ -189,11 +188,8 @@
   {look}
   {usedIn}
   photos={character.photos}
-  useWithOpenai={character.use_photos_with_openai}
-  {imageProvider}
   onaddphotos={addPhotos}
   onremovephoto={removePhoto}
-  ontogglephotos={(value) => save({ use_photos_with_openai: value })}
   canExport={status === 'fresh' || status === 'accepted' || status === 'stale'}
   onexport={exportPackage}
   onremove={remove}

@@ -212,9 +212,7 @@
   <StepHeader title="Illustrations">
     {#snippet intro()}
       Make the pictures, look at every version and choose the one you like. Nothing is chosen for you.
-      {#if view}
-        {view.paid ? 'Pictures are made by OpenAI and every request is paid.' : 'Pictures are made on this computer.'}
-      {/if}
+      Pictures are made on this computer.
     {/snippet}
     {#snippet tools()}
       <button type="button" class="btn" aria-pressed={continuity} onclick={() => (continuity = !continuity)}>Continuity view</button>

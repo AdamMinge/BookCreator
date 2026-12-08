@@ -74,11 +74,11 @@ describe('ActivityPanel', () => {
     expect(screen.getByText('Needs your review')).toHaveClass('attention')
   })
 
-  it('warns, beside "Try again", that trying again may be charged again', async () => {
+  it('warns, beside "Try again", that trying again may make some of them twice', async () => {
     const onaction = vi.fn()
     render(ActivityPanel, { runs: [{ ...run, state: 'complete', unknown: 2 }], onaction })
     const button = screen.getByRole('button', { name: 'Try again' })
-    expect(button).toHaveAccessibleDescription('2 may or may not have been made. Trying again may be charged again.')
+    expect(button).toHaveAccessibleDescription('2 may or may not have been made. Trying again may make some of them twice.')
     await userEvent.click(button)
     expect(onaction).toHaveBeenCalledWith('retry-unknown', 'r1')
   })

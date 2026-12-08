@@ -129,9 +129,9 @@ export function waitNote(run: JobRun): string | null {
 /** How a run's word is coloured: for the author's attention, done, or plain. */
 export const runTone = (run: JobRun): 'attention' | 'done' | '' => (needsYou(run) ? 'attention' : run.state === 'complete' ? 'done' : '')
 
-/** What the author should know before trying again: it may be paid for again. */
+/** What the author should know before trying again: some pictures may be made twice. */
 export const unclearNote = (run: JobRun): string =>
-  `${run.unknown ?? 0} may or may not have been made. Trying again may be charged again.`
+  `${run.unknown ?? 0} may or may not have been made. Trying again may make some of them twice.`
 
 /** What the bar says for a moment when a run that was going ends. */
 export function endNotice(run: JobRun): string | null {

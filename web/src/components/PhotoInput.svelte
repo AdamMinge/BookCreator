@@ -4,24 +4,18 @@
   let {
     bookId,
     photos,
-    useWithOpenai,
-    imageProvider,
     what = 'character',
     disabled = false,
     onadd,
     onremove,
-    ontoggle,
   }: {
     bookId: string
     photos: string[]
-    useWithOpenai: boolean
-    imageProvider: 'openai' | 'local'
     /** What the photos show: "character", "place" or "thing". */
     what?: string
     disabled?: boolean
     onadd: (files: File[]) => void
     onremove: (path: string) => void
-    ontoggle: (value: boolean) => void
   } = $props()
 
   let input: HTMLInputElement
@@ -48,21 +42,7 @@
   <input bind:this={input} id="photo-{uid}" class="visually-hidden" type="file" accept="image/png,image/jpeg,image/webp" multiple {disabled} onchange={picked} />
   <label class="btn small" class:disabled for="photo-{uid}">Add photos…</label>
 
-  {#if imageProvider === 'openai'}
-    <label class="toggle">
-      <input type="checkbox" checked={useWithOpenai} {disabled} onchange={(e) => ontoggle(e.currentTarget.checked)} />
-      Use photos with OpenAI
-    </label>
-    <p class="muted note">
-      {#if useWithOpenai}
-        The photos of this {what} are sent to OpenAI to draw a likeness.
-      {:else}
-        The photos stay on this computer. Designs are drawn from the description only.
-      {/if}
-    </p>
-  {:else}
-    <p class="muted note">The local image engine uses the photos on this computer. They are never sent anywhere.</p>
-  {/if}
+  <p class="muted note">The photos of this {what} stay on this computer. The picture engine uses them to draw a likeness.</p>
 </div>
 
 <style>
@@ -99,12 +79,6 @@
     background: var(--disabled-bg);
     color: var(--ink-3);
     cursor: not-allowed;
-  }
-  .toggle {
-    display: inline-flex;
-    gap: 0.4rem;
-    align-items: center;
-    font-weight: 550;
   }
   .note {
     margin: 0;

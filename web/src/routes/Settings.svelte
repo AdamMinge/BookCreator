@@ -8,12 +8,11 @@
   import LocalEngineSection from '../components/LocalEngineSection.svelte'
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
-  import SecretsSection from '../components/SecretsSection.svelte'
   import Select from '../components/Select.svelte'
   import { api, ApiError } from '../lib/api'
   import { createAutosave } from '../lib/autosave'
   import { FIELDS, changes, toDraft, validate, type Prefs } from '../lib/prefsForm'
-  import { IMAGE_PROVIDERS, LOCAL_QUALITIES, QUALITIES, TEXT_PROVIDERS } from '../lib/providers'
+  import { LOCAL_QUALITIES } from '../lib/choices'
   import type { FormatPresetInfo, StylePresetInfo } from '../lib/types'
   import { errorFor, type Errors } from '../lib/validate'
 
@@ -143,66 +142,27 @@
 
     <form oninput={edited} onchange={edited} onsubmit={(e) => e.preventDefault()} novalidate>
       <section class="card section" aria-labelledby="text-title">
-        <h2 id="text-title">Text AI</h2>
-        <div class="grid">
-          <FormField label="Text provider" id="s-text-provider">
-            {#snippet children({ id })}
-              <Select
-                {id}
-                bind:value={draft.text_provider}
-                options={[{ value: '', label: 'Default (local)' }, ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))]}
-                onchange={() => touched('text_provider')}
-              />
-            {/snippet}
-          </FormField>
-          <FormField label="Text model" id="s-text-model" hint="Leave empty to use the provider’s default.">
-            {#snippet children({ id, describedby })}
-              <input {id} name="text_model" class="input" bind:value={draft.text_model} aria-describedby={describedby} />
-            {/snippet}
-          </FormField>
-        </div>
+        <h2 id="text-title">Stories</h2>
+        <p class="muted">
+          Stories are written on this computer by the story model of the local AI engine. Choose and install it under Local AI
+          engine below.
+        </p>
         <div class="test">
-          <button type="button" class="btn" disabled={testing.text} onclick={() => test('text')}>Test connection</button>
+          <button type="button" class="btn" disabled={testing.text} onclick={() => test('text')}>Test story model</button>
           {#if results.text}<span class:ok={results.text.ok} class:bad={!results.text.ok} role="status">{results.text.message}</span>{/if}
         </div>
       </section>
 
       <section class="card section" aria-labelledby="image-title">
-        <h2 id="image-title">Image AI</h2>
+        <h2 id="image-title">Pictures</h2>
+        <p class="muted">Pictures are made on this computer by the local picture engine.</p>
         <div class="grid">
-          <FormField label="Image provider" id="s-image-provider" error={err('image_provider')}>
-            {#snippet children({ id, invalid })}
-              <Select
-                {id}
-                bind:value={draft.image_provider}
-                options={IMAGE_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
-                {invalid}
-                onchange={() => touched('image_provider')}
-              />
-            {/snippet}
-          </FormField>
-          <FormField label="OpenAI image model" id="s-openai-model" error={err('openai_model')}>
-            {#snippet children({ id, invalid, describedby })}
-              <input {id} name="openai_model" class="input" bind:value={draft.openai_model} aria-invalid={invalid} aria-describedby={describedby} />
-            {/snippet}
-          </FormField>
-          <FormField label="Image quality" id="s-quality" error={err('openai_quality')}>
-            {#snippet children({ id, invalid })}
-              <Select
-                {id}
-                bind:value={draft.openai_quality}
-                options={QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
-                {invalid}
-                onchange={() => touched('openai_quality')}
-              />
-            {/snippet}
-          </FormField>
-          <FormField label="Local engine" id="s-local" hint="Only used with the local GPU provider.">
+          <FormField label="Local engine" id="s-local" hint="Leave empty for the default picture engine.">
             {#snippet children({ id, describedby })}
               <input {id} name="local_engine" class="input" bind:value={draft.local_engine} aria-describedby={describedby} />
             {/snippet}
           </FormField>
-          <FormField label="Local quality" id="s-local-quality" error={err('local_quality')} hint="Longer takes more time for more detail. Local GPU only.">
+          <FormField label="Local quality" id="s-local-quality" error={err('local_quality')} hint="Longer takes more time for more detail.">
             {#snippet children({ id, invalid, describedby })}
               <Select
                 {id}
@@ -253,10 +213,10 @@
           </FormField>
         </div>
         <div class="test">
-          <button type="button" class="btn" disabled={testing.images} onclick={() => test('images')}>Test connection</button>
+          <button type="button" class="btn" disabled={testing.images} onclick={() => test('images')}>Test picture engine</button>
           {#if results.images}<span class:ok={results.images.ok} class:bad={!results.images.ok} role="status">{results.images.message}</span>{/if}
         </div>
-        <LocalEngineSection auto={saved.image_provider === 'local'} />
+        <LocalEngineSection auto />
       </section>
 
       <LocalAiSection
@@ -264,8 +224,6 @@
         storyModel={typeof saved.story_model === 'string' ? saved.story_model : ''}
         focusOnLoad={section === 'local-ai'}
       />
-
-      <SecretsSection />
 
       <section class="card section" aria-labelledby="defaults-title">
         <h2 id="defaults-title">Defaults for new books</h2>

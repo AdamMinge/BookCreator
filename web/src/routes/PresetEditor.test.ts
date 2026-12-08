@@ -23,7 +23,6 @@ const style = (id: string, over: Record<string, unknown> = {}) => ({
   sample: null,
   sample_url: null,
   local: {},
-  openai_prompt: '',
   version: 1,
   builtin: true,
   user: false,

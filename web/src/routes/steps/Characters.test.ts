@@ -22,7 +22,6 @@ const max = {
   outfits: { everyday: 'a green jumper', pyjamas: 'blue pyjamas' },
   default_outfit: 'everyday',
   photos: [] as string[],
-  use_photos_with_openai: false,
   looks: '',
   animal_body: 'real' as const,
 }
@@ -269,24 +268,11 @@ describe('Characters', () => {
     })
   })
 
-  it('has the OpenAI photo switch per character, and saves it', async () => {
-    // only an OpenAI book shows it; the server sends none now (the switch goes in Task 7)
-    const old = bookWith()
-    old.spec.generation.image_provider = 'openai'
-    vi.mocked(api.put).mockResolvedValue(old)
-    show(old)
-    const toggle = screen.getByRole('checkbox', { name: 'Use photos with OpenAI' })
-    expect(toggle).not.toBeChecked()
-    expect(screen.getByText(/The photos stay on this computer/)).toBeInTheDocument()
-    await userEvent.click(toggle)
-    expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/characters/max', { use_photos_with_openai: true })
-  })
-
-  it('does not offer the OpenAI switch for a local book', () => {
-    const local = bookWith()
-    local.spec.generation.image_provider = 'local'
-    show(local)
-    expect(screen.queryByRole('checkbox', { name: 'Use photos with OpenAI' })).not.toBeInTheDocument()
+  it('says the photos stay on this computer, and has no switch to send them anywhere', () => {
+    show(bookWith())
+    const card = screen.getByRole('article', { name: 'Max' })
+    expect(within(card).getByText('The photos of this character stay on this computer. The picture engine uses them to draw a likeness.')).toBeInTheDocument()
+    expect(within(card).queryByRole('checkbox')).not.toBeInTheDocument()
   })
 
   it('uploads photos', async () => {

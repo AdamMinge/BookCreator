@@ -26,7 +26,6 @@ export interface StyleDraft {
   prompt: string
   avoid: string
   palette: string
-  openai_prompt: string
   repo: string
   file: string
   revision: string
@@ -43,7 +42,6 @@ export function toStyleDraft(preset: Body): StyleDraft {
     prompt: String(preset.prompt ?? ''),
     avoid: String(preset.avoid ?? ''),
     palette: ((preset.palette ?? []) as string[]).join(', '),
-    openai_prompt: String(preset.openai_prompt ?? ''),
     repo: String(local.repo ?? ''),
     file: String(local.file ?? ''),
     revision: String(local.revision ?? ''),
@@ -83,7 +81,8 @@ export function validateStyle(draft: StyleDraft): Errors {
   return errors
 }
 
-/** The preset as saved: the draft over the preset, keeping what the form does not show. */
+/** The preset as saved: the draft over the preset, keeping what the form does not show (such as
+ * wording an older BookCreator kept, which the server keeps as stored). */
 export function buildStyle(preset: Body, draft: StyleDraft): Body {
   const { builtin: _b, user: _u, sample_url: _s, ...rest } = preset
   const local: Body = { ...((preset.local ?? {}) as Body) }
@@ -103,7 +102,6 @@ export function buildStyle(preset: Body, draft: StyleDraft): Body {
     prompt: draft.prompt,
     avoid: draft.avoid,
     palette: colours(draft.palette),
-    openai_prompt: draft.openai_prompt,
     local,
   }
 }

@@ -17,7 +17,7 @@
     type FormatDraft,
     type StyleDraft,
   } from '../lib/presetForm'
-  import { FONTS } from '../lib/providers'
+  import { FONTS } from '../lib/choices'
   import { TEMPLATE_NAMES } from '../lib/templates'
   import type { FormatPresetInfo, PresetKind, StylePresetInfo } from '../lib/types'
   import { errorFor, type Errors } from '../lib/validate'
@@ -199,7 +199,7 @@
 
   const known = $derived(
     new Set([
-      'name', 'description', 'prompt', 'avoid', 'palette', 'openai_prompt',
+      'name', 'description', 'prompt', 'avoid', 'palette',
       'local.repo', 'local.file', 'local.revision', 'local.weight', 'local.trigger',
       'bleed_mm', 'safe_margin_mm', 'page_sizes', 'default_page_size', 'templates',
       'typography.body_pt', 'typography.min_pt', 'typography.line_height',
@@ -303,11 +303,6 @@
                 <FormField label="Palette" id="p-palette" error={err('palette')} hint="Colours like #d9a066, separated by commas. Shown when there is no sample picture." plain={ro(styleDraft!.palette)}>
                   {#snippet children({ id, invalid, describedby })}
                     <input {id} class="input" bind:value={styleDraft!.palette} aria-invalid={invalid} aria-describedby={describedby} />
-                  {/snippet}
-                </FormField>
-                <FormField label="Extra wording for OpenAI" id="p-openai" hint="Added to the prompt when OpenAI makes the pictures. Optional." plain={ro(styleDraft!.openai_prompt)}>
-                  {#snippet children({ id, describedby })}
-                    <textarea {id} class="textarea" rows="2" bind:value={styleDraft!.openai_prompt} aria-describedby={describedby}></textarea>
                   {/snippet}
                 </FormField>
               </div>

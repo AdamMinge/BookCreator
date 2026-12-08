@@ -19,7 +19,6 @@ const garden: Place = {
   kind: 'place',
   description: 'A small garden with an apple tree',
   photos: [],
-  use_photos_with_openai: false,
 }
 const teddy: Place = { ...garden, id: 'teddy', name: 'Teddy', kind: 'thing', description: 'A worn brown bear' }
 
@@ -122,8 +121,10 @@ describe('Places & things', () => {
     await userEvent.type(box, 'A big garden')
     await userEvent.tab()
     expect(api.put).toHaveBeenCalledWith('/books/moon-rabbit/places/garden', { description: 'A big garden' })
-    // every book is local: there is no OpenAI photo switch to show
-    expect(screen.queryByRole('checkbox', { name: 'Use photos with OpenAI' })).not.toBeInTheDocument()
+    // the photos stay on this computer: there is no switch to send them anywhere
+    expect(within(screen.getByRole('article', { name: 'Teddy' })).getByText(/^The photos of this thing stay on this computer\./)).toBeInTheDocument()
+    expect(within(card).getByText(/^The photos of this place stay on this computer\./)).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   })
 
   it('generates looks after the description save resolves', async () => {

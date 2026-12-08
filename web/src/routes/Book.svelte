@@ -67,7 +67,7 @@
   const WIDE_STEPS: Step[] = ['characters', 'places', 'illustrations', 'layout']
   const wide = $derived(WIDE_STEPS.includes(current))
 
-  // Layout and Export need the checks and the exports, which cost more than the book itself, so
+  // Layout and Export need the checks and the exports, which take longer than the book itself, so
   // the sidebar gets them in a second request, a moment after the book last changed.
   let stepStatus = $state<StepStatus | null>(null)
   let statusTimer: ReturnType<typeof setTimeout> | undefined

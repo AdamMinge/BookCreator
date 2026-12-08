@@ -20,8 +20,7 @@
   } = $props()
 
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
-  const where = $derived(estimate.paid ? 'to OpenAI (paid)' : 'on this computer (free)')
-  const cost = $derived(`This will make ${plural(estimate.requests, 'image request', 'image requests')} ${where}.`)
+  const requests = $derived(`This will make ${plural(estimate.requests, 'image request', 'image requests')} on this computer.`)
   // The unit is the image request (pictures × versions); the body says how it adds up.
   const count = $derived(plural(estimate.requests, 'image', 'images'))
   const needsApproval = $derived(estimate.approvals.needed)
@@ -62,10 +61,10 @@
       ]}
 >
   <div class="details">
-    <p class="cost">{cost}</p>
+    <p class="requests">{requests}</p>
     <p>That is {plural(estimate.scenes, 'picture', 'pictures')}, {plural(estimate.versions, 'version', 'versions')} each.</p>
-    {#if estimate.checked && !estimate.paid}
-      <!-- a free provider remakes a picture whose check fails (a paid one never makes more) -->
+    {#if estimate.checked}
+      <!-- a picture whose check fails is made again, within the run's limit -->
       <p class="muted">Pictures with the wrong characters are made again, up to 2 more times.</p>
     {/if}
     {#if estimate.over_limit}
@@ -105,7 +104,7 @@
   p {
     margin: 0;
   }
-  .cost {
+  .requests {
     font-weight: 600;
   }
   .over {

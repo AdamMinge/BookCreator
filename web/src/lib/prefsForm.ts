@@ -1,4 +1,6 @@
 // The global settings form: which preference each control edits, and how it is read and checked.
+// Stories and pictures are always made on this computer, so there is no provider to choose; the
+// story model is chosen in the Local AI engine section, which saves it by itself.
 
 import { WHOLE_NUMBER, wholeNumber, type Errors } from './validate'
 
@@ -13,9 +15,6 @@ export interface PrefField {
 }
 
 export const FIELDS: PrefField[] = [
-  { key: 'text_provider', kind: 'optional-text' },
-  { key: 'text_model', kind: 'optional-text' },
-  { key: 'image_provider', kind: 'text', required: true },
   { key: 'local_engine', kind: 'text' },
   { key: 'local_quality', kind: 'text', required: true },
   { key: 'local_steps', kind: 'int' },
@@ -63,7 +62,7 @@ export function changes(saved: Prefs, draft: Record<string, string>, errors: Err
     if (f.key in errors) continue
     const next = value(f, draft[f.key] ?? '')
     const before = saved[f.key] ?? null
-    // a null provider means "the default": an untouched empty box is not a change
+    // a null value means "the default": an untouched empty box is not a change
     if (next !== before && !(next === null && before === null)) out[f.key] = next
   }
   return out

@@ -14,8 +14,8 @@
   import { DRAFT_ERROR_KEY, buildSpec, settingsPatch, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
   import { focusTarget } from '../../lib/focus'
   import { continueTo } from '../../lib/steps'
-  import { FONTS, IMAGE_PROVIDERS, LOCAL_QUALITIES, QUALITIES, TEXT_PROVIDERS } from '../../lib/providers'
-  import type { BookPayload, BookSpec, CleanupAnswer, PresetKind, PresetUpdate } from '../../lib/types'
+  import { FONTS, LOCAL_QUALITIES } from '../../lib/choices'
+  import type { BookPayload, BookSpec, CleanupAnswer, EngineStatus, PresetKind, PresetUpdate, SelectOption } from '../../lib/types'
   import { errorFor, type Errors } from '../../lib/validate'
 
   let {
@@ -121,6 +121,26 @@
 
   const err = (key: string) => errorFor(errors, key) ?? null
 
+  // The story model: the one chosen in Settings, or one of the engine's story models for this
+  // book only. The list comes from the engine; if it cannot be read, the book's own choice still
+  // shows by its id.
+  let storyModels = $state<SelectOption[]>([])
+  onMount(async () => {
+    try {
+      const engine = await api.get<EngineStatus>('/engine')
+      storyModels = (engine?.models ?? [])
+        .filter((m) => m.purpose === 'story')
+        .map((m) => ({ value: m.id, label: m.installed ? m.name : `${m.name} (not installed)` }))
+    } catch {
+      storyModels = [] // not knowing the list is not a reason to stop the form
+    }
+  })
+  const storyOptions = $derived.by((): SelectOption[] => {
+    const options = [{ value: '', label: 'The one chosen in Settings' }, ...storyModels]
+    const own = draft.textModel
+    return own && !options.some((o) => o.value === own) ? [...options, { value: own, label: own }] : options
+  })
+
   // Clean up unused images: count first, delete only after the author confirms.
   let cleaning = $state(false)
   let cleanupAsk = $state<CleanupAnswer | null>(null)
@@ -174,7 +194,6 @@
     prompt: 'art style prompt',
     avoid: 'things to avoid',
     palette: 'palette',
-    openai_prompt: 'wording for OpenAI',
     sample: 'sample picture',
     bleed_mm: 'bleed',
     safe_margin_mm: 'safe margin',
@@ -188,7 +207,7 @@
     'typography.line_height': 'line height',
   }
   const changeWord = (key: string): string =>
-    CHANGE_WORDS[key] ?? (key.startsWith('local') ? 'local engine style (LoRA)' : key.startsWith('comic') ? 'comic panels' : key.startsWith('front_matter') ? 'pages around the story' : key)
+    CHANGE_WORDS[key] ?? (key.startsWith('local') ? 'local engine style (LoRA)' : key.startsWith('comic') ? 'comic panels' : key.startsWith('front_matter') ? 'pages around the story' : 'other settings')
   const changeList = (changes: string[]): string => [...new Set(changes.map(changeWord))].join(', ')
 
   let presetInfo = $state<Record<PresetKind, PresetUpdate | null>>({ style: null, format: null })
@@ -386,57 +405,17 @@
   </fieldset>
 
   <details class="advanced" open={advancedOpen || advancedErrors} ontoggle={(e) => !advancedErrors && (advancedOpen = e.currentTarget.open)}>
-    <summary onclick={(e) => advancedErrors && e.preventDefault()}><h2>Advanced</h2><span class="muted">AI models, the local engine, request limits and picture cleanup</span></summary>
+    <summary onclick={(e) => advancedErrors && e.preventDefault()}><h2>Advanced</h2><span class="muted">The story model, the picture engine, request limits and picture cleanup</span></summary>
   <fieldset disabled={readOnly}>
     <legend><h2>AI for this book</h2></legend>
     <p class="muted note">These start from your global settings. Changing them here only changes this book.</p>
     <div class="grid">
-      <FormField label="Text provider" id="f-text-provider" error={err('generation.text_provider')}>
-        {#snippet children({ id, invalid, describedby })}
-          <Select
-            {id}
-            bind:value={draft.textProvider}
-            options={[
-              ...TEXT_PROVIDERS.map((p) => ({ value: p.id, label: p.label })),
-              ...(TEXT_PROVIDERS.some((p) => p.id === draft.textProvider) ? [] : [{ value: draft.textProvider, label: draft.textProvider }]),
-            ]}
-            {invalid}
-            {describedby}
-            onchange={() => touched('textProvider')}
-          />
-        {/snippet}
-      </FormField>
-      <FormField label="Text model" id="f-text-model" hint="Leave empty to use the provider’s default.">
+      <FormField label="Story model" id="f-story-model" hint="Writes this book’s outline, story and page plan, on this computer.">
         {#snippet children({ id, describedby })}
-          <input {id} name="textModel" class="input" bind:value={draft.textModel} aria-describedby={describedby} />
+          <Select {id} bind:value={draft.textModel} options={storyOptions} {describedby} onchange={() => touched('textModel')} />
         {/snippet}
       </FormField>
-      <FormField label="Image provider" id="f-image-provider">
-        {#snippet children({ id })}
-          <Select
-            {id}
-            bind:value={draft.imageProvider}
-            options={IMAGE_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
-            onchange={() => touched('imageProvider')}
-          />
-        {/snippet}
-      </FormField>
-      <FormField label="OpenAI image model" id="f-openai-model" error={err('generation.openai_model')}>
-        {#snippet children({ id, invalid, describedby })}
-          <input {id} name="openaiModel" class="input" bind:value={draft.openaiModel} aria-invalid={invalid} aria-describedby={describedby} />
-        {/snippet}
-      </FormField>
-      <FormField label="Image quality" id="f-quality">
-        {#snippet children({ id })}
-          <Select
-            {id}
-            bind:value={draft.openaiQuality}
-            options={QUALITIES.map((q) => ({ value: q.id, label: q.label }))}
-            onchange={() => touched('openaiQuality')}
-          />
-        {/snippet}
-      </FormField>
-      <FormField label="Local engine" id="f-local-engine" hint="Only used with the local GPU provider.">
+      <FormField label="Local engine" id="f-local-engine" hint="Leave empty for the default picture engine.">
         {#snippet children({ id, describedby })}
           <input {id} name="localEngine" class="input" bind:value={draft.localEngine} aria-describedby={describedby} />
         {/snippet}

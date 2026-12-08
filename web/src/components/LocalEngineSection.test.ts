@@ -42,7 +42,7 @@ beforeEach(() => {
 })
 
 describe('Local GPU readiness', () => {
-  it('checks only when asked (or when local is the provider)', async () => {
+  it('checks only when asked (or when Settings opens it)', async () => {
     render(LocalEngineSection)
     expect(api.get).not.toHaveBeenCalled()
     vi.mocked(api.get).mockResolvedValueOnce(readiness())
@@ -58,13 +58,12 @@ describe('Local GPU readiness', () => {
         missing: ['torch', 'diffusers'],
         gpu: null,
         vram_gb: null,
-        message: 'The local image engine is not ready: it needs extra packages. Or choose OpenAI as the image provider.',
+        message: 'The local image engine is not ready: it needs extra packages (torch, diffusers). In the BookCreator folder, run: uv sync --extra local then restart BookCreator.',
       }),
     )
     render(LocalEngineSection, { auto: true })
     expect(await screen.findByText('uv sync --extra local')).toBeInTheDocument()
     expect(screen.getByText(/Missing: torch, diffusers/)).toBeInTheDocument()
-    expect(screen.getByText(/choose OpenAI/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Download model…' })).toBeDisabled()
   })
 

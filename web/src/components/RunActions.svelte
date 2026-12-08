@@ -3,8 +3,8 @@
   import type { JobAction, JobRun } from '../lib/types'
 
   // What the author can do with a run: pause, resume, cancel, or try again the items that may not
-  // have been made. The bar and the drawer share it, and so the warning that trying again may be
-  // charged again.
+  // have been made. The bar and the drawer share it, and so the warning that trying again may make
+  // some of them twice.
   let {
     run,
     onaction,

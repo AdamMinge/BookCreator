@@ -59,7 +59,6 @@ const max: Character = {
   outfits: { everyday: 'a jumper', pyjamas: 'striped pyjamas' },
   default_outfit: 'everyday',
   photos: [],
-  use_photos_with_openai: false,
   looks: '',
   animal_body: 'real' as const,
 }

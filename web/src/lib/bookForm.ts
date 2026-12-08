@@ -19,11 +19,8 @@ export interface BookDraft {
   bodyPt: string
   minPt: string
   lineHeight: string
-  textProvider: string
+  /** The book's own story model; empty: the one chosen in Settings. */
   textModel: string
-  imageProvider: string
-  openaiModel: string
-  openaiQuality: string
   localEngine: string
   localQuality: string
   localSteps: string
@@ -53,12 +50,7 @@ export function toDraft(spec: BookSpec): BookDraft {
     bodyPt: String(t.body_pt),
     minPt: String(t.min_pt),
     lineHeight: String(t.line_height),
-    textProvider: g.text_provider,
     textModel: g.text_model ?? '',
-    imageProvider: g.image_provider,
-    // retired: the server no longer has them (the controls go in Task 7); never sent back
-    openaiModel: g.openai_model ?? '',
-    openaiQuality: g.openai_quality ?? 'medium',
     localEngine: g.local_engine,
     localQuality: g.local_quality ?? 'balanced',
     localSteps: String(g.local_steps ?? 4),
@@ -99,7 +91,6 @@ export function validateDraft(d: BookDraft, spec: BookSpec): Errors {
   }
   if (positiveNumber(d.lineHeight) === null) errors['format.typography.line_height'] = POSITIVE_NUMBER
 
-  if (!d.textProvider.trim()) errors['generation.text_provider'] = 'Choose a text provider.'
   const counts: [string, string][] = [
     ['generation.design_versions', d.designVersions],
     ['generation.illustration_versions', d.illustrationVersions],
@@ -146,9 +137,8 @@ export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpe
   if (ok('format.typography.line_height')) t.line_height = num(d.lineHeight)
 
   const g = spec.generation
-  if (ok('generation.text_provider')) g.text_provider = d.textProvider.trim()
+  // stories and pictures are always made on this computer: the providers are never changed here
   g.text_model = d.textModel.trim() || null
-  g.image_provider = d.imageProvider as typeof g.image_provider
   g.local_engine = d.localEngine
   g.local_quality = d.localQuality as typeof g.local_quality
   if (ok('generation.local_steps')) g.local_steps = num(d.localSteps)
@@ -208,8 +198,7 @@ export const DRAFT_ERROR_KEY: Partial<Record<keyof BookDraft, string>> = {
   bodyPt: 'format.typography.body_pt',
   minPt: 'format.typography.min_pt',
   lineHeight: 'format.typography.line_height',
-  textProvider: 'generation.text_provider',
-  openaiModel: 'generation.openai_model',
+  textModel: 'generation.text_model',
   designVersions: 'generation.design_versions',
   illustrationVersions: 'generation.illustration_versions',
   pilotCount: 'generation.pilot_count',

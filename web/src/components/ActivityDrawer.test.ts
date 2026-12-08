@@ -350,9 +350,9 @@ describe('ActivityDrawer', () => {
 
 describe('ActivityDrawer, what the bar used to share', () => {
   const unclear: JobRun = { ...finished, run_id: 'u1', label: 'Looks for Max', unknown: 2 }
-  const NOTE = '2 may or may not have been made. Trying again may be charged again.'
+  const NOTE = '2 may or may not have been made. Trying again may make some of them twice.'
 
-  it('says under a run row, and in its details, that trying again may be charged again', async () => {
+  it('says under a run row, and in its details, that trying again may make some of them twice', async () => {
     serve({ u1: detailsOf(unclear) })
     render(ActivityDrawer, props([unclear], { initialFilter: 'all' }))
     const row = screen.getByRole('button', { name: /Looks for Max/ }).closest('li') as HTMLElement
@@ -366,7 +366,7 @@ describe('ActivityDrawer, what the bar used to share', () => {
 
   it('says no such thing for a run with nothing unclear', () => {
     render(ActivityDrawer, props([finished], { initialFilter: 'all' }))
-    expect(screen.queryByText(/charged again/)).toBeNull()
+    expect(screen.queryByText(/make some of them twice/)).toBeNull()
   })
 
   it('names a run with unclear items as the bar does', () => {

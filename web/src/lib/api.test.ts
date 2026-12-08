@@ -96,9 +96,9 @@ describe('api', () => {
   })
 
   it('keeps the code and message of other errors', async () => {
-    respond(409, { code: 'no_keyring', message: 'No keyring' })
-    const error = await failure(api.put('/secrets/x', {}))
-    expect(error).toMatchObject({ status: 409, message: 'No keyring', code: 'no_keyring' })
+    respond(409, { code: 'changed_on_disk', message: 'The book changed on disk' })
+    const error = await failure(api.put('/books/x/settings', {}))
+    expect(error).toMatchObject({ status: 409, message: 'The book changed on disk', code: 'changed_on_disk' })
   })
 
   it('explains a service that cannot be reached', async () => {

@@ -6,7 +6,7 @@ import RunActions from './RunActions.svelte'
 
 const run: JobRun = { run_id: 'r1', label: 'Illustrations', state: 'running', done: 3, total: 12, current: null, error: null }
 const unclear: JobRun = { ...run, state: 'complete', unknown: 2 }
-const NOTE = '2 may or may not have been made. Trying again may be charged again.'
+const NOTE = '2 may or may not have been made. Trying again may make some of them twice.'
 
 describe('RunActions', () => {
   it('offers Pause and Cancel for a run that goes, Resume for one that is paused', async () => {
@@ -27,7 +27,7 @@ describe('RunActions', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it('says that Try again may be charged again, and the button is described by it', async () => {
+  it('says that Try again may make some of them twice, and the button is described by it', async () => {
     const onaction = vi.fn()
     render(RunActions, { run: unclear, onaction, note: true })
     const button = screen.getByRole('button', { name: 'Try again' })
@@ -47,6 +47,6 @@ describe('RunActions', () => {
 
   it('shows no note when nothing is unclear', () => {
     render(RunActions, { run, onaction: vi.fn(), note: true })
-    expect(screen.queryByText(/charged again/)).toBeNull()
+    expect(screen.queryByText(/make some of them twice/)).toBeNull()
   })
 })

@@ -51,7 +51,7 @@
     onview: (view: IllustrationsView) => void
     /** Something about this picture changed (a choice, an acceptance): fetch the list again. */
     onchanged: () => void
-    /** The author wants more versions: the screen asks about the cost first. */
+    /** The author wants more versions: the screen says how many pictures that makes first. */
     onmore: (id: string) => void
     onclose: () => void
     /** A version of picture `id` was chosen or it was accepted as is (true), or the choice undone
