@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend (pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: WeasyPrint libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      # Without the `local` extra: the tests need no GPU, no torch and no downloads
+      # (tests marked `gpu` are deselected in pyproject.toml).
+      - name: Install
+        run: uv sync --locked
+
+      - name: Test
+        run: uv run pytest -q
+
+  web:
+    name: Interface (Vitest, svelte-check, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm --prefix web ci
+
+      - name: Unit tests
+        run: npm --prefix web test
+
+      - name: Type check
+        run: npm --prefix web run check
+
+      - name: Build
+        run: npm --prefix web run build
+
+  e2e:
+    name: End to end (Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: WeasyPrint libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: |
+          uv sync --locked
+          npm --prefix web ci
+          npx --prefix web playwright install --with-deps chromium
+
+      # The test server serves the built interface from src/bookcreator/web_dist.
+      - name: Build the interface
+        run: npm --prefix web run build
+
+      # Fake providers and a temporary data folder: no GPU, nothing downloaded.
+      - name: Test
+        run: npx --prefix web playwright test
+
+      - name: Upload traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: /tmp/bookcreator-e2e-results  # os.tmpdir() on the runner
+          if-no-files-found: ignore
