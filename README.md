@@ -53,7 +53,8 @@ shows when you choose a style). Duplicate any of them and edit it into your own.
     <td width="50%" valign="top">
       <h4>📖 A whole book, step by step</h4>
       From an idea to an outline, the story, the pages, the pictures, the layout and finally the
-      PDF. The sidebar shows how far each step is.
+      PDF. The sidebar shows how far each step is. Dark, light or following your system: the
+      theme menu sits at the foot of the sidebar.
     </td>
     <td width="50%" valign="top">
       <h4>🧒 Characters that stay recognisable</h4>
