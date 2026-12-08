@@ -1,5 +1,5 @@
 import { mount } from 'svelte'
-import './styles/theme.css'
+import './styles/app.css'
 import App from './App.svelte'
 import { stripTokenFromUrl } from './lib/api'
 import { installCloseHook } from './lib/closePrompt'

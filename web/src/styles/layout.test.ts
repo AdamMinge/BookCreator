@@ -5,14 +5,15 @@ import { describe, expect, it } from 'vitest'
 
 // vitest runs from the web folder. jsdom lays nothing out, so the stylesheets are read as text.
 const read = (path: string) => readFileSync(resolve(process.cwd(), 'src', path), 'utf8')
-const theme = read('styles/theme.css')
+const theme = read('styles/app.css')
+const tokens = read('styles/tokens.css')
 const rule = (css: string, selector: string) =>
   new RegExp(`${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? ''
 
 describe('page widths', () => {
   it('has a wide column of 110rem and a narrow one of 56rem', () => {
-    expect(theme).toMatch(/--page-wide:\s*110rem\s*;/)
-    expect(theme).toMatch(/--page-narrow:\s*56rem\s*;/)
+    expect(tokens).toMatch(/--page-wide:\s*110rem\s*;/)
+    expect(tokens).toMatch(/--page-narrow:\s*56rem\s*;/)
   })
 
   it('centres the one shared column, narrow by default and wide with .wide', () => {
