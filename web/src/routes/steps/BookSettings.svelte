@@ -415,7 +415,7 @@
           <Select {id} bind:value={draft.textModel} options={storyOptions} {describedby} onchange={() => touched('textModel')} />
         {/snippet}
       </FormField>
-      <FormField label="Local engine" id="f-local-engine" hint="Leave empty for the default picture engine.">
+      <FormField label="Picture model" id="f-local-engine" hint="Leave empty for the default picture engine.">
         {#snippet children({ id, describedby })}
           <input {id} name="localEngine" class="input" bind:value={draft.localEngine} aria-describedby={describedby} />
         {/snippet}

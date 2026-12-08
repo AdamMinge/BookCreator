@@ -127,8 +127,9 @@ packaging/install-desktop-entry.sh
 ```
 
 The script writes `~/.local/share/applications/bookcreator.desktop`, pointing at this checkout's
-`.venv/bin/bookcreator`, and installs an icon. Nothing is installed system-wide. Run `uv sync`
-first, and run the script again if you move the checkout.
+`.venv/bin/bookcreator`, and installs an icon. Nothing is installed system-wide. Run
+`uv sync --extra local` first (a plain `uv sync` removes the picture engine), and run the script
+again if you move the checkout.
 
 ## 🤖 AI on this computer
 

@@ -85,6 +85,14 @@ describe('Settings, local only', () => {
     expect(api.post).toHaveBeenCalledWith('/settings/test-images')
   })
 
+  it('names the picture model field "Picture model", not one more "local engine"', async () => {
+    render(Settings)
+    const pictures = within(await screen.findByRole('region', { name: 'Pictures' }))
+    const field = pictures.getByLabelText('Picture model')
+    expect(field).toHaveAccessibleDescription('Leave empty for the default picture engine.')
+    expect(screen.queryByLabelText('Local engine')).not.toBeInTheDocument()
+  })
+
   it('never sends a provider or a text model when the settings are saved', async () => {
     vi.mocked(api.put).mockImplementation(async (_p: string, body: unknown) => ({ ...prefs, ...(body as object) }))
     render(Settings)

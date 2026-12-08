@@ -89,6 +89,7 @@ def test_no_paid_package_is_a_dependency():
     text = (SRC.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     dependencies = text.split("[project.optional-dependencies]")[0]
     assert not PAID.search(dependencies)
+    assert '"keyring' not in dependencies  # the key store is gone; `uvx keyring` removes old keys
 
 
 # ----------------------------------------------------------------------- the API

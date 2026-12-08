@@ -157,7 +157,7 @@
         <h2 id="image-title">Pictures</h2>
         <p class="muted">Pictures are made on this computer by the local picture engine.</p>
         <div class="grid">
-          <FormField label="Local engine" id="s-local" hint="Leave empty for the default picture engine.">
+          <FormField label="Picture model" id="s-local" hint="Leave empty for the default picture engine.">
             {#snippet children({ id, describedby })}
               <input {id} name="local_engine" class="input" bind:value={draft.local_engine} aria-describedby={describedby} />
             {/snippet}
