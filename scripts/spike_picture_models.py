@@ -2,8 +2,8 @@
 app's own prompts and checker. Run it by hand; the app and the tests never import it.
 
     uv run --extra local python scripts/spike_picture_models.py facts
-    uv run --extra local python scripts/spike_picture_models.py download klein-base-4b qwen21-turbo ...
-    uv run --extra local python scripts/spike_picture_models.py dryrun qwen21-turbo     # CPU only
+    uv run --extra local python scripts/spike_picture_models.py download klein-base-4b qwen-edit-2511
+    uv run --extra local python scripts/spike_picture_models.py dryrun qwen-edit-2511   # CPU only
     uv run --extra local python scripts/spike_picture_models.py run klein-4b [--seeds 7,101,2026]
     uv run --extra local python scripts/spike_picture_models.py check klein-4b          # the checker
     uv run --extra local python scripts/spike_picture_models.py sheet                   # index.html
@@ -119,32 +119,6 @@ CANDIDATES: dict[str, dict[str, Any]] = {
             }
         ],
     },
-    "qwen21-turbo": {
-        "name": "Qwen-Image 2.1 Turbo",
-        "repo": "Qwen/Qwen-Image-2.1-Turbo",
-        "revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
-        "family": "qwen21",
-        "licence": "Qwen Research License (non-commercial: research or evaluation)",
-        "licence_link": "https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE",
-        "gated": False,
-        "quantization": NF4,
-        "lora_base": "qwen-image-2.1",
-        "max_refs": 6,  # the model takes up to 10; the app's cast limit stays
-        # 8 steps from the checkpoint's own sigmas, no CFG; references are resized to ref_size²
-        "presets": {
-            "fast": {"steps": 8, "size": 768, "ref_size": 512, "guidance": 1.0},
-            "balanced": {"steps": 8, "size": 1024, "ref_size": 768, "guidance": 1.0},
-            "best": {"steps": 8, "size": 1280, "ref_size": 1024, "guidance": 1.0},
-        },
-        "downloads": [
-            {
-                "repo": "Qwen/Qwen-Image-2.1-Turbo",
-                "revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
-                "allow": ["model_index.json", "processor/*", "scheduler/*", "text_encoder/*",
-                          "transformer/*", "vae/*", "LICENSE"],
-            }
-        ],
-    },
     "qwen-edit-2511": {
         "name": "Qwen-Image-Edit-2511 (GGUF Q4_K_M + Lightning 4-step)",
         "repo": "Qwen/Qwen-Image-Edit-2511",
@@ -193,6 +167,37 @@ CANDIDATES: dict[str, dict[str, Any]] = {
     },
 }
 
+# Dropped by the author (2026-12-08): the Qwen Research License allows research or evaluation only.
+# Its download was deleted; the entry and its builder (`_build_qwen21`) stay for the record.
+DROPPED = {
+    "qwen21-turbo": {
+        "name": "Qwen-Image 2.1 Turbo",
+        "repo": "Qwen/Qwen-Image-2.1-Turbo",
+        "revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+        "family": "qwen21",
+        "licence": "Qwen Research License (non-commercial: research or evaluation)",
+        "licence_link": "https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE",
+        "gated": False,
+        "quantization": NF4,
+        "lora_base": "qwen-image-2.1",
+        "max_refs": 6,  # the model takes up to 10; the app's cast limit stays
+        # 8 steps from the checkpoint's own sigmas, no CFG; references are resized to ref_size²
+        "presets": {
+            "fast": {"steps": 8, "size": 768, "ref_size": 512, "guidance": 1.0},
+            "balanced": {"steps": 8, "size": 1024, "ref_size": 768, "guidance": 1.0},
+            "best": {"steps": 8, "size": 1280, "ref_size": 1024, "guidance": 1.0},
+        },
+        "downloads": [
+            {
+                "repo": "Qwen/Qwen-Image-2.1-Turbo",
+                "revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+                "allow": ["model_index.json", "processor/*", "scheduler/*", "text_encoder/*",
+                          "transformer/*", "vae/*", "LICENSE"],
+            }
+        ],
+    },
+}
+
 # Checked on Hugging Face and in diffusers, not run (see the notes for why).
 NOT_RUN = {
     "black-forest-labs/FLUX.2-klein-9B": "gated (accept the licence and sign in); FLUX Non-Commercial",
@@ -201,6 +206,7 @@ NOT_RUN = {
     "black-forest-labs/flux-3-image-klein-base": "gated; as above",
     "HiDream-ai/HiDream-O1-Image": "no diffusers pipeline (own transformers code; diffusers PR #13749 open)",
     "Qwen/Qwen-Image-2.1": "the undistilled 40-step model of the same family as qwen21-turbo",
+    "Qwen/Qwen-Image-2.1-Turbo": "dropped: licence (author, 2026-12-08); research or evaluation only",
 }
 
 
@@ -615,6 +621,29 @@ def _nf4(torch: Any) -> dict[str, Any]:
     return {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": torch.bfloat16}
 
 
+def _qwen_edit_embeds(pipe: Any, prompt: str, conditions: list) -> tuple[Any, Any]:
+    """diffusers' `QwenImageEditPlusPipeline._get_qwen_prompt_embeds`, but through the text
+    encoder's base model: the full model also computes the vocabulary logits for every token
+    (1 GiB more for a prompt with six pictures), which ran out of memory on 8 GB. The last hidden
+    state is the same either way."""
+    import torch
+
+    picture = "Picture {}: <|vision_start|><|image_pad|><|vision_end|>"
+    text = pipe.prompt_template_encode.format(
+        "".join(picture.format(i + 1) for i in range(len(conditions))) + prompt
+    )
+    inputs = pipe.processor(text=[text], images=conditions, padding=True, return_tensors="pt").to("cuda")
+    with torch.no_grad():
+        out = pipe.text_encoder.model(
+            input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"],
+            pixel_values=inputs.get("pixel_values"), image_grid_thw=inputs.get("image_grid_thw"),
+            output_hidden_states=True,
+        )
+    hidden = out.hidden_states[-1][0][inputs["attention_mask"][0].bool()][pipe.prompt_template_encode_start_idx:]
+    embeds = hidden.unsqueeze(0).to(dtype=pipe.text_encoder.dtype, device="cuda")
+    return embeds, torch.ones(embeds.shape[:2], dtype=torch.long, device="cuda")
+
+
 def _image_only_processor(base: Any, path: Path) -> Any:
     """The Qwen-VL processor without its video processor, which needs torchvision (not in the
     `local` extra, and no build of it exists for torch 2.15). Pictures only, so it is not used."""
@@ -637,7 +666,7 @@ class Engine:
 
     def __init__(self, name: str) -> None:
         self.name = name
-        self.cand = CANDIDATES[name]
+        self.cand = CANDIDATES.get(name) or DROPPED[name]
         self.pipe: Any = None
         self.load_seconds: float | None = None
         self._klein: Any = None
@@ -878,7 +907,7 @@ class Engine:
             conditions.append(pipe.image_processor.resize(img, h, w))
         pipe.text_encoder.to("cuda")
         try:
-            embeds, mask = pipe.encode_prompt(prompt=prompt, image=conditions, device=torch.device("cuda"))
+            embeds, mask = _qwen_edit_embeds(pipe, prompt, conditions)
         finally:
             pipe.text_encoder.to("cpu")
             torch.cuda.empty_cache()
