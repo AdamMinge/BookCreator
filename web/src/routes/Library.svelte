@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
   import FolderInput from '../components/FolderInput.svelte'
+  import Icon from '../components/icons/Icon.svelte'
   import { api, ApiError } from '../lib/api'
   import { hrefFor, navigate } from '../lib/stores'
   import type { LibraryBook } from '../lib/types'
@@ -89,11 +90,12 @@
 
 <section class="library step-column wide">
   <header>
-    <div>
+    <div class="heading">
+      <p class="eyebrow">Library</p>
       <h1>Your books</h1>
       <p class="muted">Pick up where you left off, or start something new.</p>
     </div>
-    <button type="button" class="btn" onclick={() => ask({ kind: 'open-folder' })}>Open folder…</button>
+    <button type="button" class="btn" onclick={() => ask({ kind: 'open-folder' })}><Icon name="folder" size={16} />Open folder…</button>
   </header>
 
   {#if message}<div class="banner error" role="alert">{message}</div>{/if}
@@ -101,7 +103,7 @@
   <ul class="grid">
     <li>
       <a class="card new" href={hrefFor({ name: 'new' })}>
-        <span class="plus" aria-hidden="true">+</span>
+        <span class="plus" aria-hidden="true"><Icon name="plus" size={24} /></span>
         <span class="title">New book</span>
         <span class="muted">
           {#if loaded && books.length === 0 && !message}No books yet. Start your first picture book or comic.{:else}Start a picture book or comic{/if}
@@ -127,10 +129,10 @@
             {#if book.missing}
               <p><span class="badge missing">Missing</span></p>
             {:else}
-              <p class="progress">{book.progress_label}</p>
+              <p class="progress"><Icon name="chevron-right" size={14} />{book.progress_label}</p>
             {/if}
             {#if book.content_pages}
-              <p class="muted">{book.content_pages} {book.content_pages === 1 ? 'page' : 'pages'}</p>
+              <p class="muted pages"><Icon name="pages" size={14} />{book.content_pages} {book.content_pages === 1 ? 'page' : 'pages'}</p>
             {/if}
           </div>
           <div class="actions">
@@ -143,8 +145,8 @@
                 Open
               </button>
             {/if}
-            <button type="button" class="btn small quiet" aria-label="Remove… {book.title}" onclick={() => ask({ kind: 'remove', book })}>
-              Remove…
+            <button type="button" class="btn small quiet remove" aria-label="Remove… {book.title}" onclick={() => ask({ kind: 'remove', book })}>
+              <Icon name="trash" size={14} />Remove…
             </button>
           </div>
         </article>
@@ -211,9 +213,13 @@
 
 <style>
   .library {
-    padding: 2rem 2rem 3rem;
+    padding: var(--space-8) var(--space-8) var(--space-8);
     display: grid;
-    gap: 1.5rem;
+    gap: var(--space-6);
+  }
+  .heading {
+    display: grid;
+    gap: var(--space-1);
   }
   header {
     display: flex;
@@ -227,7 +233,7 @@
     padding: 0;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
-    gap: 1.25rem;
+    gap: var(--space-5);
   }
   .card {
     height: 100%;
@@ -246,9 +252,17 @@
     text-align: center;
     padding: 0 var(--space-5);
   }
+  .new {
+    transition:
+      border-color var(--dur) var(--ease),
+      background-color var(--dur) var(--ease);
+  }
   .new:hover {
-    border-color: var(--accent);
+    border-color: var(--accent-border);
     background: var(--accent-soft);
+  }
+  .new:hover .plus {
+    box-shadow: var(--btn-glow-hover);
   }
   .plus {
     display: grid;
@@ -270,6 +284,22 @@
     display: grid;
     grid-template-rows: auto 1fr auto;
     overflow: hidden;
+    transition:
+      transform var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease),
+      border-color var(--dur) var(--ease);
+  }
+  .book:hover,
+  .book:focus-within {
+    transform: translateY(-2px);
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-2), var(--inset-hi);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .book:hover,
+    .book:focus-within {
+      transform: none;
+    }
   }
   .book.missing {
     border-style: dashed;
@@ -305,8 +335,20 @@
     white-space: nowrap;
   }
   .progress {
-    font-weight: 550;
-    color: var(--tone-done-fg);
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-weight: 600;
+    color: var(--accent);
+  }
+  .pages {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    font-size: var(--text-s);
+  }
+  .remove {
+    color: var(--text-muted);
   }
   .actions {
     display: flex;

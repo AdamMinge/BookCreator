@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from 'svelte'
   import ActivityDrawer from '../components/ActivityDrawer.svelte'
   import ActivityPanel from '../components/ActivityPanel.svelte'
+  import Icon from '../components/icons/Icon.svelte'
   import { attentionCount, OVERLAY_QUERY, readOpen, writeOpen, type FilterId } from '../lib/activity'
   import { api, ApiError } from '../lib/api'
   import { clearBookNav, publishBookNav } from '../lib/bookNav'
@@ -191,6 +192,7 @@
         aria-controls={activityOpen ? 'activity-drawer' : undefined}
         onclick={() => showActivity(!activityOpen)}
       >
+        <Icon name="activity" size={14} />
         Activity
         {#if attention > 0}<span class="badge count" aria-hidden="true">{attention}</span>{/if}
       </button>
@@ -324,11 +326,15 @@
     color: var(--tone-attention-fg);
   }
   /* The breadcrumb, the step and the activity bar share one gutter and one centred column. */
+  /* The book's header bar, as FlowForge's: translucent over the page, with a hairline below. */
   .crumbs-row {
     grid-column: 1;
     grid-row: 1;
+    background: var(--header-bg);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
     /* room under the button for its focus ring (3px and 2px offset): the row clips what is outside */
-    padding: 0.7rem var(--gutter) 0.4rem;
+    padding: 0.6rem var(--gutter) 0.55rem;
     min-width: 0;
     /* the same gutter as the step's scrollbar takes (see .main), so the three stay in line */
     overflow: hidden;
@@ -375,7 +381,7 @@
     /* The step's footer is sticky at the bottom: a control that takes the focus is scrolled clear
        of it, not left under it (WCAG 2.4.11). A little more than the footer's height. */
     scroll-padding-bottom: calc(var(--footer-h, 5.5rem) + 1.5rem);
-    padding: 1rem var(--gutter) 0;
+    padding: var(--space-6) var(--gutter) 0;
   }
   /* the banner sits in the column, above the step: the space the old grid gap gave it */
   .read-only {
