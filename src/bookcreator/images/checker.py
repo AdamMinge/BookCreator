@@ -1,9 +1,9 @@
 """The picture checker: ask a local vision model who is in a made picture, and judge the answer.
 
 The model (`MODELS["checker"]`, run by the local AI engine) only lists what it sees: every person
-and animal, each with its type, species and three yes/no flags (prompt v2 of the Task 1 spike,
-`docs/superpowers/notes/2026-12-07-checker-spike.md`). The app compares that list with the
-picture's cast by fixed rules (`judge`, spec section 4); there is no judgment in the model:
+and animal, each with its type, species and three yes/no flags (prompt v2 of the checker spike).
+The app compares that list with the picture's cast by fixed rules (`judge`, spec section 4);
+there is no judgment in the model:
 
 - people: as many as the human characters (an animal character drawn like a person is that
   animal, not a person);

@@ -1,6 +1,6 @@
 """The local GPU image engine: FLUX.2-klein-4B, as the Task 1 spike ran it and the author accepted.
 
-Configuration (the spike's, docs/superpowers/spikes/2026-12-05-local-engine.md): the transformer
+Configuration (the spike's): the transformer
 and the Qwen3-4B text encoder quantized to NF4 (bitsandbytes), `enable_model_cpu_offload()`, VAE
 tiling, guidance 1.0, reference images passed as a list. The quality setting picks the steps,
 the picture size and the reference size (`QUALITY_PRESETS`); "balanced" is the spike's 4 steps,
