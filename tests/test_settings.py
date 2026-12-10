@@ -127,7 +127,7 @@ def test_library_missing_and_relocate(tmp_path, make_book):
     assert entry.title == "Fox Tale"
     assert entry.format_name == "Square picture book"
     assert entry.missing is False
-    assert entry.progress_label == "Add your characters"
+    assert entry.progress_label == "Write the story"
     assert entry.cover is None
     assert entry.content_pages == 12
     assert entry.path == book
