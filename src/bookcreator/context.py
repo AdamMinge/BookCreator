@@ -1,8 +1,9 @@
 """The application context: everything the API needs, built once at startup.
 
-Backends are created per book by factories, so a book's own settings pick the story model and the
-picture quality. Everything runs on this computer: the story model in the app's local AI engine,
-the pictures in its local picture engine (or an error saying what is missing).
+Backends are created per book by factories, so a book's own settings pick who writes its text and
+the picture quality. Everything runs on this computer (the story model in the app's local AI
+engine, the pictures in its local picture engine), except the text of a book whose author chose
+OpenAI to write it. What is missing is an error that says so.
 """
 
 from __future__ import annotations
@@ -119,6 +120,8 @@ class AppContext:
             story_model=self.prefs.story_model,
             gpu=StoryCard(self),
             language=spec.language,
+            openai_key=self.openai_key.get,
+            openai_model=self.prefs.openai_text_model,
         )
 
     def default_image_provider(self, spec: BookSpec) -> Any:

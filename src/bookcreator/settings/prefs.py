@@ -31,6 +31,7 @@ from bookcreator.core.models import (
     LocalSize,
     LocalSteps,
     StoryInputs,
+    StoryWriter,
     migrate_generation,
 )
 from bookcreator.core.store import BookError, atomic_write
@@ -41,9 +42,10 @@ log = logging.getLogger(__name__)
 
 PREFS_FILE = "prefs.yaml"
 MODELS_DIR = "models"  # the cache folder's subfolder for downloaded local models
-# Stories are written by a story model in the app's own local AI engine, and pictures are made by
-# its picture engine: the only providers there are.
+# Pictures are always made by the app's own picture engine, and stories are written by a story
+# model in its local AI engine unless the author chose OpenAI (`story_writer`).
 DEFAULT_TEXT_PROVIDER = "local"
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"  # OpenAI's low-cost model (December 2026)
 
 
 def _default_books_dir() -> str:
@@ -61,6 +63,10 @@ class Preferences(BaseModel):
 
     text_provider: Literal["local"] = DEFAULT_TEXT_PROVIDER
     text_model: str | None = None
+    story_writer: StoryWriter = "local"
+    # The model OpenAI writes with, for every book it writes: names change, so it is free text
+    # (but only what can be a name: it is part of an address).
+    openai_text_model: str = Field(default=DEFAULT_OPENAI_MODEL, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
     # The story model the local AI engine writes with (an `engine.models` id of purpose "story").
     # About this computer, not a book: a book uses it unless its own `text_model` names another
     # installed story model.
@@ -159,6 +165,7 @@ def new_book_spec(
     generation: dict[str, Any] = {
         "text_provider": prefs.text_provider,
         "text_model": prefs.text_model,
+        "story_writer": prefs.story_writer,
         "image_provider": prefs.image_provider,
         "local_engine": prefs.local_engine,
         "local_quality": prefs.local_quality,

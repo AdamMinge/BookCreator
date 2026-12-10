@@ -18,10 +18,13 @@ def checker_ready(ctx: Any) -> bool:
 
 
 def story_model_missing(ctx: Any, generation: Any) -> bool:
-    """The book's text cannot be written here yet: the engine is not runnable, or no story model
-    is installed in it. (`generation`: the book's settings; every book's text is written locally.)"""
+    """The book's text cannot be written yet. `generation` (the book's settings) says by whom: for
+    the local story model, the engine is not runnable or has no story model; for OpenAI, there is
+    no API key (and the engine does not matter)."""
     if not getattr(ctx, "local_text_needs_engine", True):
         return False
+    if getattr(generation, "story_writer", "local") == "openai":
+        return not ctx.fake_providers and ctx.openai_key.get() is None
     from bookcreator.engine.models import story_models
 
     engine = ctx.engine

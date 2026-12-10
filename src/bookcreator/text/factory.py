@@ -1,8 +1,9 @@
 """Build the story-text backend of a book: a story model in the app's local AI engine
-(`text.local`), the only one there is."""
+(`text.local`), or OpenAI (`text.openai`) when the book's `story_writer` says so."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from bookcreator.core.models import GenerationSettings
@@ -46,9 +47,19 @@ def make_text_backend(
     story_model: str | None = None,
     gpu: Any = None,
     language: str | None = None,
+    openai_key: Callable[[], str | None] = lambda: None,
+    openai_model: str = "",
 ) -> TextBackend:
-    """The book's backend: the story model of the app's `engine` (the book's own `text_model`
+    """The book's backend. For a book OpenAI writes: `openai_model` with the author's key
+    (`openai_key` is called for such a book only). For any other: the story model of the app's `engine` (the book's own `text_model`
     when it names an installed one, else the one chosen in Settings, `story_model`). It takes the
     graphics card through `gpu` (`engine.gpu.StoryCard`) and sizes its context for the book's
     `language`."""
+    if spec_generation.story_writer == "openai":
+        from bookcreator.text.openai import ADD_KEY, OpenAITextBackend
+
+        key = openai_key()
+        if not key:
+            raise TextError(ADD_KEY)
+        return OpenAITextBackend(key, openai_model)
     return _local_backend(spec_generation, engine, story_model, gpu, language)
