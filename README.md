@@ -9,7 +9,7 @@
   <img alt="FastAPI and WeasyPrint" src="https://img.shields.io/badge/app-FastAPI%20%C2%B7%20WeasyPrint-8b4dff?style=flat-square&labelColor=0b0d12">
   <img alt="Pictures: FLUX.2 klein 4B on your GPU" src="https://img.shields.io/badge/pictures-FLUX.2%20klein%204B-8b4dff?style=flat-square&labelColor=0b0d12">
   <img alt="Stories: Qwen3.5 9B through Ollama" src="https://img.shields.io/badge/stories-Qwen3.5%209B%20%C2%B7%20Ollama-8b4dff?style=flat-square&labelColor=0b0d12">
-  <img alt="No account, no API key" src="https://img.shields.io/badge/no%20account-no%20API%20key-6d7cff?style=flat-square&labelColor=0b0d12">
+  <img alt="No account needed" src="https://img.shields.io/badge/no%20account-needed-6d7cff?style=flat-square&labelColor=0b0d12">
 </p>
 
 <p align="center">
@@ -71,9 +71,9 @@ page and speech bubbles you drag into place. Crop and zoom every picture on the 
 A side panel lists everything that runs, with a timeline and a result for every picture.
 **Pause**, **Resume**, **Cancel** or **Try again**, and always know what needs you.
 
-**🔒 Everything on your computer**<br>
-A local story model writes and a local GPU engine draws. No account, no API key, nothing to pay,
-and nothing leaves your computer except the model downloads.
+**🔒 On your computer, unless you choose otherwise**<br>
+A local story model writes and a local GPU engine draws: no account and nothing to pay. If you
+prefer, OpenAI can write the text with your own API key. Pictures are always made locally.
 
 </td>
 </tr>
@@ -158,7 +158,8 @@ flowchart LR
 | 📐 **Layout** | Place the text and the speech bubbles. Crop and zoom the pictures. |
 | 🖨️ **Export** | A PDF for home or a print shop, checked for resolution and missing pieces. |
 
-Under the hood it is one desktop app; only the model downloads ever reach the internet:
+Under the hood it is one desktop app. Only the model downloads reach the internet, and the text of
+a book you let OpenAI write:
 
 ```mermaid
 flowchart LR
@@ -204,7 +205,8 @@ you move the checkout.
 
 ## ✦ AI on this computer
 
-BookCreator is local only. There is no account and no API key, and nothing is paid for. Four
+BookCreator is local by default: there is no account, and nothing is paid for. (OpenAI can write
+the text instead: see [below](#stories-written-by-openai-optional).) Four
 pieces do the work:
 
 | | What it does | Download | Where |
@@ -250,9 +252,23 @@ Times include loading the model; memory is the whole board's peak.
 
 </details>
 
+### Stories written by OpenAI (optional)
+
+In **Settings → Stories**, choose **OpenAI** and save your API key from
+[platform.openai.com](https://platform.openai.com). OpenAI bills it by use, apart from a ChatGPT
+subscription. The model is `gpt-6-luna`, the low-cost one, unless you enter another name.
+
+- **The choice is for new books.** Change a book you already have in its **Book settings → Advanced**.
+- **What is sent:** the book's idea, its story, and the descriptions of its characters and places.
+  Photos and pictures are never sent.
+- **The key** is kept in your system's keyring, never in a book or a settings file. **Remove key**
+  deletes it. Without a working keyring it is kept until you close the app.
+- **You need no story model** for these books, and writing does not wait for the graphics card.
+
 ## ✦ Your data
 
-- **Nothing leaves this computer** except the model downloads. Stories, characters, photos and
+- **Nothing leaves this computer** unless you let OpenAI write a book's text (see
+  [what is sent](#stories-written-by-openai-optional)). Otherwise stories, characters, photos and
   pictures stay here, and photos are saved without their metadata (EXIF, GPS).
 - **Books are plain folders** in your books folder (default `~/Documents/BookCreator`): YAML, JSON
   and images you can back up, copy or move.
@@ -266,7 +282,8 @@ Times include loading the model; memory is the whole board's peak.
 <br>
 
 Earlier versions could use paid services and kept their keys in the system keyring (service
-`bookcreator`). This version never reads them. To remove them:
+`bookcreator`). An OpenAI key saved then shows up in **Settings → Stories** and is used only for
+books you let OpenAI write. Old books stay local until you change them. To remove the old keys:
 
 ```bash
 uvx keyring del bookcreator openai_api_key
