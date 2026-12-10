@@ -330,8 +330,44 @@ describe('Characters', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
     await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('Max is in 2 pictures and 1 comic panel where Max speaks, so it cannot be removed yet.')
-    expect(alert).toHaveTextContent('Take it out of those pictures in Illustrations.')
+    expect(alert).toHaveTextContent('Max is in 2 pictures and 1 panel where Max speaks.')
+    expect(alert).toHaveTextContent('Give those lines to someone else in Story')
+    expect(screen.queryByRole('button', { name: 'Take Max out everywhere' })).not.toBeInTheDocument()
+  })
+
+  it('offers to take a character out of the story and the pictures, and does it only when asked', async () => {
+    vi.mocked(api.del)
+      .mockReset()
+      .mockRejectedValueOnce(new ApiError(409, 'in use', { code: 'in_use', usages: ['picture ill-1', 'beat b1', 'beat b2'] }))
+      .mockRejectedValueOnce(new ApiError(409, 'Max speaks in the story, so Max cannot be removed.', { code: 'speaks' }))
+    show(bookWith())
+    await userEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Max is in 1 picture and 2 parts of the story.')
+    expect(api.del).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: 'Take Max out everywhere' }))
+    expect(api.del).toHaveBeenLastCalledWith('/books/moon-rabbit/characters/max?everywhere=true')
+    expect(await screen.findByText('Max speaks in the story, so Max cannot be removed.')).toBeInTheDocument()
+  })
+
+  it('can go on while a look is still needed, and makes the designs of everyone without any', async () => {
+    const zo = { ...bookWith().spec.characters[0], id: 'zo', name: 'Zo' }
+    const ada = { ...zo, id: 'ada', name: 'Ada' }
+    const book = bookWith({ statuses: { references: { max: 'missing', zo: 'missing', ada: 'fresh' }, illustrations: {} } })
+    book.spec.characters = [...book.spec.characters, zo, ada]
+    vi.mocked(api.get).mockImplementation(async (path: string) => ({
+      target: '',
+      selected: null,
+      candidates: path.includes('design%2Fmax') ? [{ id: 'c1', path: 'x.png' }] : [],
+    }))
+    vi.mocked(api.post).mockReset().mockResolvedValue({})
+    show(book)
+    expect(screen.getByRole('button', { name: 'Continue to Places & things →' })).not.toHaveClass('primary')
+    await userEvent.click(screen.getByRole('button', { name: 'Make all designs' }))
+    expect(await screen.findByText(/Making designs for 1 character\./)).toBeInTheDocument()
+    expect(vi.mocked(api.post).mock.calls.filter(([path]) => String(path).endsWith('/designs')).map(([path]) => path)).toEqual([
+      '/books/moon-rabbit/characters/zo/designs',
+    ])
   })
 
   it('exports with the desktop folder picker when there is one', async () => {

@@ -216,7 +216,7 @@ def test_create_book_lists_in_library(client, ctx):
     assert book_id == "my-book"
     books = client.get("/api/library").json()["books"]
     assert [b["title"] for b in books] == ["My Book"]
-    assert books[0]["progress_label"] == "Add your characters"
+    assert books[0]["progress_label"] == "Write the story"
     assert books[0]["missing"] is False
     assert books[0]["book_id"] == "my-book"
     assert Path(books[0]["path"]) == Path(ctx.prefs.books_dir) / "my-book"
@@ -258,7 +258,7 @@ def test_get_book(client):
     data = client.get(f"/api/books/{book_id}").json()
     assert data["spec"]["title"] == "My Book" and data["spec"]["id"] == book_id
     assert data["read_only"] is False
-    assert data["progress"]["step"] == "characters"
+    assert data["progress"]["step"] == "story"
     assert data["statuses"] == {"references": {}, "reference_reasons": {}, "illustrations": {}, "used_in": {}}
     assert "current" in data["state"]
     assert client.get("/api/books/missing").status_code == 404

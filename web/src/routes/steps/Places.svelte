@@ -7,7 +7,7 @@
   import { api } from '../../lib/api'
   import { focusTarget } from '../../lib/focus'
   import { continueTo } from '../../lib/steps'
-  import { isApproved } from '../../lib/subjects'
+  import { isApproved, makeMissingLooks } from '../../lib/subjects'
   import type { BookPayload, JobRun, PlaceKind } from '../../lib/types'
 
   let {
@@ -53,10 +53,18 @@
   }
 
   // One primary on the screen: the next step of the first item that needs the author; once every
-  // one is approved (or there are none: the step is optional), going on to the story.
+  // one is approved (or there are none: the step is optional), going on to the pictures.
   const places = $derived(book.spec.places)
   const approvedCount = $derived(places.filter((p) => isApproved(book.statuses.references[p.id])).length)
   const lead = $derived(places.find((p) => !isApproved(book.statuses.references[p.id]))?.id ?? null)
+  const without = $derived(places.filter((p) => book.statuses.references[p.id] === 'missing').length)
+  let notice = $state<string | null>(null)
+  const makeAll = async () => {
+    notice = null
+    const started = await act.run(() => makeMissingLooks(book, 'place', runs))
+    if (started !== undefined)
+      notice = started > 0 ? `Making looks for ${started}. Choose from them as they are done.` : 'Every one has looks to choose from already, or they are being made.'
+  }
   const stale = $derived(places.filter((p) => book.statuses.references[p.id] === 'stale').length)
   const footerStatus = $derived(
     places.length === 0
@@ -68,7 +76,7 @@
 <section class="places">
   <StepHeader title="Places & things">
     {#snippet intro()}
-      Places and things that should look the same on every page, such as your garden or a favourite toy. A photo helps; a description is enough.
+      Places and things that should look the same on every page. The ones that matter in the story are listed for you, and you can add your own, such as your garden or a favourite toy. A photo helps; a description is enough.
     {/snippet}
   </StepHeader>
 
@@ -92,6 +100,7 @@
   </div>
 
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
+  {#if notice}<div class="banner" role="status">{notice}</div>{/if}
 
   {#each places as place (place.id)}
     <PlaceCard {book} {place} {runs} {onbook} lead={place.id === lead} />
@@ -104,7 +113,10 @@
   <StepFooter
     status={footerStatus}
     primary={lead === null ? continueTo(bookId, 'places') : undefined}
-    secondary={lead === null ? [] : [continueTo(bookId, 'places')]}
+    secondary={[
+      ...(without > 1 ? [{ label: 'Make all looks', onclick: makeAll, disabled: readOnly || act.working }] : []),
+      ...(lead === null ? [] : [continueTo(bookId, 'places')]),
+    ]}
   />
 </section>
 

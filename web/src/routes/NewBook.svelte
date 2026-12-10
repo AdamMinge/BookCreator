@@ -3,6 +3,7 @@
   import FormField from '../components/FormField.svelte'
   import GenreSelect from '../components/GenreSelect.svelte'
   import LanguageSelect from '../components/LanguageSelect.svelte'
+  import PageTextFields from '../components/PageTextFields.svelte'
   import PresetPicker from '../components/PresetPicker.svelte'
   import { api, ApiError } from '../lib/api'
   import { navigate } from '../lib/stores'
@@ -15,6 +16,8 @@
     default_language: string
     default_audience: string
     default_content_pages: number
+    default_page_text: string
+    default_pictures_every: number
   }
 
   let formats: FormatPresetInfo[] = $state([])
@@ -27,11 +30,15 @@
   let genre = $state('')
   let language = $state('')
   let pages = $state('12')
+  let pageText = $state('medium')
+  let picturesEvery = $state('1')
   let formatId = $state('')
   let styleId = $state('')
   let errors: Errors = $state({})
   let failure: string | null = $state(null)
   let busy = $state(false)
+  // a comic's pages are panels: how much text and how many pictures they have comes from its format
+  const comic = $derived(formats.find((f) => f.id === formatId)?.kind === 'comic')
 
   onMount(async () => {
     try {
@@ -44,6 +51,8 @@
       audience = prefs.default_audience
       language = prefs.default_language
       pages = String(prefs.default_content_pages)
+      pageText = prefs.default_page_text ?? pageText
+      picturesEvery = String(prefs.default_pictures_every ?? picturesEvery)
       formatId = formats.some((f) => f.id === prefs.default_format) ? prefs.default_format : (formats[0]?.id ?? '')
       styleId = styles.some((s) => s.id === prefs.default_style) ? prefs.default_style : (styles[0]?.id ?? '')
     } catch (e) {
@@ -92,6 +101,7 @@
         audience: audience.trim(),
         content_pages: count,
         genre: genre.trim(),
+        ...(comic ? {} : { page_text: pageText, pictures_every: Number(picturesEvery) }),
       })
       navigate({ name: 'book', id: created.book_id, step: null })
     } catch (e) {
@@ -149,6 +159,7 @@
             <input {id} class="input" inputmode="numeric" bind:value={pages} oninput={() => clear('content_pages')} aria-invalid={invalid} aria-describedby={describedby} />
           {/snippet}
         </FormField>
+        {#if !comic}<PageTextFields prefix="nb" bind:pageText bind:picturesEvery />{/if}
       </div>
 
       <PresetPicker label="Format" name="format" kind="format" items={formats} value={formatId} error={errors.format_id} onchange={(id) => ((formatId = id), clear('format_id'))} />

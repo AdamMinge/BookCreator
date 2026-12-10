@@ -27,6 +27,14 @@ GUTTER_EXTRA_MM = 5.0
 # gives each picture the matching shape (`story.planner._aspect`).
 IMAGE_ABOVE_FRACTION = 0.62
 IMAGE_BESIDE_FRACTION = 0.55
+HALF_IMAGE_FRACTION = 0.52  # a picture above a paragraph or two
+SMALL_IMAGE_FRACTION = 0.4  # a picture above a page of story
+# The templates with the picture on top and the text below it: the picture's share of the height.
+STACKED = {
+    "image_above_text": IMAGE_ABOVE_FRACTION,
+    "half_image_text": HALF_IMAGE_FRACTION,
+    "small_image_text": SMALL_IMAGE_FRACTION,
+}
 GAP_MM = 6.0  # between a picture and its text
 CAPTION_FRACTION = 0.25  # height of the caption box over a full-page picture
 SPREAD_TEXT_SIDE: Side = "right"  # the half of a two-page spread that carries the text
@@ -170,8 +178,8 @@ def template_slots(
             for i, (x, y, w, h) in enumerate(comic_panels(template, box, side, spec))
         ]
     x0, y0, fw, fh = full_bleed(box)
-    if template == "image_above_text":
-        image_h = height * IMAGE_ABOVE_FRACTION
+    if template in STACKED:
+        image_h = height * STACKED[template]
         x, w = text_span(box, side)
         y = image_h + GAP_MM
         return [
@@ -186,6 +194,9 @@ def template_slots(
             Slot("image", x0, y0, image_w + b, fh),
             Slot("text", x, box.safe_mm, width - x - right, height - 2 * box.safe_mm),
         ]
+    if template == "text_only":
+        x, w = text_span(box, side)
+        return [Slot("text", x, box.safe_mm, w, height - 2 * box.safe_mm)]
     if template == "full_page_caption":
         return [Slot("image", x0, y0, fw, fh), _caption(box, side)]
     if template == "spread":

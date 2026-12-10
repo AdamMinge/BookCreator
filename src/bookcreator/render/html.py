@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from bookcreator.core.models import BookSpec, Bubble, Candidate, Crop, Illustration, Line, PagePlan, Panel
+from bookcreator.core.models import TEXT_ONLY, BookSpec, Bubble, Candidate, Crop, Illustration, Line, PagePlan, Panel
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.render.bubbles import body_of, panel_svg, text_box
 from bookcreator.render.fetch import FONT_URL
@@ -130,6 +130,8 @@ body{{font-family:"{family}",{generic};font-size:{pt(typo.body_pt)};line-height:
 .fit-inner .who{{font-weight:700}}
 .centered{{text-align:center}}
 .title{{font-weight:700}}
+.text-page{{display:flex;align-items:center}}
+.text-page .fit-inner{{width:100%}}
 @media screen{{
 body{{background:#cfcbc5;display:flex;flex-wrap:wrap;gap:12mm;justify-content:center;padding:8mm}}
 .page{{overflow:hidden;box-shadow:0 1mm 4mm rgba(0,0,0,0.3);break-after:auto}}
@@ -329,7 +331,8 @@ class _Builder:
             inner = self.paragraphs(panel.narration) + "".join(self.line(x) for x in panel.lines)
             if inner:
                 block_id = f"text:{panel.id}"
-                out.append(self.block(block_id, sheet, slot, inner))
+                alone = "text-page" if page.template == TEXT_ONLY else ""  # in the middle of its page
+                out.append(self.block(block_id, sheet, slot, inner, classes=alone))
         return "".join(out)
 
     def cover(self, sheet: Sheet) -> str:

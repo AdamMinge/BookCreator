@@ -125,11 +125,14 @@ def write_looks(book_id: str, character_id: str, ctx: AppContext = Depends(get_c
 
 @router.delete("/books/{book_id}/characters/{character_id}")
 def delete_character(
-    book_id: str, character_id: str, ctx: AppContext = Depends(get_ctx)
+    book_id: str, character_id: str, everywhere: bool = False, ctx: AppContext = Depends(get_ctx)
 ) -> dict[str, Any]:
+    """Remove it; while a beat, panel or picture uses it, a 409 `in_use` that lists `usages`.
+    `?everywhere=true`: it is taken out of the story's beats and of every picture (409 `speaks`
+    when it has lines)."""
     book = writable_book(ctx, book_id)
     with service_errors():
-        characters.delete_character(book, character_id)
+        characters.delete_character(book, character_id, everywhere=everywhere)
     return book_payload(book)
 
 

@@ -6,6 +6,7 @@
   import LanguageSelect from '../components/LanguageSelect.svelte'
   import LocalAiSection from '../components/LocalAiSection.svelte'
   import LocalEngineSection from '../components/LocalEngineSection.svelte'
+  import PageTextFields from '../components/PageTextFields.svelte'
   import OpenAIKeyField from '../components/OpenAIKeyField.svelte'
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
@@ -303,6 +304,13 @@
               <input {id} name="default_content_pages" class="input" inputmode="numeric" bind:value={draft.default_content_pages} aria-invalid={invalid} aria-describedby={describedby} />
             {/snippet}
           </FormField>
+          <PageTextFields
+            prefix="s"
+            bind:pageText={draft.default_page_text}
+            bind:picturesEvery={draft.default_pictures_every}
+            note="For picture books."
+            onchange={(field) => touched(field === 'pageText' ? 'default_page_text' : 'default_pictures_every')}
+          />
         </div>
       </section>
 

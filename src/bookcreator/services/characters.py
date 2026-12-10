@@ -88,11 +88,12 @@ def update_character(book: OpenBook, character_id: str, fields: dict[str, Any]) 
 
 
 @locked
-def delete_character(book: OpenBook, character_id: str) -> None:
+def delete_character(book: OpenBook, character_id: str, *, everywhere: bool = False) -> None:
     """Remove a character from the book and clear its state (`subjects.delete_subject`). Its
-    images stay in the folder; a beat or picture that uses it blocks the removal."""
+    images stay in the folder; a beat or picture that uses it blocks the removal, unless it is to
+    be taken out of them too (`everywhere`, `subjects.delete_everywhere`)."""
     find_character(book.store.spec, character_id)
-    subjects.delete_subject(book, character_id)
+    (subjects.delete_everywhere if everywhere else subjects.delete_subject)(book, character_id)
 
 
 def add_photo(book: OpenBook, character_id: str, filename: str, data: bytes) -> str:

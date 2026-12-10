@@ -347,7 +347,7 @@ def test_use_in_scenes_is_refused_while_the_plan_is_being_made(client, ctx, book
     assert all(i.places == [] for i in plan.illustrations)
 
 
-def test_delete_from_story_over_http(client, ctx, book_id):
+def test_delete_everywhere_over_http(client, ctx, book_id):
     pid = add_garden(client, book_id)
     plan_book(ctx, book_id)
     store = ctx.open_books[book_id].store
@@ -359,10 +359,10 @@ def test_delete_from_story_over_http(client, ctx, book_id):
     refused = client.delete(url(book_id, f"places/{pid}"))  # no flag: as before
     assert refused.status_code == 409 and refused.json()["code"] == "in_use"
     assert refused.json()["usages"] == ["beat b1"]
-    assert client.delete(url(book_id, f"places/{pid}"), params={"from_story": "maybe"}).status_code == 422
+    assert client.delete(url(book_id, f"places/{pid}"), params={"everywhere": "maybe"}).status_code == 422
     assert revisions(store, "story") == revs
 
-    deleted = client.delete(url(book_id, f"places/{pid}"), params={"from_story": "true"})
+    deleted = client.delete(url(book_id, f"places/{pid}"), params={"everywhere": "true"})
     assert deleted.status_code == 200, deleted.text
     assert deleted.json()["spec"]["places"] == []
     assert len(revisions(store, "story")) == len(revs) + 1

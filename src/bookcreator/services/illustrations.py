@@ -126,7 +126,7 @@ def _locations(plan: PagePlan, story: StoryDraft | None) -> dict[str, str]:
         for panel in page.panels:
             for beat_id in panel.beat_ids:
                 place = beats[beat_id].location.strip().lower() if beat_id in beats else ""
-                if place and panel.illustration_id not in where:
+                if place and panel.illustration_id and panel.illustration_id not in where:
                     where[panel.illustration_id] = place
     return where
 

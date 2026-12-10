@@ -41,6 +41,14 @@ describe('TextEditor', () => {
     expect(offered()).toEqual(['Max', 'Zo'])
   })
 
+  it('offers no separate lines where the dialogue is in the prose, and shows a long text whole', () => {
+    const long = { id: 'b1', narration: 'A long page of story. '.repeat(20), lines: [] } as unknown as BeatText
+    render(TextEditor, { beats: [long], characters: [max], cast: ['max'], language: 'en', prose: true, onedit: vi.fn(), onleave: vi.fn() })
+    expect(screen.queryByRole('button', { name: 'Add a line' })).not.toBeInTheDocument()
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument()
+    expect(Number(screen.getByRole('textbox', { name: 'Narration' }).getAttribute('rows'))).toBeGreaterThan(8)
+  })
+
   it('a new line goes to the first character in the picture', async () => {
     const beats = [beat('b1')]
     const onedit = show(beats, ['zo', 'max'])

@@ -21,6 +21,8 @@ SCALAR_FIELDS = (
     "audience",
     "age_range",
     "content_pages",
+    "page_text",
+    "pictures_every",
     "page_size",
     "dedication",
     "end_text",

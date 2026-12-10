@@ -12,7 +12,7 @@
   import { message } from '../../lib/errors'
   import { isLive, pictureRuns, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
-  import { findSubject } from '../../lib/subjects'
+  import { allSubjects, findSubject, lookStatus } from '../../lib/subjects'
   import { createViewSync, settleLater } from '../../lib/viewSync'
   import type { BatchEstimate, BatchScope, BookPayload, IllustrationsView, JobRun } from '../../lib/types'
 
@@ -183,6 +183,11 @@
   const pilotNeeding = $derived(needing.filter((id) => view?.pilot.ids.includes(id)))
   const making = (id: string) => isLive(runsFor(runs, `illustration:${id}`))
 
+  // Who and what the planned pictures show without an approved look: those pictures cannot be made yet.
+  const noLook = $derived(
+    allSubjects(book).filter((s) => (book.statuses.used_in?.[s.id]?.length ?? 0) > 0 && lookStatus(book, s.id) === 'missing'),
+  )
+
   // One primary: the next thing to do. The rest stay at hand.
   const footer = $derived.by((): { primary: FooterAction; secondary: FooterAction[] } => {
     const review = (ids: string[]): FooterAction => ({ label: 'Review pictures →', onclick: () => (openId = ids[0]), disabled: ids.length === 0 })
@@ -235,9 +240,16 @@
       />
     {/if}
 
+    {#if noLook.length > 0}
+      <p class="banner warning" aria-label="Looks needed">
+        Pictures are drawn from approved looks. Still needed for
+        {#each noLook as s, i (s.id)}{i === 0 ? '' : i === noLook.length - 1 ? ' and ' : ', '}<a href="#/book/{encodeURIComponent(bookId)}/{s.type}s?focus={encodeURIComponent(`${s.type}/${s.id}`)}">{s.name}</a>{/each}.
+      </p>
+    {/if}
+
     {#if scenes.length === 0}
       <p class="muted hint">
-        No pictures to make yet. <a href="#/book/{encodeURIComponent(bookId)}/pages">Plan the pages</a> first; every page gets a picture.
+        No pictures to make yet. <a href="#/book/{encodeURIComponent(bookId)}/pages">Plan the pages</a> first.
       </p>
     {:else if !pilotMade}
       <p class="muted hint">

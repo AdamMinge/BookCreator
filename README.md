@@ -38,17 +38,24 @@
 <td width="50%" valign="top">
 
 **📖 A whole book, step by step**<br>
-From an idea to an outline, the story, the pages, the pictures, the layout and finally the PDF.
-Eight steps in the sidebar, each with a ring that shows whether it is done, a draft, or needs you.
+The story comes first: an idea, an outline, the text of every page. Then who and what is in it,
+and the pictures last. Eight steps in the sidebar, each with a ring that shows whether it is done,
+a draft, or needs you.
+
+**📝 As much text as you like**<br>
+A few sentences under a large picture, a paragraph or two, or a short scene with a small picture.
+A picture on every page, every second or every third; any page can be switched to text only and back.
 
 **🧒 Characters that stay recognisable**<br>
-Each character gets an approved look and a set of reference pictures (face, full body,
+Name the main characters, or none: the app reads the finished story and lists who matters in it, for
+you to check and change before anything is drawn. Each character gets an approved look and a set of reference pictures (face, full body,
 three-quarter) that go with every picture they appear in. Start from a description, or from your
 own photos, redrawn in the book's style.
 
 **🏡 Places and things too**<br>
-Grandma's garden or a yellow toy sailboat can have their own approved look, so the same kitchen
-is the same kitchen on page 3 and page 11.
+The places and things that matter are listed from the story too, and you can add Grandma's garden
+or a yellow toy sailboat. Each has its own approved look, so the same kitchen is the same kitchen
+on page 3 and page 11.
 
 **🖼️ Many versions to choose from**<br>
 Every picture is made in several versions, and you pick the one you like. A small *pilot* comes
@@ -103,10 +110,10 @@ shows when you choose a style. Duplicate any of them and edit it into your own.
 
 <table>
 <tr>
-<td colspan="2"><img src="docs/screenshots/story.png" alt="The Story step of The Moon Rabbit: the premise, tone, themes, must-include and avoid lists, with the book's eight steps in the sidebar"></td>
+<td colspan="2"><img src="docs/screenshots/story.png" alt="The Story step of The Moon Rabbit: the premise, tone, themes, must-include and avoid lists and the main characters, with the book's eight steps in the sidebar"></td>
 </tr>
 <tr>
-<td colspan="2" align="center"><b>The story</b>: give the idea, the tone and what must or must not happen; the AI writes an outline, then the story, and you edit and approve it. The book's eight steps sit in the sidebar.</td>
+<td colspan="2" align="center"><b>The story</b>: give the idea, the tone, what must or must not happen and, if you like, the main characters; the AI writes an outline, then the story, and you edit and approve it. The book's eight steps sit in the sidebar.</td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/screenshots/new-book.png" alt="New book: format cards and art-style cards with their sample pictures"></td>
@@ -138,10 +145,10 @@ shows when you choose a style. Duplicate any of them and edit it into your own.
 
 ```mermaid
 flowchart LR
-    A["⚙️ Book settings"] --> B["🧒 Characters"]
-    B --> C["🏡 Places & things"]
-    C --> D["✍️ Story"]
-    D --> E["📄 Pages"]
+    A["⚙️ Book settings"] --> B["✍️ Story"]
+    B --> C["📄 Pages"]
+    C --> D["🧒 Characters"]
+    D --> E["🏡 Places & things"]
     E --> F["🎨 Illustrations"]
     F --> G["📐 Layout"]
     G --> H["🖨️ Export PDF"]
@@ -149,11 +156,11 @@ flowchart LR
 
 | Step | What you do |
 |---|---|
-| ⚙️ **Book settings** | Title, audience, genre, language, format and art style. |
-| 🧒 **Characters** | Describe each character, optionally with photos. Generate looks, choose one and approve it. |
-| 🏡 **Places & things** | Optional. The same for places and objects that come back on many pages. |
-| ✍️ **Story** | Give the idea and the tone. The AI writes an outline, then the story. You edit and approve it. |
-| 📄 **Pages** | The story is spread over the pages you chose. Split, merge or reword any page. |
+| ⚙️ **Book settings** | Title, audience, genre, language, how much text a page has and how often a picture. |
+| ✍️ **Story** | Give the idea and the tone, and name the main characters if you like. The AI writes an outline, then the story, then lists the characters and places that matter in it. You edit and approve the story. |
+| 📄 **Pages** | The story is spread over the pages you chose. Split, merge or change any page, or make it text only. |
+| 🧒 **Characters** | Read and change the characters of the story, add photos if you have them. Then generate looks, choose one and approve it. |
+| 🏡 **Places & things** | The same for the places and things that come back on many pages. |
 | 🎨 **Illustrations** | A pilot first, then every picture, each in several versions. Choose the one you like. |
 | 📐 **Layout** | Place the text and the speech bubbles. Crop and zoom the pictures. |
 | 🖨️ **Export** | A PDF for home or a print shop, checked for resolution and missing pieces. |
@@ -332,7 +339,7 @@ src/bookcreator/
 ├── api/            FastAPI routes the interface talks to
 ├── core/           the book model, storage, validation, "out of date" tracking
 ├── services/       story, plan, characters, places, illustrations, layout, export
-├── story/          the story writer and the page planner
+├── story/          the story writer, the page planner, and who and what is in a story
 ├── engine/         the local AI engine (Ollama), its models, the graphics card's turns
 ├── text/           the story model's client
 ├── images/         prompts, the reference budget, the local GPU engine

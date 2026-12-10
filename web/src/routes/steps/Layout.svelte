@@ -18,7 +18,7 @@
   import { focusTarget } from '../../lib/focus'
   import { isLive, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
-  import { TEMPLATE_NAMES } from '../../lib/templates'
+  import { TEMPLATE_NAMES, templatesOf } from '../../lib/templates'
   import { UndoStack } from '../../lib/undo'
   import { createViewSync, type SaveToken } from '../../lib/viewSync'
   import type { BeatText, BookPayload, Crop, JobRun, LayoutView, PagePlan, PlanBubble, PlanPanel, Sheet } from '../../lib/types'
@@ -510,9 +510,13 @@
     void tick().then(() => focusTarget(focus))
   })
 
-  const templates = $derived(book.spec.format.templates ?? Object.keys(TEMPLATE_NAMES))
+  const templates = $derived(templatesOf(book.spec))
+  // A picture book's dialogue is in its prose; only comics, and older picture books, have lines apart.
+  const prose = $derived(
+    book.spec.format.kind !== 'comic' && !Object.values(texts).some((beats) => beats.some((b) => b.lines.length > 0)),
+  )
   const illustrationOf = (panel: PlanPanel) => plan?.illustrations.find((i) => i.id === panel.illustration_id)
-  const pictureOf = (panel: PlanPanel) => view?.pictures[panel.illustration_id] ?? null
+  const pictureOf = (panel: PlanPanel) => (panel.illustration_id && view?.pictures[panel.illustration_id]) || null
 
   // Where the pages stand, for the footer: the pictures that are still missing or out of date.
   const footerStatus = $derived.by(() => {
@@ -624,6 +628,9 @@
             {@const where = selectedPage.panels.length > 1 ? `page ${n}, panel ${p + 1}` : `page ${n}`}
             <section class="panel" aria-label="Panel {p + 1} of page {n}" data-focus="panel/{panel.id}" tabindex="-1">
               {#if selectedPage.panels.length > 1}<h3 class="panel-heading">Panel {p + 1}</h3>{/if}
+              {#if panel.illustration_id === null}
+                <p class="muted nopicture">Text only: this page has no picture. Choose another template to give it one.</p>
+              {:else}
               <div class="picture" data-focus="illustration/{panel.illustration_id}" tabindex="-1">
               {#if picture && panel.crop}
                 <CropHandles
@@ -642,12 +649,14 @@
                 <p class="muted nopicture"><strong>No picture yet</strong> <a href="#/book/{encodeURIComponent(bookId)}/illustrations?focus=illustration%2F{encodeURIComponent(panel.illustration_id)}">Make the pictures</a></p>
               {/if}
               </div>
+              {/if}
               {#if texts[panel.id]?.length}
                 <TextEditor
                   bind:beats={texts[panel.id]}
                   characters={book.spec.characters}
                   cast={(illustrationOf(panel)?.cast ?? []).map((m) => m.character_id)}
                   language={book.spec.language}
+                  {prose}
                   disabled={locked || act.working}
                   onedit={() => typed(panel.id)}
                   onleave={() => void textSave.flush()}

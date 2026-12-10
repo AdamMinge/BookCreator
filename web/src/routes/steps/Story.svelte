@@ -2,16 +2,19 @@
   import { onDestroy } from 'svelte'
   import { get } from 'svelte/store'
   import FormField from '../../components/FormField.svelte'
+  import MainCharacters from '../../components/MainCharacters.svelte'
   import RevisionHistory from '../../components/RevisionHistory.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import Select from '../../components/Select.svelte'
   import StepFooter, { type FooterAction } from '../../components/StepFooter.svelte'
   import StepHeader from '../../components/StepHeader.svelte'
+  import StoryCast from '../../components/StoryCast.svelte'
   import StoryModelMissing, { STORY_MODEL_MISSING } from '../../components/StoryModelMissing.svelte'
   import { createAction } from '../../lib/action.svelte'
   import { api } from '../../lib/api'
   import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
   import { message } from '../../lib/errors'
+  import { rowsFor } from '../../lib/rows'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
   import { createViewSync } from '../../lib/viewSync'
@@ -175,8 +178,14 @@
     })
 
   const start = (path: string) => () => attempt(() => api.post(`${base}/${path}`))
-  const makeOutline = start('story/outline')
-  const writeStory = start('story/write')
+  // A main character typed but not added yet is meant for the story: it is added first.
+  let mainCharacters = $state<MainCharacters>()
+  const startWithCast = (path: string) => async () => {
+    if (await (mainCharacters?.add() ?? true)) await start(path)()
+  }
+  const makeOutline = startWithCast('story/outline')
+  const writeStory = startWithCast('story/write')
+  const findCast = start('story/cast')
 
   const approve = () =>
     attempt(async () => {
@@ -226,6 +235,10 @@
   const suggested = $derived(view?.suggested_characters ?? [])
   const missing = $derived(view?.missing_characters ?? [])
   const speakers = $derived(book.spec.characters)
+  const foundIds = $derived(new Set((draft?.found_characters ?? []).map((c) => c.id)))
+  const own = $derived(book.spec.characters.filter((c) => !foundIds.has(c.id)))
+  // A picture book's dialogue is in its prose; only comics, and older picture books, have lines apart.
+  const hasLines = $derived(book.spec.format.kind === 'comic' || (draft?.beats.some((b) => b.lines.length > 0) ?? false))
 
   // One primary: the next thing to do. The others stay at hand as secondary buttons.
   const busy = $derived(locked || act.working)
@@ -247,7 +260,7 @@
 <section class="story">
   <StepHeader title="Story">
     {#snippet intro()}
-      Describe the idea, make an outline, then write the story and approve it: pages are planned from the approved story. You can change anything, and every version is kept.
+      Describe the idea, make an outline, then write the story and approve it. The characters and places that matter are then listed for you, without pictures. You can change anything, and every version is kept.
     {/snippet}
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={overallError} />{/snippet}
   </StepHeader>
@@ -262,7 +275,7 @@
   {/if}
   {#if generating}
     <p class="banner" role="status" aria-label="Story progress">
-      {#if waiting}{waitWords(waiting)}…{:else if part?.phase === 'language' && part.parts}Checking the language, part {part.part} of {part.parts}…{:else if part?.parts}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
+      {#if waiting}{waitWords(waiting)}…{:else if part?.phase === 'language' && part.parts}Checking the language, part {part.part} of {part.parts}…{:else if part?.phase === 'cast'}Listing the characters and places of the story…{:else if part?.parts}Writing part {part.part} of {part.parts}…{:else}Working on the story…{/if}
       {#if !waiting && part?.words}{part.words} words written.{/if}
       You can keep looking around; the text appears when it is ready.
     </p>
@@ -301,6 +314,8 @@
     </fieldset>
   </form>
 
+  <MainCharacters bind:this={mainCharacters} {book} characters={own} written={hasStory} disabled={busy} {onbook} />
+
   {#if hasOutline}
     <p class="muted note">Making a new outline or story starts a new draft; the current one stays in the history.</p>
   {/if}
@@ -311,6 +326,10 @@
     <p class="banner warning">
       {unchecked === 1 ? '1 part' : `${unchecked} parts`} could not be checked for language. Read {unchecked === 1 ? 'it' : 'them'} through with care.
     </p>
+  {/if}
+
+  {#if draft && hasStory}
+    <StoryCast {book} {draft} disabled={busy || noModel} describedBy={why} onfind={findCast} />
   {/if}
 
   {#if draft}
@@ -345,7 +364,7 @@
                 <textarea
                   {id}
                   class="textarea"
-                  rows="3"
+                  rows={rowsFor(beat.narration, 95)}
                   bind:value={beat.narration}
                   disabled={frozen}
                   aria-label="Narration, beat {i + 1}"
@@ -353,6 +372,7 @@
                 ></textarea>
               {/snippet}
             </FormField>
+            {#if hasLines}
             <div class="lines">
               {#each beat.lines as line, j (j)}
                 <div class="line">
@@ -383,6 +403,7 @@
                 Add a line
               </button>
             </div>
+            {/if}
             <FormField label="What happens in the picture (English), beat {i + 1}" id="a-{beat.id}" hint="Used to describe the picture, so it is always in English.">
               {#snippet children({ id, describedby })}
                 <textarea

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api, ApiError } from '../lib/api'
   import { CardSaves } from '../lib/cardSaves.svelte'
-  import { canRemoveFromStory, inUseNote } from '../lib/subjects'
+  import { inUseNote } from '../lib/subjects'
   import type { BookPayload, ItemStatus, JobRun, Place, PlaceKind } from '../lib/types'
   import DesignPanel from './DesignPanel.svelte'
   import ScenePicker from './ScenePicker.svelte'
@@ -81,22 +81,23 @@
   const removePhoto = (path: string) =>
     send(() => api.del<BookPayload>(`${mine}/photos/${encodeURIComponent(path.split('/').pop() ?? path)}`))
 
-  // When only the story's beats name it, the author may take it out of the story too.
-  let offerStory = $state(false)
+  // A place the story or a picture uses is not removed at once: say where it is, and offer to take
+  // it out everywhere.
+  let offerEverywhere = $state(false)
 
-  async function remove(fromStory = false): Promise<void> {
+  async function remove(everywhere = false): Promise<void> {
     problem = null
-    offerStory = false
-    if (await send(() => api.del<BookPayload>(fromStory ? `${mine}?from_story=true` : mine))) return
+    offerEverywhere = false
+    if (await send(() => api.del<BookPayload>(everywhere ? `${mine}?everywhere=true` : mine))) return
     const why = saves.lastFailure
-    // A place a picture or a story beat uses is not removed: say where it is used and what to do.
-    if (why instanceof ApiError && why.code === 'in_use') {
-      const where = why.usages ?? []
-      problem = inUseNote(place.name, 'place', where) ?? why.message
-      offerStory = canRemoveFromStory('place', where)
-    } else if (fromStory && why instanceof ApiError) {
+    if (!(why instanceof ApiError)) return
+    if (why.code === 'in_use') {
+      const note = inUseNote(place.name, why.usages ?? [])
+      problem = note?.text ?? why.message
+      offerEverywhere = note !== null && !note.speaks
+    } else if (everywhere) {
       problem = why.message
-      offerStory = true // nothing was changed: the author may try again
+      offerEverywhere = true // nothing was changed: the author may try again
     }
   }
 
@@ -122,7 +123,7 @@
   onremovephoto={removePhoto}
   onremove={() => remove()}
   {problem}
-  problemAction={offerStory ? { label: 'Remove it from the story too', onclick: () => remove(true) } : null}
+  problemAction={offerEverywhere ? { label: `Take ${place.name} out everywhere`, onclick: () => remove(true) } : null}
 >
   {#snippet fields()}
     <div class="fields">

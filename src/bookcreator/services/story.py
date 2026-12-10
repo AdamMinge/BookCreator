@@ -19,9 +19,10 @@ from typing import Any, Literal
 from bookcreator.core.models import BookSpec, Character, PagePlan, StoryDraft, StoryInputs
 from bookcreator.core.store import BookError, RevisionKind
 from bookcreator.engine import story_model_missing
+from bookcreator.core.subjects import all_subjects
 from bookcreator.core.validate import speaker_problems, validate_plan
 from bookcreator.jobs.queue import JobError, JobRunning, TextWork
-from bookcreator.services import Conflict, OpenBook, locked
+from bookcreator.services import Conflict, OpenBook, locked, story_cast
 from bookcreator.services.plan import (
     RUNNING_MESSAGE,
     follow_story,
@@ -31,7 +32,7 @@ from bookcreator.services.plan import (
     sync_text,
 )
 from bookcreator.services.plan_ids import carry_ids, used_ids
-from bookcreator.story import planner
+from bookcreator.story import cast, planner
 from bookcreator.text.base import TextError
 
 APPROVAL_LABELS = {
@@ -174,7 +175,7 @@ def _llm(book: OpenBook) -> Iterator[Any]:
 async def generate_outline(book: OpenBook) -> str:
     """Outline job. The result is a new draft holding the outline and no beats yet; the old
     draft stays in the history."""
-    spec = book.store.spec.model_copy(deep=True)
+    spec = story_cast.authors_spec(book.store)
 
     def run() -> Any:
         with _llm(book) as llm:
@@ -182,7 +183,11 @@ async def generate_outline(book: OpenBook) -> str:
 
     def commit(outline: Any) -> None:
         with book.write_lock:  # lands like every other write of the story
-            book.store.save_revision("story", StoryDraft(outline=outline, beats=[]))
+            before = book.store.current_story()
+            made = (
+                {"found_characters": before.found_characters, "found_places": before.found_places} if before else {}
+            )  # which cards are the app's own is remembered until the next story is written
+            book.store.save_revision("story", StoryDraft(outline=outline, beats=[], **made))
 
     return await _submit(book, "Outline", "story", run, commit)
 
@@ -192,37 +197,81 @@ async def write_story(book: OpenBook) -> str:
     the part it is writing (`{"part": n, "parts": m}`), which the Story step shows. A book not in
     English then has its text checked for language by the same model, in parts too
     (`planner.check_language`), reported with `"phase": "language"`; the parts it could not check
-    are counted in the draft (`unchecked_language_parts`). The run stops between parts when it is
-    cancelled, paused or the app quits."""
+    are counted in the draft (`unchecked_language_parts`). Last, the characters, places and things
+    that matter are read out of the story (`cast.find_cast`, `"phase": "cast"`) and added to the
+    book as cards without pictures; if that fails the story is saved all the same, and says so
+    (`cast_not_found`). The run stops between parts when it is cancelled, paused or the app quits."""
     draft = book.store.current_story()
     if draft is None or not draft.outline.beats:
         raise Conflict("no_outline", "Make an outline first, then write the story from it.")
-    spec, outline = book.store.spec.model_copy(deep=True), draft.outline.model_copy(deep=True)
+    spec, outline = story_cast.authors_spec(book.store), draft.outline.model_copy(deep=True)
+    fill = _fillable(book)
 
     def run(report) -> Any:
         with _llm(book) as llm:
-            result = _asking(lambda: planner.write_story_with_suggestions(spec, outline, llm, progress=report))
+            result = _asking(lambda: planner.write_story_with_others(spec, outline, llm, progress=report))
             if planner.checks_language(spec):
                 checking = lambda part, parts: report(part, parts, phase="language")  # noqa: E731
                 checked = planner.check_language(spec, result.draft.beats, llm, progress=checking)
                 result.draft = result.draft.model_copy(update={"beats": checked.beats})
                 result.unchecked_language_parts = checked.unchecked  # kept with the draft, shown with the story
-            return result
-
-    def commit(result: Any) -> None:
-        with book.write_lock:
-            book.store.save_revision(
-                "story",
-                result.draft.model_copy(
-                    update={
-                        "suggested_characters": result.suggested_characters,
-                        "unchecked_language_parts": result.unchecked_language_parts,
-                    }
-                ),
+            found = cast.find_cast(
+                spec, outline, result.draft.beats, llm, result.others, result.speakers, fill,
+                progress=lambda part, parts: report(part, parts, phase="cast"),
             )
+            return result, found
+
+    def commit(done: Any) -> None:
+        result, found = done
+        with book.write_lock:
+            written = result.draft.model_copy(update={"unchecked_language_parts": result.unchecked_language_parts})
+            book.store.save_revision("story", story_cast.add_found(book, written, found))
             sync_text(book)
+            story_cast.drop_unused(book)  # cards of the story before this one
 
     return await _submit(book, "Story", "story", run, commit, reports=True)
+
+
+def _fillable(book: OpenBook) -> set[str]:
+    """The author's characters that may be completed from the story: those without any picture."""
+    return {c.id for c in book.store.spec.characters if not story_cast.has_pictures(book.store, c.id)}
+
+
+async def find_cast(book: OpenBook) -> str:
+    """Read the characters, places and things that matter out of the current story again (for a story
+    the author changed, or one from before the app did this) and add the new ones. Nobody is taken
+    out of the story or the pages, and only pictures that were not made yet get the new ones."""
+    draft = book.store.current_story()
+    if draft is None or not draft.beats:
+        raise Conflict("no_story", "Write the story first: the characters and places are read out of it.")
+    spec, draft = book.store.spec.model_copy(deep=True), draft.model_copy(deep=True)
+    fill = _fillable(book)
+
+    def run(report) -> Any:
+        with _llm(book) as llm:
+            found = cast.find_cast(
+                spec, draft.outline, draft.beats, llm, fill=fill,
+                progress=lambda part, parts: report(part, parts, phase="cast"),
+            )
+            if found.failed:
+                raise TextError("The characters and places could not be read out of the story. Try again.")
+            return found
+
+    def commit(found: Any) -> None:
+        with book.write_lock:
+            current = book.store.current_story() or draft
+            here = {s.id for s in all_subjects(book.store.spec)}
+            new = story_cast.add_found(book, current, found)
+            if new != current:
+                book.store.save_revision("story", new)
+            plan = book.store.current_plan()
+            added = {s.id for s in all_subjects(book.store.spec)} - here
+            if plan is not None and added:
+                shown = story_cast.show_in_unmade_pictures(book, plan, new, added)
+                if shown != plan:
+                    book.store.save_revision("plan", shown)
+
+    return await _submit(book, "Characters and places", "story", run, commit, reports=True)
 
 
 def _commit_generated_plan(book: OpenBook, plan: PagePlan) -> None:
@@ -255,6 +304,7 @@ async def generate_plan(book: OpenBook) -> str:
         # The story may have been edited while this ran: the plan lands with its current text.
         with book.write_lock:  # the story may change between following it and saving
             _commit_generated_plan(book, plan)
+            story_cast.drop_unused(book)  # cards only the old pages still used
 
     return await _submit(book, "Pages", "plan", run, commit, reports=True)
 
@@ -290,6 +340,9 @@ def restore(book: OpenBook, kind: RevisionKind, rev: str) -> None:
     require_no_live_run(book, kind)
     book.store.restore_revision(kind, rev)
     if kind == "story":
+        draft = book.store.current_story()
+        if draft is not None:
+            story_cast.bring_back(book, draft)
         sync_text(book)
 
 

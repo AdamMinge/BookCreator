@@ -66,7 +66,7 @@
     note?: string | null
     /** Why something the author asked for here could not be done, and what to do (it cannot be removed yet). */
     problem?: string | null
-    /** A button that goes with the problem ("Remove it from the story too"). */
+    /** A button that goes with the problem ("Take Max out everywhere"). */
     problemAction?: { label: string; onclick: () => void } | null
     fields: Snippet
     extra: Snippet

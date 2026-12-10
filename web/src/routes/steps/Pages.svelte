@@ -16,6 +16,7 @@
   import { focusTarget } from '../../lib/focus'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
+  import { templatesOf } from '../../lib/templates'
   import { createViewSync } from '../../lib/viewSync'
   import type { BookPayload, JobRun, PagePlan, PlanProblem, PlanView } from '../../lib/types'
 
@@ -203,7 +204,7 @@
   const general = $derived(allProblems.filter((p) => p.page_id === null))
   const hasPlan = $derived(plan !== null)
   const hasStory = $derived((view?.story_beats ?? 0) > 0)
-  const templates = $derived(book.spec.format.templates ?? [])
+  const templates = $derived(templatesOf(book.spec))
 
   // One primary: plan the pages, then approve them, then go on to the pictures.
   const busy = $derived(locked || act.working)
@@ -227,7 +228,7 @@
 <section class="pages">
   <StepHeader title="Pages">
     {#snippet intro()}
-      Choose how many pages the story has, then let the story be spread over them. Every page gets a picture, and you can change any of it. Pictures are made from the approved plan.
+      Choose how many pages the story has, then let the story be spread over them. Each page shows its text and what its picture will show, and you can change any of it. Pictures are made later, from the approved plan.
     {/snippet}
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={$planError ?? $countError} />{/snippet}
   </StepHeader>
@@ -260,6 +261,9 @@
         <p class="muted">There is no written story yet. <a href="#/book/{encodeURIComponent(bookId)}/story">Write the story</a> first.</p>
       {:else if hasPlan}
         <p class="muted">Planning the pages again makes a new plan. The current one stays in the history.</p>
+      {/if}
+      {#if book.spec.format.kind !== 'comic'}
+        <p class="muted">How much text a page has and how often a page has a picture is set in <a href="#/book/{encodeURIComponent(bookId)}/settings">Book settings</a>.</p>
       {/if}
     </div>
   </div>

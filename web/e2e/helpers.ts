@@ -34,7 +34,7 @@ export async function chooseOption(page: Page, label: string | RegExp, option: s
 
 export async function createBook(
   page: Page,
-  options: { title: string; pages: number; format: RegExp; style?: RegExp; language?: string },
+  options: { title: string; pages: number; format: RegExp; style?: RegExp; language?: string; pictures?: string },
 ): Promise<string> {
   await page.getByRole('link', { name: 'New book', exact: true }).click()
   await page.getByLabel('Title', { exact: true }).fill(options.title)
@@ -42,9 +42,10 @@ export async function createBook(
   await chooseOption(page, 'Language', LANGUAGES.find((l) => l.code === code)?.name ?? code)
   await page.getByLabel('Number of story pages').fill(String(options.pages))
   await page.getByRole('radio', { name: options.format }).check({ force: true })
+  if (options.pictures) await chooseOption(page, 'Pictures', options.pictures)
   if (options.style) await page.getByRole('radio', { name: options.style }).check({ force: true })
   await page.getByRole('button', { name: 'Create book' }).click()
-  await expect(page).toHaveURL(/#\/book\/[^/]+\/characters/)
+  await expect(page).toHaveURL(/#\/book\/[^/]+\/story/)
   return bookIdOf(page)
 }
 
@@ -55,26 +56,34 @@ export async function step(page: Page, name: string): Promise<void> {
 
 const card = (page: Page, name: string): Locator => page.getByRole('article', { name, exact: true })
 
-export async function addCharacter(page: Page, name: string, description: string): Promise<void> {
-  await page.getByLabel('New character').fill(name)
-  await page.getByRole('button', { name: 'Add character' }).click()
-  const who = card(page, name)
-  await expect(who).toBeVisible()
-  const field = who.getByLabel('What they look like')
-  await field.fill(description)
-  await field.blur()
+/** Names a main character on the Story step, before the story is written. */
+export async function addMainCharacter(
+  page: Page,
+  name: string,
+  words: string,
+  kind: 'Person' | 'Animal' | 'Animal that talks' = 'Person',
+): Promise<void> {
+  const main = page.getByRole('region', { name: 'Main characters' })
+  await main.getByLabel('Name', { exact: true }).fill(name)
+  if (kind !== 'Person') await chooseOptionIn(page, main, 'Kind', kind)
+  await main.getByLabel('A few words').fill(words)
+  await main.getByRole('button', { name: 'Add character' }).click()
+  await expect(main.getByRole('listitem').filter({ hasText: name })).toContainText(words)
 }
 
 /**
- * An animal character's two new fields: "Write from description" fills Drawn as (the fake text
- * provider answers), the body is a real animal, and both are still there after the page is reloaded.
+ * An animal character's card: what the story said it looks like is there, "Write from description"
+ * writes it anew (the fake text provider answers), the body is a real animal, and both are still
+ * there after the page is reloaded.
  */
-export async function makeAnimalLookAndBody(page: Page, name: string): Promise<void> {
+export async function checkAnimalLookAndBody(page: Page, name: string): Promise<void> {
   const who = card(page, name)
-  await chooseOptionIn(page, who, 'Kind', 'Animal')
+  await expect(who.getByRole('combobox', { name: 'Kind', exact: true })).toContainText('Animal')
   await expect(who.getByRole('combobox', { name: 'Body', exact: true })).toContainText('Real animal')
   const drawnAs = who.getByLabel('Drawn as')
-  await expect(drawnAs).toHaveValue('')
+  await expect(drawnAs).not.toHaveValue('')
+  await drawnAs.fill('')
+  await drawnAs.blur()
   await who.getByRole('button', { name: 'Write from description' }).click()
   await expect(drawnAs).not.toHaveValue('')
   await expect(who.getByText('Saved', { exact: true }).first()).toBeVisible()
@@ -83,6 +92,14 @@ export async function makeAnimalLookAndBody(page: Page, name: string): Promise<v
   const again = card(page, name)
   await expect(again.getByLabel('Drawn as')).toHaveValue(written)
   await expect(again.getByRole('combobox', { name: 'Body', exact: true })).toContainText('Real animal')
+}
+
+/** The looks of who and what the fake story always brings in: an owl and a meadow. */
+export async function approveFound(page: Page): Promise<void> {
+  await step(page, 'Characters')
+  await approveCharacter(page, 'Hoot')
+  await step(page, 'Places & things')
+  await approvePlace(page, 'Sunny Meadow')
 }
 
 /** Like `chooseOption`, for the dropdown named `label` inside one card. */
@@ -122,6 +139,11 @@ export async function writeStory(page: Page): Promise<void> {
   await expect(page.getByRole('textbox', { name: 'Outline, beat 1' })).toBeVisible()
   await page.getByRole('button', { name: 'Write story' }).click()
   await expect(page.getByRole('textbox', { name: 'Narration, beat 1' })).toBeVisible()
+  // who and what the story has is listed, and not one picture was made
+  const cast = page.getByRole('region', { name: 'Who and what is in the story' })
+  await expect(cast.getByRole('listitem').filter({ hasText: 'From the story' })).toHaveCount(2)
+  await expect(cast).toContainText('Hoot')
+  await expect(cast).toContainText('Sunny Meadow')
   await page.getByRole('button', { name: 'Approve story' }).click()
   await expect(page.getByRole('region', { name: 'Approval' }).getByText('Approved', { exact: true })).toBeVisible()
 }

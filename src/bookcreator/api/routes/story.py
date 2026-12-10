@@ -76,6 +76,14 @@ async def write_story(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[
         return {"run_id": await story.write_story(book)}
 
 
+@router.post("/books/{book_id}/story/cast")
+async def find_cast(book_id: str, ctx: AppContext = Depends(get_ctx)) -> dict[str, str]:
+    """Read the characters, places and things that matter out of the story again."""
+    book = writable_book(ctx, book_id)
+    with service_errors():
+        return {"run_id": await story.find_cast(book)}
+
+
 @router.put("/books/{book_id}/story")
 def edit_story(book_id: str, body: StoryDraft, ctx: AppContext = Depends(get_ctx)) -> dict[str, Any]:
     book = writable_book(ctx, book_id)

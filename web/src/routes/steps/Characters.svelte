@@ -8,7 +8,7 @@
   import { api } from '../../lib/api'
   import { focusTarget } from '../../lib/focus'
   import { continueTo } from '../../lib/steps'
-  import { isApproved } from '../../lib/subjects'
+  import { isApproved, makeMissingLooks } from '../../lib/subjects'
   import type { BookPayload, JobRun } from '../../lib/types'
 
   let {
@@ -85,10 +85,17 @@
   }
 
   // One primary on the screen: the next step of the first character that needs the author; once
-  // every one is approved, going on to the story.
+  // every one is approved, going on to the places and things. Going on is always possible: only the
+  // pictures need the looks.
   const characters = $derived(book.spec.characters)
   const approvedCount = $derived(characters.filter((c) => isApproved(book.statuses.references[c.id])).length)
   const lead = $derived(characters.find((c) => !isApproved(book.statuses.references[c.id]))?.id ?? null)
+  const without = $derived(characters.filter((c) => book.statuses.references[c.id] === 'missing').length)
+  const makeAll = async () => {
+    const started = await attempt(() => makeMissingLooks(book, 'character', runs))
+    if (started !== undefined)
+      message = started > 0 ? `Making designs for ${started} ${started === 1 ? 'character' : 'characters'}. Choose from them as they are done.` : 'Every character has designs already, or they are being made.'
+  }
   const stale = $derived(characters.filter((c) => book.statuses.references[c.id] === 'stale').length)
   const footerStatus = $derived(
     characters.length === 0
@@ -101,14 +108,14 @@
 <section class="characters">
   <StepHeader title="Characters">
     {#snippet intro()}
-      Describe each character, design how they look, then approve their reference pictures. Every illustration is drawn from them.
+      The characters that matter in the story. Read and change them first: no picture is made until you ask. Then design how each looks and approve it. Every illustration is drawn from these looks.
     {/snippet}
   </StepHeader>
 
   <div class="add card">
     <label for="new-character">New character</label>
     <input id="new-character" class="input" bind:value={newName} disabled={readOnly} placeholder="Name" onkeydown={(e) => e.key === 'Enter' && add()} />
-    <button type="button" class="btn" class:primary={characters.length === 0} disabled={readOnly || act.working || !newName.trim()} onclick={add}>Add character</button>
+    <button type="button" class="btn" disabled={readOnly || act.working || !newName.trim()} onclick={add}>Add character</button>
     <input bind:this={fileInput} type="file" accept=".zip,application/zip" class="visually-hidden" id="import-character" disabled={readOnly} onchange={importPackage} />
     <label class="btn" class:disabled={readOnly} for="import-character">Import…</label>
   </div>
@@ -120,12 +127,16 @@
   {#each characters as character (character.id)}
     <CharacterCard {book} {character} {runs} {onbook} lead={character.id === lead} {noModel} />
   {:else}
-    <p class="muted empty">No characters yet. Add the first one above, or import one from another book.</p>
+    <p class="muted empty">No characters yet. They are listed here once the story is written. You can also add one above, or import one from another book.</p>
   {/each}
 
   <StepFooter
     status={footerStatus}
-    primary={characters.length > 0 && lead === null ? continueTo(bookId, 'characters') : undefined}
+    primary={lead === null ? continueTo(bookId, 'characters') : undefined}
+    secondary={[
+      ...(without > 1 ? [{ label: 'Make all designs', onclick: makeAll, disabled: readOnly || act.working }] : []),
+      ...(lead === null ? [] : [continueTo(bookId, 'characters')]),
+    ]}
   />
 </section>
 

@@ -570,15 +570,26 @@ def test_replan_keeps_picture_places():
 # ------------------------------------------------------------------ the progress
 
 
-def test_progress_counts_stale_place_looks_but_places_are_optional(book):
+def test_progress_waits_only_for_the_places_the_pictures_show(book):
     store = book.store
-    assert book_progress(store)["step"] == "characters"
-    approve_look(book)
-    places.update_place(book, "garden", {"description": "A garden at night"})
-    progress = book_progress(store)
-    assert progress["stale"] == 1  # the place's look
-    places.create_place(book, {"name": "Shed"})  # never approved: places do not hold the book back
+    assert book_progress(store)["step"] == "story"
+    three_scenes(book)
     assert book_progress(store)["label"] == "Characters 0/1 ready"
+    character_look(book, "max")
+    plan = store.current_plan().model_copy(deep=True)
+    for picture in plan.illustrations:
+        picture.places = []
+    store.save_revision("plan", plan)
+    assert book_progress(store)["step"] == "illustrations"  # no picture shows the garden: it is optional
+    plan = plan.model_copy(deep=True)
+    plan.illustrations[0].places = ["garden"]
+    store.save_revision("plan", plan)
+    progress = book_progress(store)
+    assert (progress["step"], progress["label"]) == ("places", "Places & things 0/1 ready")
+    approve_look(book)
+    assert book_progress(store)["step"] == "illustrations"
+    places.update_place(book, "garden", {"description": "A garden at night"})
+    assert book_progress(store)["stale"] == 1  # the place's look
 
 
 # ------------------------------------------------------------------------- pins
@@ -713,7 +724,7 @@ def name_in_beats(book, *beat_ids, extra=()):
 # ------------------------------------------------------------------ I2: the story names it
 
 
-def test_delete_from_story_is_one_story_revision_that_drops_only_that_id_and_changes_no_text(book):
+def test_delete_everywhere_is_one_story_revision_that_drops_only_that_id_and_changes_no_text(book):
     store = book.store
     places.create_place(book, {"name": "Shed", "kind": "place"})
     three_scenes(book)
@@ -721,7 +732,7 @@ def test_delete_from_story_is_one_story_revision_that_drops_only_that_id_and_cha
     before = store.current_story().model_copy(deep=True)
     story_revs, plan_revs = revisions(store, "story"), revisions(store, "plan")
 
-    places.delete_place(book, "garden", from_story=True)
+    places.delete_place(book, "garden", everywhere=True)
 
     assert "garden" not in subject_ids(store.spec)
     assert len(revisions(store, "story")) == len(story_revs) + 1  # exactly one
@@ -733,7 +744,7 @@ def test_delete_from_story_is_one_story_revision_that_drops_only_that_id_and_cha
     assert after.outline == before.outline
 
 
-def test_delete_from_story_is_not_the_default(book):
+def test_delete_everywhere_is_not_the_default(book):
     store = book.store
     three_scenes(book)
     name_in_beats(book, "b1")
@@ -745,27 +756,26 @@ def test_delete_from_story_is_not_the_default(book):
     assert revisions(store, "story") == story_revs
 
 
-def test_delete_from_story_still_refuses_a_picture_or_line_the_author_chose(book):
+def test_delete_everywhere_takes_it_out_of_the_pictures_too(book):
     store = book.store
     three_scenes(book)
     name_in_beats(book, "b1")
-    places.set_item_scenes(book, "garden", ["ill-2"])  # the author ticked it in Use in scenes
+    places.set_item_scenes(book, "garden", ["ill-2"])
     story_revs, plan_revs = revisions(store, "story"), revisions(store, "plan")
-    with pytest.raises(Conflict) as refused:
-        places.delete_place(book, "garden", from_story=True)
-    assert refused.value.code == "in_use"
-    assert refused.value.usages == ["picture ill-2", "beat b1"]
-    assert "garden" in subject_ids(store.spec)
-    assert revisions(store, "story") == story_revs and revisions(store, "plan") == plan_revs
-    assert store.current_story().beats[0].places == ["garden"]  # nothing was dropped
+    descriptions = [i.description for i in store.current_plan().illustrations]
+    places.delete_place(book, "garden", everywhere=True)
+    assert "garden" not in subject_ids(store.spec)
+    assert len(revisions(store, "story")) == len(story_revs) + 1 and len(revisions(store, "plan")) == len(plan_revs) + 1
+    assert all(i.places == [] for i in store.current_plan().illustrations)
+    assert [i.description for i in store.current_plan().illustrations] == descriptions
 
 
-def test_delete_from_story_with_nothing_using_it_just_deletes(book):
-    places.delete_place(book, "garden", from_story=True)
+def test_delete_everywhere_with_nothing_using_it_just_deletes(book):
+    places.delete_place(book, "garden", everywhere=True)
     assert book.store.spec.places == []
 
 
-def test_delete_from_story_is_refused_while_the_story_or_the_pages_are_being_made(book, monkeypatch):
+def test_delete_everywhere_is_refused_while_the_story_or_the_pages_are_being_made(book, monkeypatch):
     three_scenes(book)
     name_in_beats(book, "b1")
     for target in ("story", "plan"):
@@ -773,7 +783,7 @@ def test_delete_from_story_is_refused_while_the_story_or_the_pages_are_being_mad
             book.queue, "snapshot", lambda target=target: {"runs": [{"target": target, "state": "running"}]}
         )
         with pytest.raises(Conflict) as refused:
-            places.delete_place(book, "garden", from_story=True)
+            places.delete_place(book, "garden", everywhere=True)
         assert refused.value.code == "job_running"
     assert book.store.current_story().beats[0].places == ["garden"]
 

@@ -5,6 +5,7 @@
   import FormField from '../../components/FormField.svelte'
   import GenreSelect from '../../components/GenreSelect.svelte'
   import LanguageSelect from '../../components/LanguageSelect.svelte'
+  import PageTextFields from '../../components/PageTextFields.svelte'
   import Select from '../../components/Select.svelte'
   import SaveState from '../../components/SaveState.svelte'
   import StepFooter from '../../components/StepFooter.svelte'
@@ -364,6 +365,15 @@
   <fieldset disabled={readOnly}>
     <legend><h2>Pages and type</h2></legend>
     <div class="grid">
+      {#if saved.format.kind !== 'comic'}
+        <PageTextFields
+          prefix="f"
+          bind:pageText={draft.pageText}
+          bind:picturesEvery={draft.picturesEvery}
+          note="Used when the story is next written and its pages planned."
+          onchange={touched}
+        />
+      {/if}
       <FormField label="Page size" id="f-size" error={err('page_size')}>
         {#snippet children({ id, invalid, describedby })}
           <Select

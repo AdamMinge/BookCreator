@@ -140,4 +140,23 @@ def carry_ids(old: PagePlan | None, new: PagePlan, used_ids: set[str]) -> PagePl
             taken.add(panel_id)
         illustration.id = ill_id
         panel.id, panel.illustration_id = panel_id, ill_id
+    _carry_text_panels(old, plan, taken)
     return plan
+
+
+def _carry_text_panels(old: PagePlan | None, plan: PagePlan, taken: set[str]) -> None:
+    """The panels without a picture: the id of the old panel with the same beats (so the picture
+    it may have had can come back), else one that is in none of `taken`."""
+    in_use = {p.id for page in plan.pages for p in page.panels if p.illustration_id is not None}
+    before = {tuple(p.beat_ids): p.id for page in (old.pages if old else []) for p in page.panels if p.beat_ids}
+    for page in plan.pages:
+        for panel in page.panels:
+            if panel.illustration_id is not None:
+                continue
+            same = before.get(tuple(panel.beat_ids))
+            if same is not None and same not in in_use:
+                panel.id = same
+            elif panel.id in taken or panel.id in in_use:
+                panel.id = fresh_id("panel", taken | in_use)
+            in_use.add(panel.id)
+            taken.add(panel.id)
