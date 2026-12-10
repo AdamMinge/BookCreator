@@ -5,6 +5,7 @@ import threading
 import time
 from pathlib import Path
 
+import anyio
 import pytest
 import yaml
 from fastapi.testclient import TestClient
@@ -202,6 +203,47 @@ def test_events_can_be_filtered_by_book(client):
         hub.publish("b", {"type": "other"})
         hub.publish("a", {"type": "mine"})
         assert ws.receive_json()["type"] == "mine"
+
+
+def test_events_handler_cancelled_while_it_cleans_up_ends_quietly(client):
+    """A client that leaves and a cancel right after it, at every step of the cleanup: the cancel
+    scope must recognise its own cancellation, whatever the handler is waiting for."""
+    scope = {
+        "type": "websocket", "path": "/api/events", "raw_path": b"/api/events", "root_path": "",
+        "scheme": "ws", "query_string": f"token={TOKEN}".encode(), "subprotocols": [],
+        "headers": [(b"host", f"127.0.0.1:{PORT}".encode())], "state": {},
+    }
+
+    async def leave_then_cancel(steps: int) -> bool:
+        messages: asyncio.Queue = asyncio.Queue()
+        messages.put_nowait({"type": "websocket.connect"})
+        accepted = asyncio.Event()
+        cancel = anyio.CancelScope()
+
+        async def send(message):
+            assert message["type"] == "websocket.accept"
+            accepted.set()
+
+        async def serve():
+            with cancel:
+                await client.app(dict(scope), messages.get, send)
+                await anyio.sleep_forever()
+
+        task = asyncio.create_task(serve())
+        await asyncio.wait_for(accepted.wait(), 5)
+        for _ in range(10):  # until the handler waits for the client
+            await asyncio.sleep(0)
+        messages.put_nowait({"type": "websocket.disconnect", "code": 1000})
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        cancel.cancel()
+        await asyncio.wait([task], timeout=5)
+        return task.done() and not task.cancelled() and task.exception() is None
+
+    async def every_step() -> list[int]:
+        return [steps for steps in range(15) if not await leave_then_cancel(steps)]
+
+    assert asyncio.run(every_step()) == []
 
 
 def test_publish_without_subscribers_is_harmless(client):

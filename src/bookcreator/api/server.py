@@ -166,8 +166,11 @@ def create_app(
         finally:
             hub.unsubscribe(subscription)
             for task in tasks:
+                task.add_done_callback(lambda t: t.cancelled() or t.exception())  # seen: the client is gone
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            # Not `gather`: cancelled here, it raises a CancelledError without the message by which
+            # anyio knows its own cancellation, which then escapes the cancel scope.
+            await asyncio.wait(tasks)
 
     index = web_dist / "index.html"
 
