@@ -268,8 +268,8 @@ subscription. The model is `gpt-6-luna`, the low-cost one, unless you enter anot
 ## ✦ Your data
 
 - **Nothing leaves this computer** unless you let OpenAI write a book's text (see
-  [what is sent](#stories-written-by-openai-optional)). Otherwise stories, characters, photos and
-  pictures stay here, and photos are saved without their metadata (EXIF, GPS).
+  [what is sent](#stories-written-by-openai-optional)). Photos and pictures always stay here, and
+  photos are saved without their metadata (EXIF, GPS).
 - **Books are plain folders** in your books folder (default `~/Documents/BookCreator`): YAML, JSON
   and images you can back up, copy or move.
 - **Presets are copied into each book.** Editing a style or format changes no existing book until
