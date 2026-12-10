@@ -3,10 +3,10 @@ import type { Step } from './types'
 
 export const STEPS: { id: Step; label: string }[] = [
   { id: 'settings', label: 'Book settings' },
-  { id: 'characters', label: 'Characters' },
-  { id: 'places', label: 'Places & things' },
   { id: 'story', label: 'Story' },
   { id: 'pages', label: 'Pages' },
+  { id: 'characters', label: 'Characters' },
+  { id: 'places', label: 'Places & things' },
   { id: 'illustrations', label: 'Illustrations' },
   { id: 'layout', label: 'Layout' },
   { id: 'export', label: 'Export' },

@@ -93,18 +93,15 @@ def update_place(
 def delete_place(
     book_id: str,
     place_id: str,
-    from_story: bool = False,
     everywhere: bool = False,
     ctx: AppContext = Depends(get_ctx),
 ) -> dict[str, Any]:
     """Remove it; while a beat, panel or picture uses it, a 409 `in_use` that lists `usages`.
 
-    `?from_story=true` ("Remove it from the story too"): when only story beats name it, they
-    drop it first (one story revision, no text changed); any other use still refuses.
     `?everywhere=true`: it is taken out of the story's beats and of every picture."""
     book = writable_book(ctx, book_id)
     with service_errors():
-        places.delete_place(book, place_id, from_story=from_story, everywhere=everywhere)
+        places.delete_place(book, place_id, everywhere=everywhere)
     return book_payload(book)
 
 

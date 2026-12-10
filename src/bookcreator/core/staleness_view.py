@@ -495,9 +495,8 @@ class StalenessView:
         """Where the book stands: the next unfinished step and a one-line label for it."""
         characters = self.store.spec.characters
         ref_statuses = [self.references_status(c.id) for c in characters]
-        # Places and things are optional, and may be added at any time (even after the pictures):
-        # one without an approved look does not hold the book back here. A picture that uses one
-        # is refused until its look is usable, naming it. Their stale looks count as stale.
+        # A place or thing holds the book back only while a planned picture shows it and it has no
+        # usable look (that picture would be refused); any other is optional.
         place_statuses = [self.references_status(p.id) for p in self.store.spec.places]
         plan = self.plan
         ill_statuses = [self.illustration_status(i.id) for i in plan.illustrations] if plan else []
@@ -506,14 +505,20 @@ class StalenessView:
         chars_ready = sum(s in usable for s in ref_statuses)
         chosen = sum(s in usable for s in ill_statuses)
         stale = sum(s == "stale" for s in ref_statuses + place_statuses + ill_statuses)
+        shown = {p for i in plan.illustrations for p in i.places} if plan else set()
+        needed = [s for p, s in zip(self.store.spec.places, place_statuses, strict=True) if p.id in shown]
+        places_ready = sum(s in usable for s in needed)
 
-        if not characters or chars_ready < len(characters):
-            step, done, total = "characters", chars_ready, len(characters)
-            label = f"Characters {done}/{total} ready" if characters else "Add your characters"
-        elif not self._story_written():
+        if not self._story_written():
             step, done, total, label = "story", 0, 1, "Write the story"
         elif plan is None:
             step, done, total, label = "pages", 0, 1, "Plan the pages"
+        elif chars_ready < len(characters):
+            step, done, total = "characters", chars_ready, len(characters)
+            label = f"Characters {done}/{total} ready"
+        elif places_ready < len(needed):
+            step, done, total = "places", places_ready, len(needed)
+            label = f"Places & things {done}/{total} ready"
         elif chosen < len(ill_statuses):
             step, done, total = "illustrations", chosen, len(ill_statuses)
             label = f"Illustrations {done}/{total} chosen"

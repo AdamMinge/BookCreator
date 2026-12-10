@@ -75,10 +75,10 @@ describe('Sidebar', () => {
     const book = makePayload({ state: { current: { story: 'r1' }, step_approvals: { story: 'r1' } } })
     render(Sidebar, { bookId: 'x', step: 'settings', book })
     const story = screen.getByRole('link', { name: /Story/ })
-    expect(story.querySelector('.icon')).toHaveTextContent('4') // the number stays, it is not replaced by a tick
+    expect(story.querySelector('.icon')).toHaveTextContent('2') // the number stays, it is not replaced by a tick
     expect(story.querySelector('.tick')).not.toBeNull()
     const pages = screen.getByRole('link', { name: /Pages/ })
-    expect(pages.querySelector('.icon')).toHaveTextContent('5')
+    expect(pages.querySelector('.icon')).toHaveTextContent('3')
     expect(pages.querySelector('.tick')).toBeNull()
   })
 

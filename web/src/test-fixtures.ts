@@ -10,6 +10,8 @@ export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
     audience: 'children',
     age_range: [4, 7],
     content_pages: 12,
+    page_text: 'short',
+    pictures_every: 1,
     page_size: 'square-210',
     dedication: '',
     end_text: 'The end',

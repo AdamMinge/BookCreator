@@ -1084,7 +1084,7 @@ For each beat give:
 - `location`: where it happens, in English
 - `time`: day, night, dusk or dawn
 - `cast`: the declared characters visible in the picture, each {{"character_id": <declared id>, "outfit": <that character's outfit id>}}
-- `others`: the names of any other people, animals or creatures in the scene, each always spelled the same ([] if none){places_line}{speaker_rule}
+- `others`: the names of any other people, animals or creatures in the scene, as the narration calls them, each always spelled the same ([] if none){places_line}{speaker_rule}
 
 Answer with this JSON shape, with exactly the beats {json.dumps(chunk)} in this order:
 {{"beats": [{{"id": "{chunk[0]}", "narration": "..."{lines_shape},
@@ -1093,7 +1093,8 @@ Answer with this JSON shape, with exactly the beats {json.dumps(chunk)} in this 
 
 def _animal_rule(spec: BookSpec) -> str:
     """What a real animal may say, when the book has one."""
-    if not any(_real_animal(c) for c in spec.characters):
+    real = [c.name for c in spec.characters if _real_animal(c)]
+    if not real:
         return ""
     if spec.format.kind == "comic":
         return (
@@ -1101,9 +1102,12 @@ def _animal_rule(spec: BookSpec) -> str:
             "written as the book's language writes them; it shows what it feels through its body. "
             "Storybook animals may talk."
         )
+    names = " and ".join(real)
     return (
-        "\nReal animals never speak words, not even in dialogue: they make only their own sounds, written as "
-        "the book's language writes them, and show what they feel through their body. Storybook animals may talk."
+        f"\n{names} cannot talk: a real animal says no words in this book, so no speech is ever {names}'s, and nobody "
+        f'writes that {names} "said", "asked" or "added" something. Real animals make only their own sounds, written '
+        "as the book's language writes them, and answer with what they do: a wagging tail, a tug at a sleeve. "
+        "Storybook animals may talk."
     )
 
 

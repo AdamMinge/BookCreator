@@ -336,14 +336,15 @@ def test_candidate_without_fingerprint_metadata_is_stale(store, tmp_path):
 def test_progress_label(tmp_path, spec):
     s = BookStore.create(tmp_path / "progress", spec)
     try:
-        assert book_progress(s)["step"] == "characters"
-        approve(s, "max")
-        assert book_progress(s)["step"] == "characters"
-        approve(s, "rosa")
         assert book_progress(s)["step"] == "story"
         s.save_revision("story", make_story())
         assert book_progress(s)["step"] == "pages"
         s.save_revision("plan", make_plan())
+        assert book_progress(s)["label"] == "Characters 0/2 ready"
+        approve(s, "max")
+        assert book_progress(s)["step"] == "characters"
+        approve(s, "rosa")
+        assert book_progress(s)["step"] == "illustrations"
         choose(s, "ill-max", tmp_path)
         progress = book_progress(s)
         assert progress["step"] == "illustrations"

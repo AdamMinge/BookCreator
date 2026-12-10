@@ -135,6 +135,16 @@ def test_only_empty_fields_of_the_authors_characters_are_filled(tmp_path):
     }
 
 
+def test_names_are_asked_for_in_the_books_language(tmp_path):
+    asked = {}
+    for language in ("pl", "en"):
+        spec = make_spec(tmp_path)
+        spec.language = language
+        asked[language] = cast._list_prompt(spec, "story", [])
+    assert "its name in Polish" in asked["pl"] and "never the English words" in asked["pl"]
+    assert "its name as the story's own text calls it" in asked["en"] and "English" not in asked["en"]
+
+
 # ------------------------------------------------------------------- in the book
 
 

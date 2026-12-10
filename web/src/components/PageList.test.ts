@@ -50,4 +50,31 @@ describe('PageList', () => {
     show([[]])
     expect(screen.getByRole('list', { name: 'Pages' })).toHaveTextContent('no story parts')
   })
+
+  it('shows the text of each page, and says that a text-only page has no picture', () => {
+    const two = plan([['b1'], ['b2']])
+    two.pages[0].panels[0].narration = 'Max ran.\n“Wait!” he called.'
+    two.pages[0].panels[0].lines = [{ speaker: 'zo', text: 'Here!' }]
+    two.pages[1].template = 'text_only'
+    two.pages[1].panels[0].illustration_id = null
+    two.illustrations.pop()
+    render(PageList, {
+      plan: two,
+      problems: [],
+      characters: [],
+      templates: ['image_above_text', 'text_only'],
+      disabled: false,
+      onedit: vi.fn(),
+      onmove: vi.fn(),
+      ontemplate: vi.fn(),
+      onsplit: vi.fn(),
+      onmerge: vi.fn(),
+    })
+    const [first, second] = screen.getAllByRole('listitem', { name: /^Page \d$/ })
+    expect(first).toHaveTextContent('Max ran. “Wait!” he called.')
+    expect(first).toHaveTextContent('zo: Here!')
+    expect(second).toHaveTextContent('Text only: this page has no picture.')
+    expect(second).not.toHaveTextContent('missing from the plan')
+    expect(screen.getAllByRole('button', { name: 'Text only', pressed: true })).toHaveLength(1)
+  })
 })

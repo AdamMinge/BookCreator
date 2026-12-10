@@ -37,6 +37,21 @@ describe('NewBook', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/book/moon-rabbit'))
   })
 
+  it('asks a picture book how much text a page has and how often a picture, and a comic neither', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) =>
+      path === '/presets' ? presets : { ...prefs, default_page_text: 'long', default_pictures_every: 1 },
+    )
+    vi.mocked(api.post).mockResolvedValue({ book_id: 'x' })
+    render(NewBook)
+    await userEvent.type(await screen.findByLabelText('Title'), 'X')
+    expect(screen.getByRole('combobox', { name: 'Text on a page' })).toHaveTextContent('Long')
+    await choose(document.body, 'Pictures', 'On every second page')
+    await userEvent.click(screen.getByRole('button', { name: 'Create book' }))
+    expect(vi.mocked(api.post).mock.lastCall?.[1]).toMatchObject({ page_text: 'long', pictures_every: 2 })
+    await userEvent.click(screen.getByRole('radio', { name: /A4 comic/ }))
+    expect(screen.queryByRole('combobox', { name: 'Text on a page' })).not.toBeInTheDocument()
+  })
+
   it('language picker lists names and saves the code', async () => {
     vi.mocked(api.post).mockResolvedValue({ book_id: 'kot' })
     render(NewBook)

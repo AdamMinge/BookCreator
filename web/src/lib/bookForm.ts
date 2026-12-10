@@ -12,6 +12,8 @@ export interface BookDraft {
   ageMin: string
   ageMax: string
   contentPages: string
+  pageText: string
+  picturesEvery: string
   dedication: string
   endText: string
   pageSize: string
@@ -45,6 +47,8 @@ export function toDraft(spec: BookSpec): BookDraft {
     ageMin: spec.age_range ? String(spec.age_range[0]) : '',
     ageMax: spec.age_range ? String(spec.age_range[1]) : '',
     contentPages: String(spec.content_pages),
+    pageText: spec.page_text ?? 'short',
+    picturesEvery: String(spec.pictures_every ?? 1),
     dedication: spec.dedication,
     endText: spec.end_text,
     pageSize: spec.page_size,
@@ -129,6 +133,8 @@ export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpe
     spec.age_range = d.ageMin.trim() === '' && d.ageMax.trim() === '' ? null : [num(d.ageMin), num(d.ageMax)]
   }
   if (ok('content_pages')) spec.content_pages = num(d.contentPages)
+  spec.page_text = d.pageText as typeof spec.page_text
+  spec.pictures_every = Number(d.picturesEvery)
   spec.dedication = d.dedication
   spec.end_text = d.endText
   if (ok('page_size')) spec.page_size = d.pageSize
@@ -160,6 +166,8 @@ const SCALAR_SETTINGS = [
   'audience',
   'age_range',
   'content_pages',
+  'page_text',
+  'pictures_every',
   'page_size',
   'dedication',
   'end_text',
@@ -197,6 +205,8 @@ export const DRAFT_ERROR_KEY: Partial<Record<keyof BookDraft, string>> = {
   ageMin: 'age_range',
   ageMax: 'age_range',
   contentPages: 'content_pages',
+  pageText: 'page_text',
+  picturesEvery: 'pictures_every',
   pageSize: 'page_size',
   bodyPt: 'format.typography.body_pt',
   minPt: 'format.typography.min_pt',

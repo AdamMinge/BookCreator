@@ -9,6 +9,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
 
 import { api, ApiError } from '../../lib/api'
 import type { BookPayload, JobRun, StoryDraft, StoryView } from '../../lib/types'
+import { choose } from '../../lib/testing/select'
 import { makePayload, makeSpec } from '../../test-fixtures'
 import Story from './Story.svelte'
 
@@ -519,6 +520,88 @@ function deferred<T>() {
   const promise = new Promise<T>((r) => (resolve = r))
   return { promise, resolve }
 }
+
+describe('Who is in the story', () => {
+  const owl = { ...max, id: 'hoot', name: 'Hoot', kind: 'animal' as const, description: 'A brown owl' }
+  const meadow = { id: 'meadow', name: 'Meadow', kind: 'place' as const, description: 'Tall grass', photos: [] }
+
+  function open(v: StoryView, spec = makeSpec({ characters: [max, owl], places: [meadow] })) {
+    vi.mocked(api.get).mockResolvedValue(v)
+    const onbook = vi.fn()
+    render(Story, { bookId: 'moon-rabbit', book: makePayload({ spec }), runs: [], onbook })
+    return onbook
+  }
+
+  it('adds a main character with a few words before the story, a talking animal too', async () => {
+    const added = makePayload()
+    vi.mocked(api.post).mockReset().mockResolvedValue(added)
+    const onbook = open(view({ draft: null, revision: null }), makeSpec({ characters: [] }))
+    const main = screen.getByRole('region', { name: 'Main characters' })
+    expect(main).toHaveTextContent('optional')
+    await userEvent.type(within(main).getByLabelText('Name'), 'Ruby')
+    await choose(main, 'Kind', 'Animal that talks')
+    await userEvent.type(within(main).getByLabelText('A few words'), 'A golden retriever')
+    await userEvent.click(within(main).getByRole('button', { name: 'Add character' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/characters', {
+      name: 'Ruby',
+      kind: 'animal',
+      animal_body: 'storybook',
+      description: 'A golden retriever',
+    })
+    await waitFor(() => expect(onbook).toHaveBeenCalledWith(added))
+    expect(within(main).getByLabelText('Name')).toHaveValue('')
+  })
+
+  it('adds a main character that was typed but not added before the outline is made', async () => {
+    vi.mocked(api.post).mockReset().mockResolvedValue(makePayload())
+    open(view({ draft: null, revision: null }), makeSpec({ characters: [] }))
+    await userEvent.type(screen.getByLabelText('Name'), 'Wika')
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate outline' }))
+    await waitFor(() =>
+      expect(vi.mocked(api.post).mock.calls.map(([path]) => path)).toEqual(['/books/moon-rabbit/characters', '/books/moon-rabbit/story/outline']),
+    )
+  })
+
+  it('needs no characters: the outline starts without any', async () => {
+    vi.mocked(api.post).mockReset().mockResolvedValue({})
+    open(view({ draft: null, revision: null }), makeSpec({ characters: [] }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Generate outline' }))
+    await waitFor(() => expect(vi.mocked(api.post).mock.calls.map(([path]) => path)).toEqual(['/books/moon-rabbit/story/outline']))
+  })
+
+  it('lists who and what the story has, with the way to each card, and finds them again', async () => {
+    vi.mocked(api.post).mockReset().mockResolvedValue({})
+    open(view({ draft: draft({ found_characters: [owl], found_places: [meadow] }) }))
+    const cast = await screen.findByRole('region', { name: 'Who and what is in the story' })
+    expect(within(cast).getByRole('link', { name: 'Hoot' })).toHaveAttribute('href', '#/book/moon-rabbit/characters?focus=character%2Fhoot')
+    expect(within(cast).getByRole('link', { name: 'Meadow' })).toHaveAttribute('href', '#/book/moon-rabbit/places?focus=place%2Fmeadow')
+    expect(within(cast).getAllByText('From the story')).toHaveLength(2)
+    // the author's own are above, without the one that came from the story
+    const main = screen.getByRole('region', { name: 'Main characters' })
+    expect(main).toHaveTextContent('Max')
+    expect(main).not.toHaveTextContent('Hoot')
+    await userEvent.click(within(cast).getByRole('button', { name: 'Find again' }))
+    expect(api.post).toHaveBeenCalledWith('/books/moon-rabbit/story/cast')
+  })
+
+  it('says when they could not be read out of the story', async () => {
+    open(view({ draft: draft({ cast_not_found: true }) }))
+    expect(await screen.findByText(/could not be read out of this story/)).toBeInTheDocument()
+  })
+
+  it('says that they are being listed', () => {
+    show({ runs: [run('running', { progress: { part: 1, parts: 2, phase: 'cast' } })] })
+    expect(screen.getByRole('status', { name: 'Story progress' })).toHaveTextContent('Listing the characters and places of the story')
+  })
+
+  it('has no separate lines in a picture book written as prose', async () => {
+    const prose = draft()
+    prose.beats[0].lines = []
+    open(view({ draft: prose }))
+    await screen.findByLabelText('Narration, beat 1')
+    expect(screen.queryByRole('button', { name: 'Add a line' })).not.toBeInTheDocument()
+  })
+})
 
 describe('Answers that arrive out of order', () => {
   it('ends with the newest draft when an older load answers first', async () => {

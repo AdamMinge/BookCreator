@@ -1453,12 +1453,12 @@ def test_a_real_animal_makes_only_its_own_sounds_and_a_storybook_animal_may_talk
     llm = ScriptedLLM([beats_reply(ids(1, 4))])
     write_story(spec, outline_with(4, voices={"zo": "talks in long, wise sentences"}), llm)
     assert "wise" not in rows_of(llm.calls[0][1])["zo"]  # an old note for a real animal is ignored
-    assert "Real animals never speak words" in user
+    assert "cannot talk: a real animal says no words" in user
     # a book without a real animal is not told about them
     spec.characters = [c for c in spec.characters if c.id in ("max", "bun")]
     llm = ScriptedLLM([beats_reply(ids(1, 4))])
     write_story(spec, outline_with(4), llm)
-    assert "Real animals never speak words" not in llm.calls[0][1]
+    assert "cannot talk: a real animal says no words" not in llm.calls[0][1]
 
 
 def test_the_arc_labels_stay_in_english_and_turns_are_found_by_their_beat_ids(tmp_path):

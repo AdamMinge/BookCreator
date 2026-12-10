@@ -1,6 +1,6 @@
 <script lang="ts">
   import { TEMPLATE_NAMES } from '../lib/templates'
-  import type { Character, PagePlan, PlanIllustration, PlanProblem } from '../lib/types'
+  import type { Character, PagePlan, PlanIllustration, PlanPanel, PlanProblem } from '../lib/types'
   import Select from './Select.svelte'
 
   const uid = $props.id()
@@ -36,7 +36,8 @@
 
   const NAMES = TEMPLATE_NAMES
 
-  const picture = (id: string) => plan.illustrations.find((i) => i.id === id)
+  const picture = (id: string | null) => plan.illustrations.find((i) => i.id === id)
+  const nameOf = (id: string) => characters.find((c) => c.id === id)?.name ?? id
   const covers = (kind: 'cover' | 'back_cover') => plan.illustrations.filter((i) => i.kind === kind)
   const at = (pageId: string) => problems.filter((p) => p.page_id === pageId)
 
@@ -94,6 +95,15 @@
           {/if}
         </span>
       {/each}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet words(panel: PlanPanel)}
+  {#if panel.narration || panel.lines.length > 0}
+    <div class="words">
+      {#if panel.narration}<p>{panel.narration}</p>{/if}
+      {#each panel.lines as line, i (i)}<p><strong>{nameOf(line.speaker)}:</strong> {line.text}</p>{/each}
     </div>
   {/if}
 {/snippet}
@@ -175,6 +185,7 @@
         {#each page.panels as panel, k (panel.id)}
           {@const ill = picture(panel.illustration_id)}
           {@const where = page.panels.length > 1 ? `page ${n} panel ${k + 1}` : `page ${n}`}
+          {@render words(panel)}
           {#if ill}
             <div class="panel">
               <textarea
@@ -187,6 +198,8 @@
               ></textarea>
               {@render cast(ill, where)}
             </div>
+          {:else if panel.illustration_id === null}
+            <p class="muted">Text only: this page has no picture. Choose another template above to give it one.</p>
           {:else}
             <p class="muted">The picture for this panel is missing from the plan.</p>
           {/if}
@@ -292,6 +305,17 @@
   .panel {
     display: grid;
     gap: 0.5rem;
+  }
+  .words {
+    display: grid;
+    gap: 0.35rem;
+    max-width: 46rem;
+    padding-left: 0.8rem;
+    border-left: 3px solid var(--border);
+  }
+  .words p {
+    margin: 0;
+    white-space: pre-line;
   }
   .cast {
     display: flex;

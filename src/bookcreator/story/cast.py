@@ -29,6 +29,7 @@ from bookcreator.story.planner import (
     _nobody,
     _obj,
     ask_json,
+    checks_language,
 )
 from bookcreator.text.base import TextBackend, TextError
 
@@ -106,6 +107,12 @@ def _known_block(spec: BookSpec) -> str:
 def _list_prompt(spec: BookSpec, story: str, named: list[str]) -> str:
     known = _known_block(spec)
     hint = f"The writer also named: {', '.join(named)}." if named else ""
+    naming = "as the story's own text calls it, in its basic form, with a capital letter"
+    if checks_language(spec):  # the notes of a beat are in English, its text is not
+        naming = (
+            f"in {_language_name(spec)}, {naming} (never the English words of the notes in brackets or after "
+            '"In the picture")'
+        )
     return f"""\
 {story}
 
@@ -116,7 +123,7 @@ List who and what the pictures of this story must draw the same way again and ag
 passers-by, nobody who is only mentioned. {hint}
 - `places`: places where {MIN_BEATS} beats or more happen (one entry for a place, not one for each corner of it), and things \
 that matter to the story and are seen in {MIN_BEATS} beats or more (a lost lamp, a red bike). Not furniture, weather, food or clothes.
-Give each its name as the story says it, in its basic form, and the ids of every beat where it is seen.
+Give each its name {naming}, and the ids of every beat where it is seen.
 Someone called by two names is one entry. Leave out whatever is not important: a short list is better.
 
 Answer with this JSON shape:

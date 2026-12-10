@@ -1,4 +1,6 @@
-import type { BookPayload } from './types'
+import { api } from './api'
+import { isLive, runsFor } from './stepRuns'
+import type { BookPayload, CandidateList, JobRun } from './types'
 
 // The subjects of a book, found by id, for the cards that work on any of them: the characters, and
 // the places and things, which share one id space.
@@ -40,46 +42,46 @@ export const isApproved = (status: string | undefined) => status === 'fresh' || 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /**
- * Why a subject cannot be removed, in plain words, and what to do about it. `usages` are what the
- * server lists ("picture ill-2", "panel pn1", "beat b3"); a picture is changed by taking the subject
- * out of it. A character in a story beat can only be taken out by writing the story again; a place or
- * thing the story names can be taken out of the beats by the removal itself (`canRemoveFromStory`).
+ * Where a subject is used, in plain words, and what removing it everywhere does. `usages` are what
+ * the server lists ("picture ill-2", "panel pn1", "beat b3"). A character who speaks in a panel
+ * cannot go before someone else has those lines (`speaks`). Null when no kind of use is known.
  */
-/** True when the only thing that holds a place or thing in the book is the story's beats: the server then
- *  takes it out of them too when asked (`?from_story=true`), and no word of the story changes. */
-export const canRemoveFromStory = (type: SubjectType, usages: string[]): boolean =>
-  type === 'place' && usages.length > 0 && usages.every((u) => u.startsWith('beat '))
-
-export function inUseNote(name: string, type: SubjectType, usages: string[]): string | null {
+export function inUseNote(name: string, usages: string[]): { text: string; speaks: boolean } | null {
   const kind = (word: string) => usages.filter((u) => u.startsWith(`${word} `)).length
   const pictures = kind('picture')
   const panels = kind('panel')
   const beats = kind('beat')
   const where = [
     ...(pictures > 0 ? [count(pictures, 'picture', 'pictures')] : []),
-    ...(panels > 0 ? [`${count(panels, 'comic panel', 'comic panels')} where ${name} speaks`] : []),
-    ...(beats > 0 ? [count(beats, 'story beat', 'story beats')] : []),
+    ...(panels > 0 ? [`${count(panels, 'panel', 'panels')} where ${name} speaks`] : []),
+    ...(beats > 0 ? [count(beats, 'part of the story', 'parts of the story')] : []),
   ]
-  if (where.length === 0) return null // not a kind of use this knows: the server's own words say it
+  if (where.length === 0) return null
   const list = where.length === 1 ? where[0] : `${where.slice(0, -1).join(', ')} and ${where[where.length - 1]}`
-  const fixes = [
-    ...(pictures > 0
-      ? [type === 'place' ? 'Untick it under Use in scenes above.' : 'Take it out of those pictures in Illustrations.']
-      : []),
-    ...(panels > 0 ? ['Change who speaks in Pages.'] : []),
-    ...(beats > 0 && type === 'character'
-      ? [`A story beat names it, and only the story can change that. Write the story again in Story, without ${name}.`]
-      : []),
-  ]
-  if (canRemoveFromStory(type, usages)) {
-    return (
-      `${name} is in ${list}, so it cannot be removed yet. The story names it, and the Story step has no way to take it out. ` +
-      `You can do that here. No words of the story change: only the mention of ${name} goes.`
-    )
+  if (panels > 0) {
+    return { text: `${name} is in ${list}. Give those lines to someone else in Story, or take them out, then remove ${name}.`, speaks: true }
   }
-  const story =
-    beats > 0 && type === 'place'
-      ? ` The story names it too. Once nothing else uses it, you can take it out of the story here.`
-      : ''
-  return `${name} is in ${list}, so it cannot be removed yet. ${fixes.join(' ')}${story} Then remove it.`
+  return {
+    text:
+      `${name} is in ${list}. You can take ${name} out of all of them here. The words of the story do not change, ` +
+      `so read them once more. Pictures already made with ${name} go out of date.`,
+    speaks: false,
+  }
+}
+
+/**
+ * Start making versions of the look of every character (or place and thing) that has none yet and
+ * none on the way. They are queued one after another; nothing is chosen. Returns how many were started.
+ */
+export async function makeMissingLooks(book: BookPayload, type: SubjectType, runs: JobRun[]): Promise<number> {
+  let started = 0
+  for (const subject of allSubjects(book)) {
+    if (subject.type !== type || isApproved(lookStatus(book, subject.id)) || isLive(runsFor(runs, subjectRunTarget(subject)))) continue
+    const target = encodeURIComponent(`design/${subject.id}`)
+    const made = await api.get<CandidateList>(`/books/${encodeURIComponent(book.spec.id)}/candidates?target=${target}`)
+    if (made.candidates.length > 0) continue
+    await api.post(`${subjectPath(book.spec.id, subject)}/designs`, {})
+    started += 1
+  }
+  return started
 }

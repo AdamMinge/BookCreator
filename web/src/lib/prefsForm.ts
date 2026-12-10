@@ -31,6 +31,8 @@ export const FIELDS: PrefField[] = [
   { key: 'default_language', kind: 'text', required: true, message: 'Choose a language.' },
   { key: 'default_audience', kind: 'text' },
   { key: 'default_content_pages', kind: 'int' },
+  { key: 'default_page_text', kind: 'text', required: true },
+  { key: 'default_pictures_every', kind: 'int' },
   { key: 'books_dir', kind: 'text', required: true, message: 'Choose a folder for new books.' },
   { key: 'cache_dir', kind: 'text', required: true, message: 'Choose a folder for the cache.' },
 ]

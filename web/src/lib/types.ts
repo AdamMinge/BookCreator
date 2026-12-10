@@ -1,6 +1,6 @@
 // The parts of the API's answers the UI reads. The server owns the full shapes.
 
-export type Step = 'settings' | 'characters' | 'places' | 'story' | 'pages' | 'illustrations' | 'layout' | 'export'
+export type Step = 'settings' | 'story' | 'pages' | 'characters' | 'places' | 'illustrations' | 'layout' | 'export'
 export type ItemStatus = 'missing' | 'fresh' | 'stale' | 'accepted'
 
 export interface Typography {
@@ -153,6 +153,9 @@ export interface StoryInputs {
   genre: string
 }
 
+/** How much text a picture-book page has. */
+export type PageText = 'short' | 'medium' | 'long'
+
 export interface BookSpec {
   schema_version: 1
   id: string
@@ -161,6 +164,9 @@ export interface BookSpec {
   audience: string
   age_range: [number, number] | null
   content_pages: number
+  /** Picture books only: how much text a page has, and a picture on every page (1), every 2nd or every 3rd. */
+  page_text: PageText
+  pictures_every: number
   page_size: string
   dedication: string
   end_text: string
@@ -180,6 +186,8 @@ export interface SettingsPatch {
   audience?: string
   age_range?: [number, number] | null
   content_pages?: number
+  page_text?: PageText
+  pictures_every?: number
   page_size?: string
   dedication?: string
   end_text?: string
@@ -314,11 +322,12 @@ export interface JobRun {
   /** Bumped on every change; a higher one is newer news. */
   seq?: number
   /** A text run written in parts (the story): the part it is on, and how many there are; with
-   * `phase: 'language'` once the story is written and its language is being checked. A run on
+   * `phase: 'language'` once the story is written and its language is being checked, and
+   * `phase: 'cast'` while its characters and places are being read out of it. A run on
    * the local story model adds the words of the answer written so far. While a run (a story or a
    * picture run) waits for the graphics card, `waiting` says what holds it: the pictures or a
    * story, of any book. */
-  progress?: { part?: number; parts?: number; phase?: 'language'; words?: number; waiting?: CardHolder } | null
+  progress?: { part?: number; parts?: number; phase?: 'language' | 'cast'; words?: number; waiting?: CardHolder } | null
 }
 
 /** What holds the graphics card: a picture run, or a story model's run. */
@@ -448,6 +457,11 @@ export interface StoryDraft {
   suggested_characters: Character[]
   /** Parts of the story the language check could not check; missing in older drafts. */
   unchecked_language_parts?: number
+  /** The cards the app made from the story, as it made them; missing in older drafts. */
+  found_characters?: Character[]
+  found_places?: Place[]
+  /** The characters and places could not be read out of the story. */
+  cast_not_found?: boolean
 }
 
 /** `GET /api/books/{id}/story`; every change answers with the same shape. */
@@ -488,7 +502,8 @@ export interface PlanBubble {
 export interface PlanPanel {
   id: string
   beat_ids: string[]
-  illustration_id: string
+  /** null on a text-only page, which has no picture. */
+  illustration_id: string | null
   narration: string
   lines: StoryLine[]
   bubbles?: PlanBubble[]

@@ -167,13 +167,21 @@
     }
   }
 
-  // A character a picture, a speaker line or a story beat uses is not removed: say where, and what to do.
+  // A character the story or a picture uses is not removed at once: say where it is, and offer to
+  // take it out everywhere.
   let problem = $state<string | null>(null)
-  async function remove(): Promise<void> {
+  let offerEverywhere = $state(false)
+  async function remove(everywhere = false): Promise<void> {
     problem = null
-    if (await send(() => api.del<BookPayload>(mine))) return
+    offerEverywhere = false
+    if (await send(() => api.del<BookPayload>(everywhere ? `${mine}?everywhere=true` : mine))) return
     const why = saves.lastFailure
-    if (why instanceof ApiError && why.code === 'in_use') problem = inUseNote(character.name, 'character', why.usages ?? []) ?? why.message
+    if (!(why instanceof ApiError)) return
+    if (why.code === 'in_use') {
+      const note = inUseNote(character.name, why.usages ?? [])
+      problem = note?.text ?? why.message
+      offerEverywhere = note !== null && !note.speaks
+    } else if (everywhere) problem = why.message
   }
 
   const uid = $derived(`char-${character.id}`)
@@ -196,9 +204,10 @@
   onremovephoto={removePhoto}
   canExport={status === 'fresh' || status === 'accepted' || status === 'stale'}
   onexport={exportPackage}
-  onremove={remove}
+  onremove={() => remove()}
   note={message}
   {problem}
+  problemAction={offerEverywhere ? { label: `Take ${character.name} out everywhere`, onclick: () => remove(true) } : null}
 >
   {#snippet fields()}
     <div class="fields">
