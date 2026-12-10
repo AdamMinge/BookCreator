@@ -113,7 +113,7 @@
     <label class="btn" class:disabled={readOnly} for="import-character">Import…</label>
   </div>
 
-  {#if noModel}<StoryModelMissing actions="Write from description" />{/if}
+  {#if noModel}<StoryModelMissing actions="Write from description" writer={book.spec.generation.story_writer} />{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if message}<div class="banner" role="status">{message}</div>{/if}
 

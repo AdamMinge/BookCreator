@@ -19,7 +19,9 @@ export interface BookDraft {
   bodyPt: string
   minPt: string
   lineHeight: string
-  /** The book's own story model; empty: the one chosen in Settings. */
+  /** Who writes the text: 'local' or 'openai'. */
+  storyWriter: string
+  /** The book's own local story model; empty: the one chosen in Settings. */
   textModel: string
   localEngine: string
   localQuality: string
@@ -50,6 +52,7 @@ export function toDraft(spec: BookSpec): BookDraft {
     bodyPt: String(t.body_pt),
     minPt: String(t.min_pt),
     lineHeight: String(t.line_height),
+    storyWriter: g.story_writer ?? 'local',
     textModel: g.text_model ?? '',
     localEngine: g.local_engine,
     localQuality: g.local_quality ?? 'balanced',
@@ -137,7 +140,7 @@ export function buildSpec(base: BookSpec, d: BookDraft, errors: Errors): BookSpe
   if (ok('format.typography.line_height')) t.line_height = num(d.lineHeight)
 
   const g = spec.generation
-  // stories and pictures are always made on this computer: the providers are never changed here
+  g.story_writer = d.storyWriter as typeof g.story_writer
   g.text_model = d.textModel.trim() || null
   g.local_engine = d.localEngine
   g.local_quality = d.localQuality as typeof g.local_quality
@@ -198,6 +201,7 @@ export const DRAFT_ERROR_KEY: Partial<Record<keyof BookDraft, string>> = {
   bodyPt: 'format.typography.body_pt',
   minPt: 'format.typography.min_pt',
   lineHeight: 'format.typography.line_height',
+  storyWriter: 'generation.story_writer',
   textModel: 'generation.text_model',
   designVersions: 'generation.design_versions',
   illustrationVersions: 'generation.illustration_versions',

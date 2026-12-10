@@ -409,6 +409,16 @@ describe('AI for this book, local only', () => {
     expect(vi.mocked(api.put).mock.calls.at(-1)![1]).toEqual({ generation: { text_model: 'qwen3.5:9b' } })
   })
 
+  it('lets OpenAI write this book, and then has no local story model to choose', async () => {
+    vi.mocked(api.put).mockImplementation(async () => makePayload())
+    show()
+    expect(screen.getByRole('combobox', { name: 'Text is written by' })).toHaveTextContent('This computer')
+    await choose(document.body, 'Text is written by', /^OpenAI/)
+    expect(screen.queryByRole('combobox', { name: 'Story model' })).not.toBeInTheDocument()
+    await waitFor(() => expect(api.put).toHaveBeenCalled(), { timeout: 3000 })
+    expect(vi.mocked(api.put).mock.calls.at(-1)![1]).toEqual({ generation: { story_writer: 'openai' } })
+  })
+
   it('still shows the book’s own story model when the engine cannot be read', async () => {
     vi.mocked(api.get).mockRejectedValue(new Error('down'))
     const payload = makePayload()

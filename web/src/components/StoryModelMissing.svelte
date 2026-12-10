@@ -5,19 +5,27 @@
 
 <script lang="ts">
   import { navigate } from '../lib/stores'
+  import type { StoryWriter } from '../lib/types'
 
   /** What cannot be used until then, in words: "Plan pages", "Generate outline and Write story". */
-  let { actions }: { actions: string } = $props()
+  let { actions, writer = 'local' }: { actions: string; writer?: StoryWriter } = $props()
+  const todo = $derived(
+    writer === 'openai' ? 'Add your OpenAI API key in Settings.' : 'Install the local AI engine and a story model in Settings.',
+  )
 </script>
 
-<!-- The book's text is written by the local AI engine's story model, and it is not installed. -->
+<!-- Who writes the book's text is not ready: the local story model is not installed, or OpenAI has no key. -->
 <div class="banner warning setup">
   <p id={STORY_MODEL_MISSING}>
-    Install the local AI engine and a story model in Settings. Until then, {actions} cannot be used.
+    {todo} Until then, {actions} cannot be used.
   </p>
-  <button type="button" class="btn" onclick={() => navigate({ name: 'settings', section: 'local-ai' })}>
-    Open Local AI engine settings
-  </button>
+  {#if writer === 'openai'}
+    <button type="button" class="btn" onclick={() => navigate({ name: 'settings', section: 'stories' })}>Add the key in Settings</button>
+  {:else}
+    <button type="button" class="btn" onclick={() => navigate({ name: 'settings', section: 'local-ai' })}>
+      Open Local AI engine settings
+    </button>
+  {/if}
 </div>
 
 <style>

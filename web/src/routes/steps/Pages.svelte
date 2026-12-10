@@ -232,7 +232,7 @@
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={$planError ?? $countError} />{/snippet}
   </StepHeader>
 
-  {#if noModel}<StoryModelMissing actions="Plan pages" />{/if}
+  {#if noModel}<StoryModelMissing actions="Plan pages" writer={book.spec.generation.story_writer} />{/if}
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if view && view.out_of_date_pages.length > 0}

@@ -9,6 +9,11 @@ export const LOCAL_QUALITIES = [
   { id: 'custom', label: 'Custom (advanced)' },
 ]
 
+export const STORY_WRITERS = [
+  { id: 'local', label: 'This computer (free, private)' },
+  { id: 'openai', label: 'OpenAI (paid, online)' },
+]
+
 export const FONTS = [
   { id: 'serif', label: 'Serif' },
   { id: 'sans', label: 'Sans serif' },

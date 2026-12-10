@@ -32,8 +32,9 @@ export interface StyleSnapshot {
 }
 
 export interface GenerationSettings {
-  /** Always "local": stories and pictures are made on this computer. */
+  /** Always "local" (from older versions); `story_writer` says who writes the text. */
   text_provider: 'local'
+  story_writer: StoryWriter
   /** The book's own story model (an engine model id); null: the one chosen in Settings. */
   text_model: string | null
   image_provider: 'local'
@@ -46,6 +47,16 @@ export interface GenerationSettings {
   illustration_versions: number
   pilot_count: number
   max_requests_per_run: number
+}
+
+/** Who writes a book's text: the story model on this computer, or OpenAI. */
+export type StoryWriter = 'local' | 'openai'
+
+/** The OpenAI key as the server describes it; the key itself is never sent. */
+export interface OpenAIKeyStatus {
+  saved: boolean
+  where: 'keyring' | 'session' | null
+  hint: string
 }
 
 export type LocalQuality = 'fast' | 'balanced' | 'best' | 'custom'
