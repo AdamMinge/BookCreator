@@ -1,6 +1,9 @@
 """Shared test setup."""
 
+import keyring
 import pytest
+from keyring.backend import KeyringBackend
+from keyring.errors import KeyringLocked, PasswordDeleteError
 
 from bookcreator.engine.runtime import LocalEngine
 
@@ -12,6 +15,43 @@ def _no_system_ollama(monkeypatch):
     ready, which would otherwise ask that Ollama, and could check pictures on the real GPU.)"""
     monkeypatch.setitem(LocalEngine.__init__.__kwdefaults__, "system_url", None)
 
+
+class MemoryKeyring(KeyringBackend):
+    """The system keyring of a test: a dict. With `refuses`, every call fails as a locked one does."""
+
+    priority = 1  # type: ignore[assignment]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.kept: dict[tuple[str, str], str] = {}
+        self.refuses = False
+
+    def _check(self) -> None:
+        if self.refuses:
+            raise KeyringLocked("the keyring is locked")
+
+    def get_password(self, service, username):
+        self._check()
+        return self.kept.get((service, username))
+
+    def set_password(self, service, username, password):
+        self._check()
+        self.kept[(service, username)] = password
+
+    def delete_password(self, service, username):
+        self._check()
+        if self.kept.pop((service, username), None) is None:
+            raise PasswordDeleteError("not found")
+
+
+@pytest.fixture(autouse=True)
+def system_keyring():
+    """A test never reads or changes this computer's real keyring."""
+    before = keyring.get_keyring()
+    fake = MemoryKeyring()
+    keyring.set_keyring(fake)
+    yield fake
+    keyring.set_keyring(before)
 
 
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")

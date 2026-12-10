@@ -23,6 +23,7 @@ from bookcreator.engine.runtime import LocalEngine
 from bookcreator.images.local_setup import ModelDownload
 from bookcreator.jobs.queue import FINISH_TIMEOUT
 from bookcreator.settings.library import Library
+from bookcreator.settings.openai_key import OpenAIKey
 from bookcreator.settings.prefs import MODELS_DIR, Preferences, default_config_dir, load_prefs
 from bookcreator.text.factory import make_text_backend
 
@@ -83,6 +84,8 @@ class AppContext:
     # False when `text_factory` writes a "local" book's text without the engine (the e2e server's
     # fake writer): the Story step then does not ask for the engine and a story model.
     local_text_needs_engine: bool = True
+    # The author's OpenAI key, for books whose text OpenAI writes (kept in the system keyring).
+    openai_key: OpenAIKey = field(default_factory=OpenAIKey)
 
     def __post_init__(self) -> None:
         if self.text_factory is None:
@@ -221,5 +224,6 @@ def use_fake_providers(ctx: AppContext) -> AppContext:
     ctx.engine = FakeLocalEngine(publish=lambda event: ctx.publish(None, event))  # type: ignore[assignment]
     checker = fake_checker()  # one for the session: it counts the tries of each picture
     ctx.checker_factory = lambda: checker
+    ctx.openai_key = OpenAIKey(memory_only=True)  # never the author's real key
     ctx.fake_providers = True
     return ctx
