@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import threading
 
 import pytest
@@ -39,7 +40,25 @@ NEW_BOOK = {
 COMIC_BOOK = {**NEW_BOOK, "title": "My Comic", "format_id": "a4-comic", "content_pages": 2}
 
 
-class GatedLLM(ScriptedLLM):
+def cast_answer(user):
+    """The answer to the last part of a story run, which reads who and what matters out of the
+    story: nobody new here (`tests/test_story_cast.py` is about it). None for any other request."""
+    if "List who and what the pictures of this story" in user:
+        return json.dumps({"characters": [], "places": []})
+    if "Describe these for the illustrator" in user:
+        ids = re.findall(r"^- `([^`]+)`: ", user, re.M)
+        return json.dumps({"cards": {i: {"looks": "A child with short hair"} for i in ids}})
+    return None
+
+
+class WriterLLM(ScriptedLLM):
+    """`ScriptedLLM`, but the requests about who is in the story are answered without a script."""
+
+    def complete(self, system, user):
+        return cast_answer(user) or super().complete(system, user)
+
+
+class GatedLLM(WriterLLM):
     """Answers like ScriptedLLM, but only after the test opens the gate."""
 
     def __init__(self, replies):
@@ -55,7 +74,7 @@ class GatedLLM(ScriptedLLM):
 
 @pytest.fixture
 def llm():
-    return ScriptedLLM([])
+    return WriterLLM([])
 
 
 @pytest.fixture
@@ -65,6 +84,7 @@ def ctx(tmp_path, llm):
         text_provider="anthropic",
         books_dir=str(tmp_path / "books"),
         cache_dir=str(tmp_path / "cache"),
+        default_page_text="short",
     )
     ctx = AppContext(
         config_dir=config, prefs=prefs, library=Library(config), presets_dir=config / "presets"
@@ -192,7 +212,6 @@ def story_reply(narration="N", extra=None):
         {
             "id": f"b{i}",
             "narration": f"{narration}{i}{PAD}",
-            "lines": [{"speaker": "max", "text": "hello"}],
             "action": "a boy walks",
             "location": "moon",
             "cast": [{"character_id": "max"}],
@@ -233,7 +252,7 @@ def test_outline_and_story_are_jobs_that_land_as_new_revisions(client, ctx, llm,
     assert client.get(url(book_id, "story")).json()["draft"] is None
     assert client.post(url(book_id, "story/write")).status_code == 409  # no outline yet
 
-    llm.replies += [OUTLINE_REPLY, story_reply(extra={"new_characters": [{"id": "pip", "name": "Pip", "kind": "animal", "description": "a mouse"}]})]
+    llm.replies += [OUTLINE_REPLY, story_reply()]
     started = client.post(url(book_id, "story/outline"))
     assert started.status_code == 200, started.text
     wait(ctx, book_id)
@@ -248,7 +267,6 @@ def test_outline_and_story_are_jobs_that_land_as_new_revisions(client, ctx, llm,
     wait(ctx, book_id)
     written = client.get(url(book_id, "story")).json()
     assert [b["narration"] for b in written["draft"]["beats"]] == [f"N{i}{PAD}" for i in (1, 2, 3)]
-    assert [c["id"] for c in written["suggested_characters"]] == ["pip"]
     assert len(written["revisions"]) == 2  # the outline-only draft is kept
     assert written["book"]["state"]["current"]["story"] == written["revision"]
 
@@ -755,7 +773,7 @@ def test_a_written_story_reaches_the_page_text(client, ctx, llm, book_id):
     client.post(url(book_id, "story/write"))
     wait(ctx, book_id)
     assert [text[0] for text in panel_texts(client, book_id)] == [f"Fresh {i}{PAD}" for i in (1, 2, 3)]
-    assert [text[1] for text in panel_texts(client, book_id)] == [["hello"]] * 3
+    assert [text[1] for text in panel_texts(client, book_id)] == [[]] * 3  # the old pages' lines went with the old story
     assert len(store.list_revisions("plan")) == 2
 
 
@@ -840,6 +858,8 @@ class PartsLLM(ScriptedLLM):
         self.ctx, self.book_id, self.progress = ctx, book_id, []
 
     def complete(self, system, user):
+        if answer := cast_answer(user):
+            return answer
         self.calls.append((system, user))
         runs = self.ctx.open_books[self.book_id].queue.snapshot()["runs"]
         self.progress.append(next((r["progress"] for r in runs if r["target"] == "story" and r["state"] == "running"), None))
@@ -861,7 +881,7 @@ def test_the_story_run_reports_the_part_it_is_writing(client, ctx, book_id):
     assert parts.progress == [{"part": 1, "parts": 2}, {"part": 2, "parts": 2}]
     assert len(parts.calls) == 2
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
-    assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2}
+    assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2, "phase": "cast"}
     assert len(client.get(url(book_id, "story")).json()["draft"]["beats"]) == 6
     # an outline run does not report parts
     ctx.text_factory = lambda spec: ScriptedLLM([OUTLINE_REPLY])
@@ -946,7 +966,7 @@ def test_a_non_english_story_is_checked_for_language_after_it_is_written(client,
     ]
     assert "Polish (pl)" in parts.calls[2][1]
     run = next(r for r in client.get(url(book_id, "jobs")).json()["runs"] if r["run_id"] == started["run_id"])
-    assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2, "phase": "language"}
+    assert run["state"] == "complete" and run["progress"] == {"part": 2, "parts": 2, "phase": "cast"}
     story = client.get(url(book_id, "story")).json()["draft"]
     assert len(story["beats"]) == 6 and all(b["narration"] == " ".join(["słowo"] * 20) for b in story["beats"])
     assert story["unchecked_language_parts"] == 0

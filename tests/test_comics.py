@@ -39,9 +39,11 @@ from bookcreator.render.html import render_html
 from bookcreator.settings.library import Library
 from bookcreator.settings.prefs import Preferences
 from bookcreator.story.planner import default_bubbles, panel_text
+from bookcreator.testing.looks import approve_looks
 
 POLISH = "Zażółć gęślą jaźń"
 MM = 72 / 25.4
+
 TOKEN = "t0ken-for-tests"
 PORT = 5555
 BASE = f"http://127.0.0.1:{PORT}"
@@ -918,19 +920,8 @@ def drive_comic(http, wait, pages=2):
         )
     )["book_id"]
     base = f"{api}/books/{book_id}"
-    for name in ("Max", "Zo"):
-        char_id = ok(http.post(f"{base}/characters", json={"name": name, "description": "a child"}))["character_id"]
-        ok(http.post(f"{base}/characters/{char_id}/designs"))
-        wait()
-        design = ok(http.get(f"{base}/candidates", params={"target": f"design/{char_id}"}))["candidates"][0]["id"]
-        ok(http.post(f"{base}/select", json={"target": f"design/{char_id}", "candidate_id": design}))
-        ok(http.post(f"{base}/characters/{char_id}/views", json={"canonical_candidate_id": design}))
-        wait()
-        for role in ("face", "body", "three_quarter"):
-            target = f"view/{char_id}/{role}"
-            view = ok(http.get(f"{base}/candidates", params={"target": target}))["candidates"][0]["id"]
-            ok(http.post(f"{base}/select", json={"target": target, "candidate_id": view}))
-        ok(http.post(f"{base}/characters/{char_id}/approve"))
+    for name in ("Max", "Zo"):  # the main characters: a name and a few words, no pictures yet
+        ok(http.post(f"{base}/characters", json={"name": name, "description": "a child"}))
     ok(http.put(f"{base}/story-inputs", json={"premise": "Two friends find a kite", "tone": "warm", "themes": [], "must_include": [], "avoid": []}))
     ok(http.post(f"{base}/story/outline"))
     wait()
@@ -941,6 +932,9 @@ def drive_comic(http, wait, pages=2):
     wait()
     plan = ok(http.post(f"{base}/plan/approve"))
     assert plan["problems"] == [] and len(plan["plan"]["pages"]) == pages
+    spec = approve_looks(http, wait, ok, base)
+    assert [c["name"] for c in spec["characters"]] == ["Max", "Zo", "Hoot"]  # the owl is from the story
+    assert [p["name"] for p in spec["places"]] == ["Sunny Meadow"]
     ids = [i["id"] for i in ok(http.get(f"{base}/illustrations"))["illustrations"]]
     estimate = ok(http.post(f"{base}/illustrations/estimate", json={"scope": "ids", "ids": ids, "versions": 1}))
     ok(

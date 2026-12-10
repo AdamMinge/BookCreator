@@ -25,11 +25,24 @@ TemplateId = Literal[
     "image_beside_text",
     "full_page_caption",
     "spread",
+    "half_image_text",
+    "small_image_text",
+    "text_only",
     "comic_1",
     "comic_2",
     "comic_3",
     "comic_4",
 ]
+
+# The templates for pages with more text: any picture book may use them, whatever its format
+# lists (`BookSpec.templates`), since the book's own text settings decide when they are needed.
+TEXT_TEMPLATES: tuple[TemplateId, ...] = ("half_image_text", "small_image_text", "text_only")
+TEXT_ONLY: TemplateId = "text_only"  # the one template without a picture
+
+# How much text a picture-book page has, and how often a page has a picture (every page, every
+# second, every third). A comic has neither: its panels decide.
+PageText = Literal["short", "medium", "long"]
+PicturesEvery = Literal[1, 2, 3]
 
 
 class _Model(BaseModel):
@@ -231,6 +244,9 @@ class BookSpec(_Model):
     audience: str = ""
     age_range: tuple[int, int] | None = None
     content_pages: PositiveInt = 12
+    # A book saved before these existed has a few sentences under a picture on every page.
+    page_text: PageText = "short"
+    pictures_every: PicturesEvery = 1
     page_size: str
     dedication: str = ""
     end_text: str = ""
@@ -241,6 +257,14 @@ class BookSpec(_Model):
     style: StylePreset
     format: FormatPreset
     generation: GenerationSettings
+
+    @property
+    def templates(self) -> list[TemplateId]:
+        """The templates a page of this book may have: the format's, and in a picture book those
+        for more text (`TEXT_TEMPLATES`)."""
+        if self.format.kind == "comic":
+            return list(self.format.templates)
+        return list(dict.fromkeys([*self.format.templates, *TEXT_TEMPLATES]))
 
     @model_validator(mode="after")
     def _consistent(self) -> BookSpec:
@@ -317,6 +341,12 @@ class StoryDraft(_Model):
     # Parts of the story the language pass could not check (its request failed, or no answer was
     # usable): their text is as the model first wrote it. The Story step says so.
     unchecked_language_parts: int = Field(default=0, ge=0)
+    # The cards the app made from the story (`story.cast`), as it made them: a card that still
+    # reads so was not touched by the author, and may go when a new story no longer needs it.
+    found_characters: list[Character] = Field(default_factory=list)
+    found_places: list[Place] = Field(default_factory=list)
+    # The app could not read who and what matters out of this story; the Story step says so.
+    cast_not_found: bool = False
 
 
 # ------------------------------------------------------------------- page plan
@@ -352,7 +382,7 @@ class Bubble(_Model):
 class Panel(_Model):
     id: Id
     beat_ids: list[Id]
-    illustration_id: Id
+    illustration_id: Id | None  # None on a page without a picture (`TEXT_ONLY`), and only there
     narration: str = ""
     lines: list[Line] = Field(default_factory=list)
     bubbles: list[Bubble] = Field(default_factory=list)

@@ -36,6 +36,11 @@ _COMIC_FILLER = [
 ]
 
 
+# Who and what the fake story brings in that the author did not declare.
+FAKE_OWL = "Hoot"
+FAKE_MEADOW = "Sunny Meadow"
+
+
 class FakeStoryLLM:
     """A text backend that writes a small, valid story from what the prompts say."""
 
@@ -48,6 +53,12 @@ class FakeStoryLLM:
             return self._outline(user)
         if "of the story script for this book" in user:
             return self._story(user)
+        if "Make one page of this picture book longer" in user:
+            return self._longer(user)
+        if "List who and what the pictures of this story" in user:
+            return self._found(user)
+        if "Describe these for the illustrator" in user:
+            return self._cards(user)
         if "Check the language of part" in user:
             return self._language(user)
         if "of the pages of this book" in user:
@@ -94,6 +105,47 @@ class FakeStoryLLM:
         """The language pass: the beats it was given, unchanged."""
         return json.dumps(json.loads(user.split("The beats:\n", 1)[1]), ensure_ascii=False)
 
+    @staticmethod
+    def _longer(user: str) -> str:
+        """A page that was too short: its own text, and filler up to its lowest length."""
+        page = user.split("The page as it is, ", 1)[1].split(" words:\n", 1)[1].split("\n\nIt must have ", 1)[0]
+        low = int(re.search(r"It must have (\d+) to", user).group(1))
+        filler = 0
+        while len(page.split()) < low:
+            page += " " + _FILLER[filler % len(_FILLER)]
+            filler += 1
+        return json.dumps({"narration": page})
+
+    @staticmethod
+    def _found(user: str) -> str:
+        """Who and what matters: the owl and the meadow the fake story always has (`_story`)."""
+        beats = re.findall(r"^([a-z0-9-]+)(?: \[[^\]]*\])?: ", user.split("The story, beat by beat:\n", 1)[1], re.M)
+        return json.dumps(
+            {
+                "characters": [{"name": FAKE_OWL, "kind": "animal", "beats": beats[1::2]}],
+                "places": [{"name": FAKE_MEADOW, "kind": "place", "beats": beats}],
+            }
+        )
+
+    @staticmethod
+    def _cards(user: str) -> str:
+        asked = user.split("look the same in every picture:\n", 1)[1]
+        cards: dict[str, Any] = {}
+        for subject_id, name, kind in re.findall(r"^- `([^`]+)`: (.*?), (human|animal|other|place|thing)\b", asked, re.M):
+            if kind in ("place", "thing"):
+                cards[subject_id] = {"looks": f"A wide sunny {kind} with tall grass, yellow flowers and one old oak"}
+                continue
+            what = "A small brown owl" if kind == "animal" else "A cheerful child"
+            cards[subject_id] = {
+                "looks": f"{what} with round eyes and a friendly face",
+                "outfit": "" if kind == "animal" else "a yellow raincoat and red boots",
+                "description": f"{name} has round eyes and a friendly face.",
+                "role": "A friend in the story",
+                "personality": "curious and kind",
+                "talks": kind == "animal",
+            }
+        return json.dumps({"cards": cards})
+
     def _story(self, user: str) -> str:
         """The beats a part of the story asks for (`- b5, about 4–5 sentences (44–67 words).`,
         `- b5, 2–4 lines, about 26–53 words in total.` or `- b5, no text.`). A picture
@@ -111,8 +163,10 @@ class FakeStoryLLM:
             number = re.search(r"\d+", beat_id)
             n = int(number.group()) if number else index
             who = [{"character_id": cid, "outfit": outfit} for cid, outfit in cast[:2]]
-            lines = [{"speaker": cast[0][0], "text": f"Hello from page {n}!"}] if cast else []
+            lines = [{"speaker": cast[0][0], "text": f"Hello from page {n}!"}] if cast and comic else []
             narration = f"This is page {n} of the test story."
+            if not comic:  # prose: the greeting is a paragraph of its own
+                narration += f"\n“Hello from page {n}!”"
             words = len(narration.split()) + sum(len(line["text"].split()) for line in lines)
             filler = 0
             while not comic and low and words < int(low):
@@ -137,6 +191,7 @@ class FakeStoryLLM:
                     "location": "a sunny meadow",
                     "time": "day",
                     "cast": who,
+                    "others": [FAKE_OWL] if n % 2 == 0 else [],
                 }
             )
         return json.dumps({"beats": beats})

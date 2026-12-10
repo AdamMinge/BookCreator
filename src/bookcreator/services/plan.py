@@ -14,11 +14,17 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from bookcreator.core.models import Page, PagePlan, Panel, StoryDraft, TemplateId
+from bookcreator.core.models import TEXT_ONLY, Illustration, Page, PagePlan, Panel, StoryDraft, TemplateId
 from bookcreator.core.validate import validate_plan
 from bookcreator.services import Conflict, NotFound, OpenBook, locked
 from bookcreator.services.plan_ids import fresh_id, used_ids
-from bookcreator.story.planner import panel_aspect, panel_text, panel_bubble_shape, reconcile_bubbles
+from bookcreator.story.planner import (
+    panel_aspect,
+    panel_bubble_shape,
+    panel_text,
+    reconcile_bubbles,
+    scene_of_beats,
+)
 
 _COUNT = re.compile(r"^the plan has (\d+) content pages but the book needs (\d+)")
 _BY_PAGE = re.compile(r"^page (\S+?):")
@@ -40,7 +46,7 @@ def problem_items(plan: PagePlan, errors: list[str]) -> list[dict[str, Any]]:
     when it names one."""
     page_of_panel = {panel.id: page.id for page in plan.pages for panel in page.panels}
     page_of_illustration = {
-        panel.illustration_id: page.id for page in plan.pages for panel in page.panels
+        panel.illustration_id: page.id for page in plan.pages for panel in page.panels if panel.illustration_id
     }
     page_ids = {page.id for page in plan.pages}
     items = []
@@ -178,8 +184,58 @@ def set_template(book: OpenBook, page_id: str, template: TemplateId, *, dry_run:
     """Change a page's template. With `dry_run` it is only checked, and the plan that would result
     is returned (the Layout step asks before it changes a picture's shape)."""
     plan = _working_copy(book)
-    plan.pages[_page_index(plan, page_id)].template = template
+    page = plan.pages[_page_index(plan, page_id)]
+    page.template = template
+    if template == TEXT_ONLY:
+        _take_pictures_off(plan, page)
+    elif template in book.store.spec.templates:
+        for panel in page.panels:
+            if panel.illustration_id is None:
+                _put_picture_on(book, plan, panel)
     return _commit(book, plan, dry_run)
+
+
+def _take_pictures_off(plan: PagePlan, page: Page) -> None:
+    """A page that becomes text only: its pictures leave the plan. Their versions stay in the
+    book, and come back with the picture (`_put_picture_on`)."""
+    gone = {panel.illustration_id for panel in page.panels}
+    plan.illustrations = [i for i in plan.illustrations if i.id not in gone]
+    for panel in page.panels:
+        panel.illustration_id = None
+
+
+def _earlier_picture(book: OpenBook, panel: Panel, taken: set[str]) -> Illustration | None:
+    """The picture this panel last had, in the newest plan where it had one, while it still shows
+    the same beats."""
+    for item in reversed(book.store.list_revisions("plan")):
+        plan = book.store.load_revision("plan", item["rev"])
+        if not isinstance(plan, PagePlan):
+            continue
+        for page in plan.pages:
+            for old in page.panels:
+                if old.id == panel.id and old.illustration_id is not None:
+                    found = next((i for i in plan.illustrations if i.id == old.illustration_id), None)
+                    same = old.beat_ids == panel.beat_ids and found is not None and found.id not in taken
+                    return found.model_copy(deep=True) if found is not None and same else None
+    return None
+
+
+def _put_picture_on(book: OpenBook, plan: PagePlan, panel: Panel) -> None:
+    """A text-only page that gets a picture: the one it had before, with its versions, if it had
+    one; else a new one, described by what its beats say happens (the author may rewrite it). A
+    subject that has left the book since is left out of it."""
+    spec = book.store.spec
+    picture = _earlier_picture(book, panel, {i.id for i in plan.illustrations})
+    if picture is None:
+        draft = book.require_story(_PLAN_NEEDS_STORY)
+        picture = scene_of_beats(fresh_id("ill", used_ids(book.store)), [b for b in draft.beats if b.id in panel.beat_ids])
+    outfits = {c.id: c.outfits for c in spec.characters}
+    known = {p.id for p in spec.places}
+    picture.cast = [m for m in picture.cast if m.outfit in outfits.get(m.character_id, {})]
+    picture.places = [p for p in picture.places if p in known]
+    panel.illustration_id = picture.id
+    covers = next((n for n, i in enumerate(plan.illustrations) if i.kind != "scene"), len(plan.illustrations))
+    plan.illustrations.insert(covers, picture)
 
 
 def _panel_text(draft: StoryDraft, beat_ids: list[str]) -> dict[str, Any]:
@@ -191,7 +247,7 @@ def _panel_text(draft: StoryDraft, beat_ids: list[str]) -> dict[str, Any]:
 def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
     """Split a page in two. A comic page splits between panels (`at` panels stay on the first
     page); a picture-book page splits its beats, and the second page starts from a copy of the
-    picture (the author then rewrites its description)."""
+    picture (the author then rewrites its description), or has none when the first has none."""
     draft = book.require_story(_PLAN_NEEDS_STORY)
     plan = _working_copy(book)
     index = _page_index(plan, page_id)
@@ -212,11 +268,12 @@ def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
         second = Page(id=second_id, template=f"comic_{parts - at}", panels=page.panels[at:])
     else:
         panel = page.panels[0]
-        illustration = next(i for i in plan.illustrations if i.id == panel.illustration_id)
+        illustration = next((i for i in plan.illustrations if i.id == panel.illustration_id), None)
         taken = used_ids(book.store)  # an id that still holds an older picture's versions is not free
-        copy_id = fresh_id("ill", taken)
+        copy_id = fresh_id("ill", taken) if illustration is not None else None
         panel_id = fresh_id("panel", taken)
-        plan.illustrations.append(illustration.model_copy(update={"id": copy_id}, deep=True))
+        if illustration is not None:
+            plan.illustrations.append(illustration.model_copy(update={"id": copy_id}, deep=True))
         keep, rest = panel.beat_ids[:at], panel.beat_ids[at:]
         first = page.model_copy(
             update={"panels": [panel.model_copy(update={"beat_ids": keep, **_panel_text(draft, keep)})]}
@@ -235,7 +292,8 @@ def split_page(book: OpenBook, page_id: str, at: int | None = None) -> None:
 @locked
 def merge_pages(book: OpenBook, page_id: str, with_page_id: str) -> None:
     """Merge two neighbouring pages into the first one. Comic panels are put together on one
-    page; a picture-book page keeps its first picture and shows both pages' beats."""
+    page; a picture-book page keeps its first picture (the second page's, when the first is text
+    only) and shows both pages' beats."""
     draft = book.require_story(_PLAN_NEEDS_STORY)
     plan = _working_copy(book)
     a, b = _page_index(plan, page_id), _page_index(plan, with_page_id)
@@ -252,6 +310,9 @@ def merge_pages(book: OpenBook, page_id: str, with_page_id: str) -> None:
             raise _refuse(page_id, "A page without pictures cannot be merged")
         keep, gone = first.panels[0], second.panels[0]
         beat_ids = keep.beat_ids + gone.beat_ids
+        if keep.illustration_id is None and gone.illustration_id is not None:
+            first = first.model_copy(update={"template": second.template})
+            keep, gone = gone, keep
         merged = first.model_copy(
             update={"panels": [keep.model_copy(update={"beat_ids": beat_ids, "bubbles": [], **_panel_text(draft, beat_ids)})]}
         )

@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Iterable
 
 from bookcreator.core.models import (
+    TEXT_ONLY,
     Beat,
     BookSpec,
     CastMember,
@@ -85,7 +86,7 @@ def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str
     total_pages = 0
     for page in plan.pages:
         total_pages += 2 if page.template == "spread" else 1
-        if page.template not in spec.format.templates:
+        if page.template not in spec.templates:
             errors.append(f"page {page.id}: template {page.template} is not available in this format")
         n = len(page.panels)
         if page.template.startswith("comic_"):
@@ -100,7 +101,12 @@ def validate_plan(spec: BookSpec, draft: StoryDraft, plan: PagePlan) -> list[str
         elif n != 1:
             errors.append(f"page {page.id}: template {page.template} needs exactly 1 panel, has {n}")
         for panel in page.panels:
-            if panel.illustration_id not in illustration_ids:
+            if page.template == TEXT_ONLY:
+                if panel.illustration_id is not None:
+                    errors.append(f"page {page.id}: a text-only page has no picture")
+            elif panel.illustration_id is None:
+                errors.append(f"page {page.id}: template {page.template} needs a picture")
+            elif panel.illustration_id not in illustration_ids:
                 errors.append(f"panel {panel.id}: unknown illustration {panel.illustration_id}")
             errors += subject_problems(spec, f"panel {panel.id}", lines=panel.lines)
             for bubble in panel.bubbles:

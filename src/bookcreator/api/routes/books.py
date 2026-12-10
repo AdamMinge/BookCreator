@@ -17,7 +17,7 @@ from bookcreator.api.deps import (
     writable_book,
 )
 from bookcreator.context import AppContext
-from bookcreator.core.models import StoryInputs
+from bookcreator.core.models import PageText, PicturesEvery, StoryInputs
 from bookcreator.core.staleness_view import StalenessView
 from bookcreator.core.store import BookError, BookStore
 from bookcreator.core.subjects import all_subjects, pictures_with
@@ -41,6 +41,8 @@ class NewBookBody(BaseModel):
     language: str | None = Field(default=None, min_length=1)
     audience: str | None = None
     content_pages: PositiveInt | None = None
+    page_text: PageText | None = None
+    pictures_every: PicturesEvery | None = None
     # a genre id of `story.genres.GENRES`, or the author's own words
     genre: str | None = Field(default=None, max_length=GENRE_MAX)
 
@@ -100,6 +102,8 @@ def create_book(body: NewBookBody, ctx: AppContext = Depends(get_ctx)) -> dict[s
             ("language", body.language),
             ("audience", body.audience),
             ("content_pages", body.content_pages),
+            ("page_text", body.page_text),
+            ("pictures_every", body.pictures_every),
         )
         if v is not None
     }
@@ -151,6 +155,8 @@ class SettingsBody(BaseModel):
     audience: str | None = None
     age_range: tuple[int, int] | None = None  # None clears it
     content_pages: int | None = None
+    page_text: PageText | None = None
+    pictures_every: PicturesEvery | None = None
     page_size: str | None = None
     dedication: str | None = None
     end_text: str | None = None

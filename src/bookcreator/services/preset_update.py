@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from bookcreator.core.models import FormatPreset, StylePreset
+from bookcreator.core.models import TEXT_TEMPLATES, FormatPreset, StylePreset
 from bookcreator.core.staleness import illustration_status, references_status
 from bookcreator.core.store import BookStore
 from bookcreator.presets.loader import list_formats, list_styles
@@ -95,7 +95,7 @@ def _blocked(book: OpenBook, kind: Kind, preset: StylePreset | FormatPreset) -> 
     plan = book.store.current_plan()
     if plan is not None:
         for number, page in enumerate(plan.pages, 1):
-            if page.template not in preset.templates:
+            if page.template not in (*preset.templates, *TEXT_TEMPLATES):
                 return (
                     f"Page {number} uses the template {page.template}, which the preset no longer "
                     "offers. Change that page's template first, or put the template back in the preset."

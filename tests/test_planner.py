@@ -32,7 +32,7 @@ from bookcreator.story.planner import (
     suggest_missing_characters,
     word_targets,
     write_story,
-    write_story_with_suggestions,
+    write_story_with_others,
 )
 from bookcreator.testing.fakes import ScriptedLLM, ScriptExhausted
 
@@ -45,6 +45,7 @@ OUTLINE = outline_reply(16)  # enough beats for every book the outline tests mak
 
 
 def make_spec(tmp_path, format_id="square-picture-book", pages=12, **overrides):
+    overrides.setdefault("page_text", "short")  # pages with more text: tests/test_page_text.py
     return new_book_spec(
         Preferences(text_provider="anthropic"),
         "Moon Trip",
@@ -114,12 +115,13 @@ def plan_replies(spec, draft, cast=("max",), template=None):
 PAD = " " + " ".join(["word"] * 44)
 
 
-def story_reply(n, speaker="max", extra=None):
+def story_reply(n, speaker=None, extra=None):
+    """A story of `n` beats; with `speaker`, each beat has a line of theirs (a comic's)."""
     beats = [
         {
             "id": f"b{i + 1}",
             "narration": f"N{i + 1}{PAD}",
-            "lines": [{"speaker": speaker, "text": "hello"}],
+            "lines": [{"speaker": speaker, "text": "hello"}] if speaker else [],
             "action": "a boy walks",
             "location": "moon",
             "cast": [{"character_id": "max"}],
@@ -282,29 +284,27 @@ def test_write_story_follows_outline_and_defaults_outfits(tmp_path):
     assert [b.id for b in draft.beats] == ["b1", "b2"]
     assert draft.outline == outline
     assert draft.beats[0].cast[0].outfit == "everyday"
-    assert draft.beats[0].lines[0].speaker == "max"
 
 
-def test_write_story_rejects_unknown_speaker_and_wrong_beats(tmp_path):
-    spec = make_spec(tmp_path)
+def test_write_story_rejects_a_narrator_with_lines_and_wrong_beats(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
     outline = make_draft(2).outline
-    llm = ScriptedLLM([story_reply(2, speaker="ghost"), story_reply(1), story_reply(2)])
+    llm = ScriptedLLM([story_reply(2, speaker="Narrator"), story_reply(1), story_reply(2, speaker="max")])
     draft = write_story(spec, outline, llm)
     assert len(draft.beats) == 2 and len(llm.calls) == 3
-    assert "ghost" in llm.calls[1][1] and "rejected" in llm.calls[1][1]
+    assert "Narrator is no character" in llm.calls[1][1] and "rejected" in llm.calls[1][1]
 
 
-def test_new_character_suggestion_returned_not_added(tmp_path):
+def test_others_in_the_story_are_named_by_beat_and_never_added(tmp_path):
     spec = make_spec(tmp_path)
-    extra = {"new_characters": [
-        {"id": "fox", "name": "Fox", "kind": "animal", "description": "a sly fox"},
-        {"id": "max", "name": "Max again"},
-    ]}
-    result = write_story_with_suggestions(spec, make_draft(1).outline, ScriptedLLM([story_reply(1, extra=extra)]))
-    assert [c.id for c in result.suggested_characters] == ["fox"]
-    assert result.suggested_characters[0].description == "a sly fox"
+    reply = json.loads(story_reply(2))
+    reply["beats"][0]["others"] = ["Fox", "Max", "Everyone"]  # max is declared, and everyone is nobody
+    reply["beats"][1]["others"] = [{"name": "Grandma Rose"}]
+    reply["beats"][1]["cast"].append({"character_id": "grandma-rose"})
+    result = write_story_with_others(spec, make_draft(2).outline, ScriptedLLM([json.dumps(reply)]))
+    assert result.others == {"b1": ["Fox"], "b2": ["Grandma Rose"]}
     assert [c.id for c in spec.characters] == ["max", "zo"]
-    assert [c.character_id for c in result.draft.beats[0].cast] == ["max"]
+    assert [c.character_id for c in result.draft.beats[1].cast] == ["max"]
 
 
 def test_suggest_missing_characters(tmp_path):
@@ -645,8 +645,8 @@ def test_language_is_named_with_its_code_and_falls_back_to_the_code(tmp_path):
 # ------------------------------------------------------------- places and things
 
 
-def spec_with_places(tmp_path, pages=3):
-    spec = make_spec(tmp_path, pages=pages)
+def spec_with_places(tmp_path, pages=3, **overrides):
+    spec = make_spec(tmp_path, pages=pages, **overrides)
     spec.places = [
         Place(id="garden", name="Grandma's garden", description="A green lawn with an apple tree"),
         Place(id="teddy", name="Teddy", kind="thing", description="A brown bear with one ear"),
@@ -787,9 +787,9 @@ def test_the_beat_summary_in_the_plan_prompt_says_places_only_when_there_are_som
 
 
 def test_story_rejects_a_speaker_outside_the_beat_cast(tmp_path):
-    spec = make_spec(tmp_path)
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
     outline = make_draft(1).outline
-    llm = ScriptedLLM([story_reply(1, speaker="zo"), story_reply(1)])  # zo talks, but only max is there
+    llm = ScriptedLLM([story_reply(1, speaker="zo"), story_reply(1, speaker="max")])  # zo talks, but only max is there
     draft = write_story(spec, outline, llm)
     assert [line.speaker for line in draft.beats[0].lines] == ["max"]
     assert len(llm.calls) == 2
@@ -797,11 +797,11 @@ def test_story_rejects_a_speaker_outside_the_beat_cast(tmp_path):
     assert "rejected" in feedback and "beat b1: zo speaks but is not in the beat's cast" in feedback
 
 
-def test_story_prompt_keeps_voices_from_outside_the_scene_in_the_narration(tmp_path):
+def test_comic_prompt_keeps_voices_from_outside_the_scene_in_the_narration(tmp_path):
     llm = ScriptedLLM([story_reply(1)])
-    write_story(make_spec(tmp_path), make_draft(1).outline, llm)
+    write_story(make_spec(tmp_path, format_id="a4-comic", pages=1), make_draft(1).outline, llm)
     assert (
-        "A line's speaker must be in the beat's cast. A voice from outside the scene (a phone, a shout "
+        "A line's speaker must be in the beat's `cast` or `others`. A voice from outside the scene (a phone, a shout "
         "from another room) is narration, not a line." in llm.calls[0][1]
     )
 
@@ -990,7 +990,7 @@ def test_a_wide_age_range_takes_its_darkness_from_the_youngest_reader(tmp_path):
 # ------------------------------------------------------- chunked writing with word targets
 
 
-def beats_reply(ids, words=45, speaker="max", lines=1):
+def beats_reply(ids, words=45, speaker="max", lines=0):
     """A valid answer for these beat ids, each `words` words long (narration and lines together)."""
     beats = []
     for beat_id in ids:
@@ -1010,7 +1010,7 @@ def test_a_twelve_beat_picture_book_is_written_in_three_parts_of_four(tmp_path):
     outline = make_draft(12).outline
     llm = ScriptedLLM([beats_reply(ids(1, 4)), beats_reply(ids(5, 8)), beats_reply(ids(9, 12))])
     seen = []
-    draft = write_story_with_suggestions(spec, outline, llm, progress=lambda n, m: seen.append((n, m))).draft
+    draft = write_story_with_others(spec, outline, llm, progress=lambda n, m: seen.append((n, m))).draft
     assert [b.id for b in draft.beats] == ids(1, 12)
     assert len(llm.calls) == 3 and seen == [(1, 3), (2, 3), (3, 3)]
     assert CHUNK_BEATS == 4 and chunk_beats(spec) == 4
@@ -1027,7 +1027,6 @@ def test_a_twelve_beat_picture_book_is_written_in_three_parts_of_four(tmp_path):
                         "word word word word word word word word word word word word …"]
     assert sum(line.startswith("  Written:") for line in rows) == 3
     assert "The last beat written (b4), in full:\nNarration: b4text word" in second
-    assert "max: hello" in second.split("The last beat written")[1]
     assert "The story so far" not in llm.calls[0][1]
 
 
@@ -1036,13 +1035,13 @@ def test_a_rule_error_in_one_part_resends_only_that_part(tmp_path):
     outline = make_draft(12).outline
     llm = ScriptedLLM([
         beats_reply(ids(1, 4)), beats_reply(ids(5, 8)),
-        beats_reply(ids(9, 12), speaker="ghost"), beats_reply(ids(9, 12)),
+        beats_reply(ids(9, 12)).replace('"character_id": "max"', '"character_id": "max", "outfit": "armour"'), beats_reply(ids(9, 12)),
     ])
     draft = write_story(spec, outline, llm)
     assert [b.id for b in draft.beats] == ids(1, 12)
     assert len(llm.calls) == 4
     resent = llm.calls[3][1]
-    assert "Write part 3 of 3" in resent and "rejected" in resent and "ghost" in resent
+    assert "Write part 3 of 3" in resent and "rejected" in resent and "unknown outfit armour" in resent
 
 
 def test_a_story_part_that_never_works_names_its_part_and_beats(tmp_path):
@@ -1120,30 +1119,49 @@ def test_a_comic_beat_aims_for_its_panels_bubbles_not_the_panels_whole_capacity(
     assert four == (round(smallest * 0.4), round(smallest * 0.8)) and four[1] < one_panel[1]
 
 
-def test_a_short_beat_is_sent_back_once_and_a_second_short_answer_is_kept(tmp_path):
+def longer_reply(words, start="Longer"):
+    return json.dumps({"narration": " ".join([start] + ["word"] * (words - 1))})
+
+
+def test_a_short_page_is_made_longer_on_its_own_at_most_twice(tmp_path):
     spec = make_spec(tmp_path)
     outline = make_draft(4).outline
     low, high = word_targets(spec, outline)["b4"]
     short = json.loads(beats_reply(ids(1, 4)))
     short["beats"][3]["narration"] = "Only a few words here, eleven in all, far too short."
-    short = json.dumps(short)
-    llm = ScriptedLLM([short, short])
+    llm = ScriptedLLM([json.dumps(short), longer_reply(25), longer_reply(30, "Best")])
     draft = write_story(spec, outline, llm)
-    assert len(llm.calls) == 2
-    assert f"beat b4 is 12 words; aim for {low}–{high}" in llm.calls[1][1]
-    assert "beat b1" not in llm.calls[1][1].split("wrong length:")[1].split("\n")[0]
-    assert "Only a few words here" in llm.calls[1][1]  # the answer to lengthen is shown
-    assert draft.beats[3].narration.startswith("Only a few words")
+    assert len(llm.calls) == 3  # the part, then two requests for page 4 alone
+    ask = llm.calls[1][1]
+    assert "Make one page of this picture book longer" in ask and "Only a few words here" in ask
+    assert "b1text" not in ask and "b3text" in ask  # the page before it is shown, the others are not
+    assert f"It must have {low} to {high} words" in ask and "\n" + "Longer word" not in ask
+    assert "Longer word" in llm.calls[2][1]  # the second starts from the longest so far
+    assert draft.beats[3].narration.startswith("Best word")  # still short, and kept
+
+
+def test_a_longer_page_that_is_not_longer_or_does_not_fit_is_not_used(tmp_path):
+    spec = make_spec(tmp_path)
+    low, _high = word_targets(spec, make_draft(1).outline)["b1"]
+    first = beats_reply(["b1"], words=20)
+    huge = longer_reply(page_word_capacity(spec, "small_image_text") * 3)
+    llm = ScriptedLLM([first, longer_reply(12), huge])
+    draft = write_story(spec, make_draft(1).outline, llm)
+    assert len(llm.calls) == 3 and draft.beats[0].narration == json.loads(first)["beats"][0]["narration"]
+    assert "not longer than it was" in llm.calls[2][1]
+    llm = ScriptedLLM([first, longer_reply(low)])
+    assert write_story(spec, make_draft(1).outline, llm).beats[0].narration.startswith("Longer")
+    assert len(llm.calls) == 2  # long enough: not asked again
 
 
 def test_a_beat_too_long_for_its_page_is_sent_back_and_the_better_answer_kept(tmp_path):
     spec = make_spec(tmp_path)
     outline = make_draft(1).outline
     capacity = page_word_capacity(spec, spec.format.templates[0])
-    llm = ScriptedLLM([beats_reply(["b1"], words=capacity), beats_reply(["b1"], words=50)])
+    llm = ScriptedLLM([beats_reply(["b1"], words=capacity + 1), beats_reply(["b1"], words=50)])
     draft = write_story(spec, outline, llm)
-    assert len(llm.calls) == 2 and f"beat b1 is {capacity} words" in llm.calls[1][1]
-    assert len(draft.beats[0].narration.split()) == 49
+    assert len(llm.calls) == 2 and f"beat b1 is {capacity + 1} words" in llm.calls[1][1]
+    assert len(draft.beats[0].narration.split()) == 50
 
 
 def test_a_failed_length_retry_keeps_the_first_answer(tmp_path):
@@ -1160,7 +1178,8 @@ def test_picture_book_prompt_welcomes_dialogue_and_natural_language(tmp_path):
     write_story(spec, make_draft(1).outline, llm)
     user = llm.calls[0][1]
     assert "sparingly" not in user
-    assert "Where the moment is a conversation, let the characters talk in `lines`" in user
+    assert "write the conversation inside `narration`" in user and "— Chodź — powiedział Max." in user
+    assert "`lines`" not in user and "Never write a speaker's name with a colon" in user
     assert "Write natural, idiomatic Polish (pl)" in user and "sounds translated" in user
     assert "own voice" in user
 
@@ -1289,12 +1308,12 @@ def test_a_picture_book_page_is_offered_only_the_templates_that_hold_its_words(t
     groups = group_beats(spec, ids(1, 3))
     assert _page_options(spec, groups[0], beats) == list(holds)  # everything holds a short page
     assert _page_options(spec, groups[1], beats) == [t for t, n in holds.items() if n > smallest]
-    assert _page_options(spec, groups[2], beats) == [max(holds, key=holds.get)]  # none holds it: the roomiest
+    assert _page_options(spec, groups[2], beats) == ["small_image_text"]  # none holds it: a page made for more text
     llm = ScriptedLLM(plan_replies(spec, draft))
     plan = plan_pages(spec, draft, llm)
     user = llm.calls[0][1]
     assert "Page 3: 1 panel, template " in user  # one option: set in code, not asked
-    assert plan.pages[2].template == max(holds, key=holds.get)
+    assert plan.pages[2].template == "small_image_text"
     assert "Page 1: 1 panel; choose its template: `image_above_text`, `image_beside_text`, `full_page_caption`" in user
     # a template the page was not offered is asked again
     bad = json.loads(part_reply([1, 1, 1]))
@@ -1434,12 +1453,12 @@ def test_a_real_animal_makes_only_its_own_sounds_and_a_storybook_animal_may_talk
     llm = ScriptedLLM([beats_reply(ids(1, 4))])
     write_story(spec, outline_with(4, voices={"zo": "talks in long, wise sentences"}), llm)
     assert "wise" not in rows_of(llm.calls[0][1])["zo"]  # an old note for a real animal is ignored
-    assert "Real animals have no spoken words" in user
+    assert "Real animals never speak words" in user
     # a book without a real animal is not told about them
     spec.characters = [c for c in spec.characters if c.id in ("max", "bun")]
     llm = ScriptedLLM([beats_reply(ids(1, 4))])
     write_story(spec, outline_with(4), llm)
-    assert "Real animals have no spoken words" not in llm.calls[0][1]
+    assert "Real animals never speak words" not in llm.calls[0][1]
 
 
 def test_the_arc_labels_stay_in_english_and_turns_are_found_by_their_beat_ids(tmp_path):
@@ -1459,12 +1478,26 @@ def test_the_arc_labels_stay_in_english_and_turns_are_found_by_their_beat_ids(tm
     assert sum("a turning point" in line for line in now.splitlines()) == 2
 
 
-def test_only_declared_characters_speak(tmp_path):
-    llm = ScriptedLLM([OUTLINE, beats_reply(["b1"])])
-    generate_outline(make_spec(tmp_path), llm)
-    write_story(make_spec(tmp_path), make_draft(1).outline, llm)
-    for _system, user in llm.calls:
-        assert "Only the declared characters speak" in user
+def test_the_story_may_bring_in_others_and_keeps_their_names(tmp_path):
+    spec = make_spec(tmp_path, pages=8)
+    llm = ScriptedLLM([outline_reply(8)])
+    generate_outline(spec, llm)
+    assert "The declared characters are the main characters" in llm.calls[0][1]
+    assert "Name every character there who is not declared above" in llm.calls[0][1]
+    first = json.loads(beats_reply(ids(1, 4)))
+    first["beats"][1]["others"] = first["beats"][2]["others"] = ["Krezus"]
+    llm = ScriptedLLM([json.dumps(first), beats_reply(ids(5, 8))])
+    write_story(spec, make_draft(8).outline, llm)
+    assert "Others met so far" not in llm.calls[0][1]
+    assert "Others met so far (keep their names): Krezus (b2, b3)" in llm.calls[1][1]
+
+
+def test_a_book_without_characters_lets_the_outline_invent_them(tmp_path):
+    spec = make_spec(tmp_path)
+    spec.characters = []
+    llm = ScriptedLLM([OUTLINE])
+    generate_outline(spec, llm)
+    assert "No character is declared: invent the ones this story needs" in llm.calls[0][1]
 
 
 def undeclared_reply(chunk, speaker="dziadek", in_cast=True):
@@ -1477,48 +1510,35 @@ def undeclared_reply(chunk, speaker="dziadek", in_cast=True):
     return json.dumps(reply)
 
 
-def test_a_last_try_that_fails_only_for_undeclared_speakers_drops_their_lines_and_suggests_them(tmp_path):
-    spec = make_spec(tmp_path)
-    llm = ScriptedLLM([undeclared_reply(ids(1, 4))] * 2 + [undeclared_reply(ids(1, 4), in_cast=False)]
-                      + [undeclared_reply(ids(5, 8), speaker="Mr. Harlow")] * 3)
-    result = write_story_with_suggestions(spec, make_draft(8).outline, llm)
-    assert len(llm.calls) == 6  # three tries a part, then the story goes on
-    assert "rejected" in llm.calls[1][1] and "unknown speaker dziadek" in llm.calls[1][1]
+def test_an_undeclared_speaker_of_a_comic_keeps_their_lines_under_an_id_of_their_name(tmp_path):
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=2)
+    llm = ScriptedLLM([undeclared_reply(ids(1, 2)), undeclared_reply(ids(3, 4), speaker="Mr. Harlow")])
+    result = write_story_with_others(spec, make_draft(4).outline, llm)
+    assert len(llm.calls) == 2
     first = result.draft.beats[0]
-    assert [line.speaker for line in first.lines] == ["max"]
-    assert [m.character_id for m in first.cast] == ["max"]
-    assert [line.speaker for line in result.draft.beats[4].lines] == ["max"]
-    assert [(c.id, c.name) for c in result.suggested_characters] == [("dziadek", "Dziadek"), ("mr-harlow", "Mr. Harlow")]
-    assert [c.id for c in spec.characters] == ["max", "zo"]  # proposals only
+    assert [line.speaker for line in first.lines] == ["dziadek", "max"]
+    assert [m.character_id for m in first.cast] == ["max"]  # they join the cast once they have a card
+    assert [line.speaker for line in result.draft.beats[2].lines] == ["mr-harlow", "max"]
+    assert result.speakers == {"dziadek": "Dziadek", "mr-harlow": "Mr. Harlow"}
+    assert result.others == {"b1": ["Dziadek"], "b3": ["Mr. Harlow"]}
+    assert [c.id for c in spec.characters] == ["max", "zo"]
 
 
-def test_a_capitalised_undeclared_speaker_leaves_the_cast_under_its_id_too(tmp_path):
-    spec = make_spec(tmp_path)
-    reply = json.loads(undeclared_reply(["b1"], speaker="Mr. Harlow", in_cast=False))
-    reply["beats"][0]["cast"].append({"character_id": "mr-harlow"})
-    reply["beats"][0]["lines"].append({"speaker": "Dziadek", "text": "No proszę."})
-    reply["beats"][0]["cast"].append("dziadek")
-    llm = ScriptedLLM([json.dumps(reply)] * 3)
-    result = write_story_with_suggestions(spec, make_draft(1).outline, llm)
-    beat = result.draft.beats[0]
-    assert [line.speaker for line in beat.lines] == ["max"] and [m.character_id for m in beat.cast] == ["max"]
-    assert [c.id for c in result.suggested_characters] == ["mr-harlow", "dziadek"]
-
-
-def test_a_suggestion_from_a_dropped_speaker_has_no_description_and_skips_narrators_and_clashes(tmp_path):
-    spec = spec_with_places(tmp_path, pages=1)
+def test_a_last_try_drops_the_lines_of_narrators_and_empty_ones_and_keeps_a_speaker_apart_from_a_place(tmp_path):
+    spec = spec_with_places(tmp_path, pages=1, format_id="a4-comic")
+    place = spec.places[0].id
     reply = json.loads(beats_reply(["b1"]))
     reply["beats"][0]["lines"] = [{"speaker": s, "text": "..."} for s in (
-        "Narrator", "Narrator/Narrador/Narrateur/Narrator", "All", "Everyone", "Wszyscy", spec.places[0].id, "dziadek",
-    )] + [{"speaker": "max", "text": "hello"}]
+        "Narrator", "Narrator/Narrador/Narrateur/Narrator", "All", "Everyone", "Wszyscy", "Chór", place, "dziadek",
+    )] + [{"speaker": "max", "text": "hello"}, {"speaker": "max", "text": " "}]
     llm = ScriptedLLM([json.dumps(reply)] * 3)
-    result = write_story_with_suggestions(spec, make_draft(1).outline, llm)
-    assert [line.speaker for line in result.draft.beats[0].lines] == ["max"]
-    assert [(c.id, c.name, c.description, c.role) for c in result.suggested_characters] == [("dziadek", "Dziadek", "", "")]
+    result = write_story_with_others(spec, make_draft(1).outline, llm)
+    assert [line.speaker for line in result.draft.beats[0].lines] == [f"{place}-who", "dziadek", "max"]
+    assert list(result.speakers) == [f"{place}-who", "dziadek"]
 
 
 def test_a_speaker_or_cast_member_named_by_a_declared_characters_name_is_that_character(tmp_path):
-    spec = make_spec(tmp_path)
+    spec = make_spec(tmp_path, format_id="a4-comic", pages=1)
     reply = json.loads(beats_reply(["b1"]))
     reply["beats"][0]["lines"] = [{"speaker": "MAX", "text": "hello"}, {"speaker": "zo", "text": "Miau"}]
     reply["beats"][0]["cast"] = [{"character_id": "Max"}, "Zo"]
@@ -1572,15 +1592,33 @@ def test_each_comic_beat_is_asked_for_lines_and_words_in_total(tmp_path):
     assert f"- b1, 1–{budget.bubbles} lines, about {low}–{high} words in total.\n  {LABEL}: s" in llm.calls[0][1]
 
 
-def test_a_beat_under_seventy_percent_of_its_low_target_is_sent_back(tmp_path):
+def test_a_page_under_ninety_percent_of_its_low_target_is_made_longer(tmp_path):
     spec = make_spec(tmp_path)
-    low, _high = word_targets(spec, make_draft(1).outline)["b1"]  # 44: 70% is 30.8
-    llm = ScriptedLLM([beats_reply(["b1"], words=31)])
+    low, _high = word_targets(spec, make_draft(1).outline)["b1"]  # 44: 90% is 39.6
+    llm = ScriptedLLM([beats_reply(["b1"], words=40)])
     write_story(spec, make_draft(1).outline, llm)
     assert len(llm.calls) == 1
-    llm = ScriptedLLM([beats_reply(["b1"], words=30), beats_reply(["b1"], words=low)])
+    llm = ScriptedLLM([beats_reply(["b1"], words=39), longer_reply(low)])
     write_story(spec, make_draft(1).outline, llm)
-    assert len(llm.calls) == 2 and "beat b1 is 30 words" in llm.calls[1][1]
+    assert len(llm.calls) == 2 and "The page as it is, 39 words" in llm.calls[1][1]
+
+
+def test_dialogue_outside_a_picture_books_prose_is_sent_back_and_kept_on_the_last_try(tmp_path):
+    spec = make_spec(tmp_path)
+    script = beats_reply(["b1"], lines=1)
+    llm = ScriptedLLM([script, beats_reply(["b1"])])
+    assert write_story(spec, make_draft(1).outline, llm).beats[0].lines == []
+    assert "beat b1: write the dialogue inside `narration`" in llm.calls[1][1]
+    draft = write_story(spec, make_draft(1).outline, ScriptedLLM([script] * 3))
+    assert [x.text for x in draft.beats[0].lines] == ["hello"]
+
+
+def test_paragraphs_of_a_page_are_kept_without_blank_lines(tmp_path):
+    reply = json.loads(beats_reply(["b1"]))
+    reply["beats"][0]["narration"] = "First  one." + PAD + "\n\n  “Come on,” said Max. \r\n\nThird."
+    draft = write_story(make_spec(tmp_path), make_draft(1).outline, ScriptedLLM([json.dumps(reply)]))
+    assert draft.beats[0].narration.split("\n")[1:] == ["“Come on,” said Max.", "Third."]
+    assert draft.beats[0].narration.startswith("First one. word")
 
 
 def test_a_comic_beat_aims_for_forty_to_eighty_percent_of_its_panel(tmp_path):
@@ -1696,7 +1734,7 @@ def test_a_part_that_mentions_a_beat_or_its_id_is_sent_back_naming_the_beat_and_
     spec = pl_spec(tmp_path)
     reply = beats_reply(ids(1, 4))
     leaked = with_text(reply, beat=2, narration="Zapach wilgoci, który czuł pies w beatcie b3.")
-    loan = with_text(reply, beat=1, lines=[("max", "To był dobry beat, prawda?")])
+    loan = with_text(reply, beat=1, narration="— To był dobry beat, prawda?" + PAD)
     llm = ScriptedLLM([leaked, loan, reply])
     draft = write_story(spec, make_draft(4).outline, llm)
     assert len(llm.calls) == 3 and draft.beats[2].narration.startswith("b3text")
@@ -1743,7 +1781,7 @@ def test_a_last_try_that_fails_only_for_a_mention_of_a_beat_is_kept_as_it_is(tmp
 
 
 def test_an_english_sound_from_a_real_animal_in_a_non_english_book_is_sent_back(tmp_path):
-    spec = pl_spec(tmp_path)  # zo: a real cat
+    spec = pl_spec(tmp_path, format_id="a4-comic", pages=1)  # zo: a real cat
     reply = with_text(beats_reply(["b1"]), lines=[("max", "Cześć"), ("zo", "Meow! Purr...")], cast=["max", "zo"])
     good = with_text(beats_reply(["b1"]), lines=[("max", "Cześć"), ("zo", "Miau!")], cast=["max", "zo"])
     llm = ScriptedLLM([reply, good])
@@ -1753,7 +1791,7 @@ def test_an_english_sound_from_a_real_animal_in_a_non_english_book_is_sent_back(
     assert "beat b1" in said and "zo" in said and '"Meow"' in said and "Polish" in said
     # an English book keeps its animal's English sounds, and a character who talks may say anything
     llm = ScriptedLLM([reply])
-    write_story(make_spec(tmp_path), make_draft(1).outline, llm)
+    write_story(make_spec(tmp_path, format_id="a4-comic", pages=1), make_draft(1).outline, llm)
     assert len(llm.calls) == 1
     llm = ScriptedLLM([with_text(beats_reply(["b1"]), lines=[("max", "Woof, says the dog. Bark!")])])
     write_story(spec, make_draft(1).outline, llm)
@@ -1764,20 +1802,25 @@ def test_an_english_sound_from_a_real_animal_in_a_non_english_book_is_sent_back(
         llm = ScriptedLLM([bad, good])
         write_story(spec, make_draft(1).outline, llm)
         assert len(llm.calls) == 2, word
+    # in prose, the sounds that are no word of another language
+    prose = pl_spec(tmp_path)
+    llm = ScriptedLLM([with_text(beats_reply(["b1"]), narration="Kot zrobił meow." + PAD), beats_reply(["b1"])])
+    write_story(prose, make_draft(1).outline, llm)
+    assert len(llm.calls) == 2 and '"meow" is English' in llm.calls[1][1]
 
 
 def test_a_last_try_that_fails_only_for_an_english_sound_is_kept_as_it_is(tmp_path):
-    spec = pl_spec(tmp_path)
+    spec = pl_spec(tmp_path, format_id="a4-comic", pages=1)
     reply = with_text(beats_reply(["b1"]), lines=[("zo", "Hrrrff... grumble...")], cast=["max", "zo"])
     llm = ScriptedLLM([reply] * 3)
     draft = write_story(spec, make_draft(1).outline, llm)
     assert len(llm.calls) == 3 and draft.beats[0].lines[0].text == "Hrrrff... grumble..."
-    # with an undeclared speaker as well: both are rescued
+    # with a narrator's line as well: the sound is kept, the narrator's line is not
     both = json.loads(reply)
-    both["beats"][0]["lines"].append({"speaker": "dziadek", "text": "Witajcie!"})
-    result = write_story_with_suggestions(spec, make_draft(1).outline, ScriptedLLM([json.dumps(both)] * 3))
+    both["beats"][0]["lines"].append({"speaker": "Narrator", "text": "Witajcie!"})
+    result = write_story_with_others(spec, make_draft(1).outline, ScriptedLLM([json.dumps(both)] * 3))
     assert [line.speaker for line in result.draft.beats[0].lines] == ["zo"]
-    assert [c.id for c in result.suggested_characters] == ["dziadek"]
+    assert result.speakers == {}
     # with a mention of a beat as well: both are content, so it is kept as it is
     worse = with_text(reply, narration="W beatcie kot mruczy." + PAD)
     draft = write_story(spec, make_draft(1).outline, ScriptedLLM([worse] * 3))
@@ -1808,18 +1851,9 @@ def test_words_and_sentences_are_counted_by_the_books_language(tmp_path):
     assert word_targets(pl_comic, make_draft(16).outline)["b1"] < word_targets(en_comic, make_draft(16).outline)["b1"]
 
 
-def test_a_short_beat_is_asked_for_concrete_additions_on_top_of_the_numbers(tmp_path):
+def test_a_short_comic_beat_is_asked_for_concrete_additions_on_top_of_the_numbers(tmp_path):
     from bookcreator.story.planner import comic_budget
 
-    spec = make_spec(tmp_path)
-    low, high = word_targets(spec, make_draft(1).outline)["b1"]
-    llm = ScriptedLLM([beats_reply(["b1"], words=10), beats_reply(["b1"], words=low)])
-    write_story(spec, make_draft(1).outline, llm)
-    assert f"beat b1 is 10 words; aim for {low}–{high}: add 2–3 sentences: what they see, hear and feel" in llm.calls[1][1]
-    capacity = page_word_capacity(spec, spec.format.templates[0])
-    llm = ScriptedLLM([beats_reply(["b1"], words=capacity), beats_reply(["b1"], words=low)])
-    write_story(spec, make_draft(1).outline, llm)
-    assert "add 2–3 sentences" not in llm.calls[1][1].split("wrong length:")[1]  # a long beat is not
     comic = make_spec(tmp_path, format_id="a4-comic", pages=1)
     low, high = word_targets(comic, make_draft(1).outline)["b1"]
     llm = ScriptedLLM([beats_reply(["b1"], words=3), beats_reply(["b1"], words=low)])
@@ -2091,9 +2125,3 @@ def test_a_comic_line_longer_than_any_bubble_is_sent_back_once(tmp_path):
     llm = ScriptedLLM([fine, beats_reply(ids(3, 4), words=low)])
     write_story(spec, make_draft(4).outline, llm)
     assert len(llm.calls) == 2
-    # nor is a long line in a picture book: its text box has no bubbles
-    picture = make_spec(tmp_path)
-    reply = with_text(beats_reply(ids(1, 4)), beat=1, lines=[("max", " ".join(["word"] * 30))])
-    llm = ScriptedLLM([reply])
-    write_story(picture, make_draft(4).outline, llm)
-    assert len(llm.calls) == 1

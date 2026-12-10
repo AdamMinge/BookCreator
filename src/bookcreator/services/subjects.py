@@ -187,6 +187,47 @@ def delete_subject(book: OpenBook, subject_id: str) -> None:
     delete_subject_state(store, subject_id)
 
 
+@locked
+def delete_everywhere(book: OpenBook, subject_id: str) -> None:
+    """Remove a subject and take it out of every beat and picture that shows it: one new story and
+    one new plan revision, where they change; no words of the story and no description change. A
+    picture made with it goes out of date (it is drawn from one look less). Refused, with nothing
+    changed, for a character who speaks a line (a line needs its speaker), and while the story,
+    the pages or its own pictures are being made."""
+    from bookcreator.services import plan as plan_service  # (it uses the ids of this package)
+
+    store = book.store
+    store.require_writable()
+    subject = find_subject(store.spec, subject_id)
+    plan_service.require_no_live_run(book, "story")
+    plan_service.require_no_live_run(book, "plan")
+    require_no_live_run(book, subject)
+    draft, plan = store.current_story(), store.current_plan()
+    lines = [x for b in (draft.beats if draft else []) for x in b.lines]
+    lines += [x for page in (plan.pages if plan else []) for panel in page.panels for x in panel.lines]
+    if any(line.speaker == subject_id for line in lines):
+        raise Conflict(
+            "speaks",
+            f"{subject.name} speaks in the story, so {subject.name} cannot be removed. Give those lines to someone "
+            "else in Story, or take them out, then try again.",
+        )
+    if draft is not None:
+        new = draft.model_copy(deep=True)
+        for beat in new.beats:
+            beat.cast = [m for m in beat.cast if m.character_id != subject_id]
+            beat.places = [p for p in beat.places if p != subject_id]
+        if new != draft:
+            store.save_revision("story", new)
+    if plan is not None:
+        new_plan = plan.model_copy(deep=True)
+        for picture in new_plan.illustrations:
+            picture.cast = [m for m in picture.cast if m.character_id != subject_id]
+            picture.places = [p for p in picture.places if p != subject_id]
+        if new_plan != plan:
+            store.save_revision("plan", new_plan)
+    delete_subject(book, subject_id)
+
+
 # -------------------------------------------------------------------- designs
 
 

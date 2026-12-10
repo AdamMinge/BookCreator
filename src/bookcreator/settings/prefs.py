@@ -30,6 +30,8 @@ from bookcreator.core.models import (
     LocalRefSize,
     LocalSize,
     LocalSteps,
+    PageText,
+    PicturesEvery,
     StoryInputs,
     StoryWriter,
     migrate_generation,
@@ -86,6 +88,8 @@ class Preferences(BaseModel):
     default_language: str = "en"
     default_audience: str = "children"
     default_content_pages: PositiveInt = 12
+    default_page_text: PageText = "medium"
+    default_pictures_every: PicturesEvery = 1
     books_dir: str = Field(default_factory=_default_books_dir)
     cache_dir: str = Field(default_factory=_default_cache_dir)
     # Check each new picture with the local picture checker (when it is installed). About this
@@ -188,6 +192,8 @@ def new_book_spec(
         "language": prefs.default_language,
         "audience": prefs.default_audience,
         "content_pages": prefs.default_content_pages,
+        "page_text": prefs.default_page_text,
+        "pictures_every": prefs.default_pictures_every,
         "page_size": fmt.default_page_size,
         "story": StoryInputs(),
         "characters": [],

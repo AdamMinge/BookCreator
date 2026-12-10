@@ -79,7 +79,7 @@ def update_place(book: OpenBook, place_id: str, fields: dict[str, Any]) -> Place
 
 
 @locked
-def delete_place(book: OpenBook, place_id: str, *, from_story: bool = False) -> None:
+def delete_place(book: OpenBook, place_id: str, *, from_story: bool = False, everywhere: bool = False) -> None:
     """Remove a place or thing and clear its state (`subjects.delete_subject`). Its images stay
     in the folder; a beat, panel or picture that uses it blocks the removal (`subjects.InUse`).
 
@@ -87,11 +87,15 @@ def delete_place(book: OpenBook, place_id: str, *, from_story: bool = False) -> 
     with `from_story` (the author said "Remove it from the story too"), a place that only story
     beats name is first taken out of those beats: one story revision that drops this id and
     changes no text. A picture the author ticked it for (or any other use) still blocks, with
-    the same refusal as without the option, and nothing is changed. Refused while the story or
-    the pages are being made, like every other writer of them."""
+    the same refusal as without the option, and nothing is changed. With `everywhere` it is taken
+    out of the pictures as well (`subjects.delete_everywhere`). Refused while the story or the
+    pages are being made, like every other writer of them."""
     store = book.store
     store.require_writable()
     place = find_place(store.spec, place_id)
+    if everywhere:
+        subjects.delete_everywhere(book, place_id)
+        return
     if from_story:
         plan_service.require_no_live_run(book, "story")
         plan_service.require_no_live_run(book, "plan")
@@ -163,6 +167,8 @@ def item_scenes(book: OpenBook, place_id: str) -> list[dict[str, Any]]:
     locations: dict[str, list[str]] = {}
     for page in plan.pages:
         for panel in page.panels:
+            if panel.illustration_id is None:
+                continue
             locations.setdefault(panel.illustration_id, []).extend(
                 beats[beat_id].location for beat_id in panel.beat_ids if beat_id in beats
             )
