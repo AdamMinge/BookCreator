@@ -44,6 +44,7 @@ function serve() {
     if (path === '/presets') return presets
     if (path === '/engine') return engine
     if (path === '/local/readiness') return readiness
+    if (path === '/openai-key') return { saved: false, where: null, hint: '' }
     throw new Error(`unexpected GET ${path}`)
   })
 }
@@ -52,13 +53,13 @@ beforeEach(() => {
   serve()
 })
 
-describe('Settings, local only', () => {
-  it('asks for no keys and never asks the server for any', async () => {
+describe('Settings, stories written locally', () => {
+  it('asks for no key and never asks the server for one', async () => {
     render(Settings)
     await screen.findByRole('heading', { name: 'Local AI engine' })
     expect(screen.queryByRole('heading', { name: /keys/i })).not.toBeInTheDocument()
     expect(document.body).not.toHaveTextContent(/\bkeys?\b/i)
-    expect(vi.mocked(api.get).mock.calls.map((c) => c[0])).not.toContain('/secrets')
+    expect(vi.mocked(api.get).mock.calls.map((c) => c[0])).not.toContain('/openai-key')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -91,6 +92,33 @@ describe('Settings, local only', () => {
     const field = pictures.getByLabelText('Picture model')
     expect(field).toHaveAccessibleDescription('Leave empty for the default picture engine.')
     expect(screen.queryByLabelText('Local engine')).not.toBeInTheDocument()
+  })
+
+  it('offers OpenAI: the key, the model and what is sent show only once it is chosen', async () => {
+    vi.mocked(api.put).mockImplementation(async (_p: string, body: unknown) => ({ ...prefs, ...(body as object) }))
+    render(Settings)
+    const stories = within(await screen.findByRole('region', { name: 'Stories' }))
+    expect(stories.queryByLabelText('OpenAI API key')).not.toBeInTheDocument()
+    await choose(document.body, 'Stories are written by', /^OpenAI/)
+    expect(await stories.findByLabelText('OpenAI API key')).toBeInTheDocument()
+    expect(stories.getByLabelText('OpenAI model')).toHaveValue('gpt-6-luna')
+    expect(stories.getByText(/are sent to OpenAI/)).toHaveTextContent('Photos and pictures never are')
+    expect(stories.queryByText(/written on this computer/)).not.toBeInTheDocument()
+    await waitFor(() => expect(api.put).toHaveBeenCalledWith('/settings', { story_writer: 'openai' }), { timeout: 3000 })
+  })
+
+  it('opens at Stories when the missing key leads there', async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === '/settings') return { ...prefs, story_writer: 'local' }
+      if (path === '/presets') return presets
+      if (path === '/engine') return engine
+      if (path === '/local/readiness') return readiness
+      return { saved: false, where: null, hint: '' }
+    })
+    render(Settings, { section: 'stories' })
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Stories' })).toHaveFocus())
+    // the default writer is local, but a book asked for the key: it can be added here
+    expect(await screen.findByLabelText('OpenAI API key')).toBeInTheDocument()
   })
 
   it('never sends a provider or a text model when the settings are saved', async () => {

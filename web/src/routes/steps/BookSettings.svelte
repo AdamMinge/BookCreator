@@ -14,7 +14,7 @@
   import { DRAFT_ERROR_KEY, buildSpec, settingsPatch, toDraft, validateDraft, type BookDraft } from '../../lib/bookForm'
   import { focusTarget } from '../../lib/focus'
   import { continueTo } from '../../lib/steps'
-  import { FONTS, LOCAL_QUALITIES } from '../../lib/choices'
+  import { FONTS, LOCAL_QUALITIES, STORY_WRITERS } from '../../lib/choices'
   import type { BookPayload, BookSpec, CleanupAnswer, EngineStatus, PresetKind, PresetUpdate, SelectOption } from '../../lib/types'
   import { errorFor, type Errors } from '../../lib/validate'
 
@@ -405,16 +405,35 @@
   </fieldset>
 
   <details class="advanced" open={advancedOpen || advancedErrors} ontoggle={(e) => !advancedErrors && (advancedOpen = e.currentTarget.open)}>
-    <summary onclick={(e) => advancedErrors && e.preventDefault()}><h2>Advanced</h2><span class="muted">The story model, the picture engine, request limits and picture cleanup</span></summary>
+    <summary onclick={(e) => advancedErrors && e.preventDefault()}><h2>Advanced</h2><span class="muted">Who writes the text, the picture engine, request limits and picture cleanup</span></summary>
   <fieldset disabled={readOnly}>
     <legend><h2>AI for this book</h2></legend>
     <p class="muted note">These start from your global settings. Changing them here only changes this book.</p>
     <div class="grid">
+      <FormField
+        label="Text is written by"
+        id="f-story-writer"
+        hint={draft.storyWriter === 'openai'
+          ? 'This book’s idea, story and descriptions are sent to OpenAI. Photos and pictures never are.'
+          : 'Writes this book’s outline, story and page plan.'}
+      >
+        {#snippet children({ id, describedby })}
+          <Select
+            {id}
+            bind:value={draft.storyWriter}
+            options={STORY_WRITERS.map((w) => ({ value: w.id, label: w.label }))}
+            {describedby}
+            onchange={() => touched('storyWriter')}
+          />
+        {/snippet}
+      </FormField>
+      {#if draft.storyWriter !== 'openai'}
       <FormField label="Story model" id="f-story-model" hint="Writes this book’s outline, story and page plan, on this computer.">
         {#snippet children({ id, describedby })}
           <Select {id} bind:value={draft.textModel} options={storyOptions} {describedby} onchange={() => touched('textModel')} />
         {/snippet}
       </FormField>
+      {/if}
       <FormField label="Picture model" id="f-local-engine" hint="Leave empty for the default picture engine.">
         {#snippet children({ id, describedby })}
           <input {id} name="localEngine" class="input" bind:value={draft.localEngine} aria-describedby={describedby} />

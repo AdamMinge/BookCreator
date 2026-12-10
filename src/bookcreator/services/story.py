@@ -138,9 +138,11 @@ async def _submit(
     book: OpenBook, label: str, target: Literal["story", "plan"], run, commit, reports: bool = False
 ) -> str:
     queue = book.require_queue()
-    # the story model in the local AI engine needs the graphics card for the run (the queue frees it)
+    # the story model in the local AI engine needs the graphics card for the run (the queue frees
+    # it); a story OpenAI writes does not
+    on_card = book.store.spec.generation.story_writer == "local"
     try:  # the queue refuses a second run of the same target under its own lock
-        return await queue.submit_text(label, TextWork(target, run, commit, reports, local_gpu=True))
+        return await queue.submit_text(label, TextWork(target, run, commit, reports, local_gpu=on_card))
     except JobRunning as exc:
         raise Conflict("job_running", RUNNING_MESSAGE) from exc
     except JobError as exc:

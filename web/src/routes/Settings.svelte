@@ -1,29 +1,31 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import ConfirmDialog from '../components/ConfirmDialog.svelte'
   import FolderInput from '../components/FolderInput.svelte'
   import FormField from '../components/FormField.svelte'
   import LanguageSelect from '../components/LanguageSelect.svelte'
   import LocalAiSection from '../components/LocalAiSection.svelte'
   import LocalEngineSection from '../components/LocalEngineSection.svelte'
+  import OpenAIKeyField from '../components/OpenAIKeyField.svelte'
   import PresetsSection from '../components/PresetsSection.svelte'
   import SaveState from '../components/SaveState.svelte'
   import Select from '../components/Select.svelte'
   import { api, ApiError } from '../lib/api'
   import { createAutosave } from '../lib/autosave'
   import { FIELDS, changes, toDraft, validate, type Prefs } from '../lib/prefsForm'
-  import { LOCAL_QUALITIES } from '../lib/choices'
+  import { LOCAL_QUALITIES, STORY_WRITERS } from '../lib/choices'
   import type { FormatPresetInfo, StylePresetInfo } from '../lib/types'
   import { errorFor, type Errors } from '../lib/validate'
 
   // `section`: the part of Settings to open at ("local-ai": the Local AI engine, where the story
-  // model is installed; the Story step leads there).
+  // model is installed; "stories": where the OpenAI key is added; the Story step leads to both).
   let { section = null }: { section?: string | null } = $props()
 
   let saved: Prefs | null = $state(null)
   let draft: Record<string, string> = $state({})
   let serverErrors: Errors = $state({})
   let loadError: string | null = $state(null)
+  let storiesHeading: HTMLHeadingElement | undefined = $state()
   let formats: FormatPresetInfo[] = $state([])
   let styles: StylePresetInfo[] = $state([])
 
@@ -63,6 +65,11 @@
       draft = toDraft(prefs)
       formats = presets.formats
       styles = presets.styles
+      if (section === 'stories') {
+        await tick()
+        storiesHeading?.scrollIntoView?.({ block: 'start' })
+        storiesHeading?.focus({ preventScroll: true })
+      }
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Could not load the settings.'
     }
@@ -85,6 +92,9 @@
     }
     autosave.schedule()
   }
+
+  // A book may be written by OpenAI while new books are not: it leads here to add the key.
+  const showOpenAI = $derived(draft.story_writer === 'openai' || section === 'stories')
 
   const err = (key: string) => errorFor(errors, key) ?? null
 
@@ -142,11 +152,39 @@
 
     <form oninput={edited} onchange={edited} onsubmit={(e) => e.preventDefault()} novalidate>
       <section class="card section" aria-labelledby="text-title">
-        <h2 id="text-title">Stories</h2>
-        <p class="muted">
-          Stories are written on this computer by the story model of the local AI engine. Choose and install it under Local AI
-          engine below.
-        </p>
+        <h2 id="text-title" tabindex="-1" bind:this={storiesHeading}>Stories</h2>
+        <div class="grid">
+          <FormField label="Stories are written by" id="s-writer" hint="For new books. A book you already have is changed in its Book settings, under Advanced.">
+            {#snippet children({ id, describedby })}
+              <Select
+                {id}
+                bind:value={draft.story_writer}
+                options={STORY_WRITERS.map((w) => ({ value: w.id, label: w.label }))}
+                {describedby}
+                onchange={() => touched('story_writer')}
+              />
+            {/snippet}
+          </FormField>
+          {#if showOpenAI}
+            <FormField label="OpenAI model" id="s-openai-model" error={err('openai_text_model')} hint="gpt-6-luna is the low-cost one. Every book OpenAI writes uses this model.">
+              {#snippet children({ id, invalid, describedby })}
+                <input {id} name="openai_text_model" class="input" spellcheck="false" bind:value={draft.openai_text_model} aria-invalid={invalid} aria-describedby={describedby} />
+              {/snippet}
+            </FormField>
+          {/if}
+        </div>
+        {#if draft.story_writer !== 'openai'}
+          <p class="muted">
+            Stories are written on this computer by the story model of the local AI engine. Choose and install it under Local AI
+            engine below.
+          </p>
+        {/if}
+        {#if showOpenAI}
+          <p class="muted">
+            When OpenAI writes a book, its idea, story, and character and place descriptions are sent to OpenAI. Photos and pictures never are.
+          </p>
+          <OpenAIKeyField />
+        {/if}
         <div class="test">
           <button type="button" class="btn" disabled={testing.text} onclick={() => test('text')}>Test story model</button>
           {#if results.text}<span class:ok={results.text.ok} class:bad={!results.text.ok} role="status">{results.text.message}</span>{/if}

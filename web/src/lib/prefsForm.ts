@@ -1,6 +1,6 @@
 // The global settings form: which preference each control edits, and how it is read and checked.
-// Stories and pictures are always made on this computer, so there is no provider to choose; the
-// story model is chosen in the Local AI engine section, which saves it by itself.
+// Pictures are always made on this computer; stories are too, unless OpenAI is chosen to write them.
+// The local story model (Local AI engine) and the OpenAI key have sections that save by themselves.
 
 import { WHOLE_NUMBER, wholeNumber, type Errors } from './validate'
 
@@ -15,6 +15,8 @@ export interface PrefField {
 }
 
 export const FIELDS: PrefField[] = [
+  { key: 'story_writer', kind: 'text', required: true },
+  { key: 'openai_text_model', kind: 'text', required: true, message: 'Enter a model name, such as gpt-6-luna.' },
   { key: 'local_engine', kind: 'text' },
   { key: 'local_quality', kind: 'text', required: true },
   { key: 'local_steps', kind: 'int' },

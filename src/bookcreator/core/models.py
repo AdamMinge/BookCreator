@@ -106,6 +106,11 @@ class FormatPreset(_Model):
 
 # --------------------------------------------------------------- book settings
 
+# Who writes a book's text: the story model on this computer, or OpenAI (only when the author
+# chose it). A setting of its own: an old book's `text_provider: openai`, from before BookCreator
+# was local only, must never make it send its text anywhere.
+StoryWriter = Literal["local", "openai"]
+
 LocalQuality = Literal["fast", "balanced", "best", "custom"]
 LocalSteps = Annotated[int, Field(ge=1, le=16)]
 LocalSize = Annotated[int, Field(ge=512, le=1536, multiple_of=64)]  # about this many px square
@@ -131,8 +136,8 @@ def local_story_model(value: Any) -> str | None:
 
 
 def migrate_generation(data: Any) -> Any:
-    """Old generation settings as they load today: every story is written locally and every
-    picture is made locally, whatever provider an older book or prefs file names."""
+    """Old generation settings as they load today: the old provider fields are always "local",
+    whatever an older book or prefs file names (OpenAI writes the text only by `story_writer`)."""
     if not isinstance(data, dict):
         return data
     data = {k: v for k, v in data.items() if k not in RETIRED_GENERATION_FIELDS}
@@ -145,8 +150,9 @@ def migrate_generation(data: Any) -> Any:
 
 
 class GenerationSettings(_Model):
-    # Always "local" (the app's story model and picture engine); older values load as "local".
+    # Always "local"; older values load as "local". `story_writer` says who writes the text.
     text_provider: Literal["local"] = "local"
+    story_writer: StoryWriter = "local"
     text_model: str | None = None  # a story model of the engine; None: the one chosen in Settings
     image_provider: Literal["local"] = "local"
     local_engine: str = ""

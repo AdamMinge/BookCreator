@@ -252,7 +252,7 @@
     {#snippet tools()}<SaveState state={readOnly ? 'saved' : overall} message={overallError} />{/snippet}
   </StepHeader>
 
-  {#if noModel}<StoryModelMissing actions="Generate outline and Write story" />{/if}
+  {#if noModel}<StoryModelMissing actions="Generate outline and Write story" writer={book.spec.generation.story_writer} />{/if}
   {#if loadError}<div class="banner error" role="alert">{loadError}</div>{/if}
   {#if act.error}<div class="banner error" role="alert">{act.error}</div>{/if}
   {#if failure && !generating}

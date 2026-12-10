@@ -28,6 +28,7 @@ export function makeSpec(overrides: Partial<BookSpec> = {}): BookSpec {
     },
     generation: {
       text_provider: 'local',
+      story_writer: 'local',
       text_model: null,
       image_provider: 'local',
       local_engine: '',
@@ -103,6 +104,8 @@ export const prefs = {
   default_audience: 'children',
   default_content_pages: 12,
   text_provider: 'local',
+  story_writer: 'local',
+  openai_text_model: 'gpt-6-luna',
   story_model: 'qwen3.5:9b',
   text_model: null,
   image_provider: 'local',

@@ -292,6 +292,19 @@ describe('Story', () => {
     window.location.hash = ''
   })
 
+  it('asks for the OpenAI key instead when OpenAI writes the book', async () => {
+    const payload = book()
+    payload.spec.generation.story_writer = 'openai'
+    vi.mocked(api.get).mockResolvedValue(view({ story_model_missing: true }))
+    render(Story, { bookId: 'moon-rabbit', book: payload, runs: [], onbook: vi.fn() })
+    const note = await screen.findByText(/^Add your OpenAI API key in Settings\./)
+    expect(note).toHaveTextContent('Until then, Generate outline and Write story cannot be used.')
+    expect(screen.queryByText(/Install the local AI engine/)).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Add the key in Settings' }))
+    expect(window.location.hash).toBe('#/settings?section=stories')
+    window.location.hash = ''
+  })
+
   it('says nothing about installing when the story model is there', async () => {
     show({ view: view({ story_model_missing: false }) })
     await screen.findByRole('textbox', { name: 'Narration, beat 1' })

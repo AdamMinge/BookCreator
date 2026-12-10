@@ -1,5 +1,6 @@
-"""BookCreator is local only: no paid provider, no API key, no money, and old books still open
-with their pictures exactly as up to date as they were."""
+"""BookCreator is local unless the author chooses OpenAI to write the text: pictures are always
+made here, no other paid provider is left, and old books (whatever provider they name) still open
+as local, with their pictures exactly as up to date as they were."""
 
 import re
 import subprocess
@@ -45,8 +46,18 @@ PAID = re.compile(r"anthropic|openai|codex", re.IGNORECASE)
 # The only files that may still name a paid provider: the migration of old books and prefs
 # (models), and the staleness code that reads what an old book recorded (the photo rule of a
 # picture made under OpenAI and the subject's old consent it reads, the recorded provider, the
-# style's old OpenAI wording that is part of the style's fingerprint).
+# style's old OpenAI wording that is part of the style's fingerprint); and the story writer the
+# author may choose instead of the local one (text only).
 ALLOWED = {
+    "api/routes/openai_key.py",
+    "api/server.py",
+    "context.py",
+    "engine/__init__.py",
+    "services/story.py",
+    "settings/openai_key.py",
+    "settings/prefs.py",
+    "text/factory.py",
+    "text/openai.py",
     "core/models.py",
     "core/staleness.py",
     "core/staleness_view.py",
@@ -54,7 +65,7 @@ ALLOWED = {
 }
 
 
-def test_only_the_migration_and_the_staleness_code_name_a_paid_provider():
+def test_only_the_story_writer_the_migration_and_the_staleness_code_name_a_paid_provider():
     hits: dict[str, list[str]] = {}
     for path in sorted(SRC.rglob("*")):
         rel = path.relative_to(SRC).as_posix()
@@ -71,12 +82,11 @@ def test_only_the_migration_and_the_staleness_code_name_a_paid_provider():
 
 
 def test_the_paid_provider_code_is_gone():
-    for gone in ("text/anthropic.py", "text/openai.py", "text/codex.py", "text/ollama.py",
-                 "images/openai.py", "settings/secrets.py"):
+    for gone in ("text/anthropic.py", "text/codex.py", "text/ollama.py", "images/openai.py"):
         assert not (SRC / gone).exists(), gone
 
 
-def test_the_app_reads_nothing_from_the_keyring_and_imports_no_paid_library():
+def test_the_app_starts_without_the_keyring_or_a_paid_library():
     code = (
         "import sys, bookcreator.app, bookcreator.api.server, bookcreator.context;"
         "print(sorted(m for m in ('keyring', 'anthropic', 'openai') if m in sys.modules))"
@@ -89,7 +99,6 @@ def test_no_paid_package_is_a_dependency():
     text = (SRC.parents[1] / "pyproject.toml").read_text(encoding="utf-8")
     dependencies = text.split("[project.optional-dependencies]")[0]
     assert not PAID.search(dependencies)
-    assert '"keyring' not in dependencies  # the key store is gone; `uvx keyring` removes old keys
 
 
 # ----------------------------------------------------------------------- the API
@@ -111,21 +120,10 @@ def client(tmp_path):
     ctx.shutdown()
 
 
-def test_no_route_accepts_or_returns_an_api_key(client):
-    for name in ("openai_api_key", "anthropic_api_key"):
-        assert client.put(f"/api/secrets/{name}", json={"value": "sk-abcdef1234"}).status_code in (404, 405)
-        assert client.delete(f"/api/secrets/{name}").status_code in (404, 405)
-    assert client.get("/api/secrets").status_code in (404, 405)
-    schema = client.app.openapi()
-    paths = " ".join(schema["paths"])
-    assert "secret" not in paths
-    assert not re.search(r"api_key|secret", str(schema.get("components", {})), re.IGNORECASE)
-
-
-def test_settings_carry_no_paid_option(client):
+def test_settings_are_local_until_the_author_chooses_otherwise(client):
     shown = client.get("/api/settings").json()
-    assert not [key for key in shown if PAID.search(key)]
-    assert (shown["text_provider"], shown["image_provider"]) == ("local", "local")
+    assert (shown["text_provider"], shown["image_provider"], shown["story_writer"]) == ("local", "local", "local")
+    assert [key for key in shown if PAID.search(key)] == ["openai_text_model"]
 
 
 # ------------------------------------------------------------------- an old book

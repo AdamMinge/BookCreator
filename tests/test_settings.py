@@ -333,7 +333,9 @@ def test_an_old_prefs_file_with_paid_providers_loads_as_local(tmp_path):
     assert prefs.illustration_versions == 5  # the rest is kept
     save_prefs(config, prefs)
     saved = yaml.safe_load((config / "prefs.yaml").read_text(encoding="utf-8"))
-    assert not [key for key in saved if "openai" in key or "anthropic" in key or "codex" in key]
+    # the old options are gone; the one OpenAI setting there is now is the model that may write stories
+    assert [key for key in saved if "openai" in key or "anthropic" in key or "codex" in key] == ["openai_text_model"]
+    assert saved["story_writer"] == "local"
     assert (saved["text_provider"], saved["image_provider"]) == ("local", "local")
     for provider in ("openai", "codex", "ollama", None):
         assert Preferences(text_provider=provider).text_provider == "local"
