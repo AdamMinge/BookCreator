@@ -2,16 +2,17 @@ import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import {
-  addCharacter,
+  addMainCharacter,
   approveCharacter,
+  approveFound,
   bookIdOf,
   bubbleOnDisk,
+  checkAnimalLookAndBody,
   chooseVersions,
   confirmBatch,
   createBook,
   exportBook,
   goBackAndChangeACharacter,
-  makeAnimalLookAndBody,
   makePictures,
   openApp,
   planPages,
@@ -26,25 +27,32 @@ import { DATA_DIR } from './settings.ts'
 
 test.describe.configure({ mode: 'serial' })
 
-test('a picture book: two characters, a pilot, going back, a PDF of 6 pages', async ({ page }) => {
+test('a picture book: the story first, who it found, a picture on every second page, going back, a PDF of 6 pages', async ({ page }) => {
   await openApp(page)
-  await createBook(page, { title: 'Księżycowy Królik', pages: 4, format: /^Square picture book/ })
+  await createBook(page, { title: 'Księżycowy Królik', pages: 4, format: /^Square picture book/, pictures: 'On every second page' })
 
-  await addCharacter(page, 'Max', 'A small boy with a green jumper and messy hair')
-  await addCharacter(page, 'Zo', 'A girl with long braids and a yellow raincoat')
-  await addCharacter(page, 'Pip', 'A small brown rabbit with floppy ears')
-  await makeAnimalLookAndBody(page, 'Pip') // Drawn as and Body, and they survive a reload
+  await addMainCharacter(page, 'Max', 'A small boy with a green jumper and messy hair')
+  await addMainCharacter(page, 'Zo', 'A girl with long braids and a yellow raincoat')
+  await addMainCharacter(page, 'Pip', 'A small brown rabbit with floppy ears', 'Animal')
+  await writeStory(page)
+  await planPages(page, 4)
+  await expect(page.getByText('Text only: this page has no picture.')).toHaveCount(2)
+
+  // the pictures wait for the looks, and say whose
+  await step(page, 'Illustrations')
+  await expect(page.getByText('Pictures are drawn from approved looks.')).toContainText('Max')
+
+  await step(page, 'Characters')
+  await checkAnimalLookAndBody(page, 'Pip') // Drawn as and Body, and they survive a reload
   await approveCharacter(page, 'Max')
   await approveCharacter(page, 'Zo')
   await approveCharacter(page, 'Pip')
-
-  await writeStory(page)
-  await planPages(page, 4)
-  await makePictures(page, 5) // four pages and the cover
+  await approveFound(page)
+  await makePictures(page, 3) // two of the four pages, and the cover
 
   await goBackAndChangeACharacter(page, 'Max')
 
-  // the layout: a text in Polish on page 2, which must reach the PDF
+  // the layout: a text in Polish on page 2, which has no picture; it must reach the PDF
   await step(page, 'Layout')
   await page.getByRole('button', { name: /^Page 2/ }).click()
   const narration = page.getByRole('textbox', { name: 'Narration' }).first()
@@ -66,13 +74,14 @@ test('a comic: two pages, a dragged bubble that is still there when the book is 
   await openApp(page)
   const id = await createBook(page, { title: 'Komiks Testowy', pages: 2, format: /^A4 comic/, style: /^Ink comic/ })
 
-  await addCharacter(page, 'Max', 'A small boy with a green jumper and messy hair')
-  await addCharacter(page, 'Zo', 'A girl with long braids and a yellow raincoat')
-  await approveCharacter(page, 'Max')
-  await approveCharacter(page, 'Zo')
-
+  await addMainCharacter(page, 'Max', 'A small boy with a green jumper and messy hair')
+  await addMainCharacter(page, 'Zo', 'A girl with long braids and a yellow raincoat')
   await writeStory(page)
   await planPages(page, 2)
+  await step(page, 'Characters')
+  await approveCharacter(page, 'Max')
+  await approveCharacter(page, 'Zo')
+  await approveFound(page)
   await makePictures(page, 5) // the cover and two panels on each of the two pages
 
   await step(page, 'Layout')
@@ -146,6 +155,7 @@ test('a picture that fails its check is made again and ends "✓ Checked"', asyn
   await createBook(page, { title: 'Sprawdzanie', pages: 2, format: /^Square picture book/ })
   await writeStory(page)
   await planPages(page, 2)
+  await approveFound(page)
   await step(page, 'Illustrations')
   const bookId = bookIdOf(page)
 

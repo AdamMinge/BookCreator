@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import {
   addPlace,
+  approveFound,
   approvePlace,
   changePlaceDescription,
   confirmBatch,
@@ -25,6 +26,7 @@ test('a place: a look from a photo, two scenes, going back and keeping the old l
   await createBook(page, { title: 'Ogród Babci', pages: 3, format: /^Square picture book/ })
   await writeStory(page)
   await planPages(page, 3)
+  await approveFound(page)
 
   // the place, with a photo; its look is made, chosen and approved
   await addPlace(page, 'Garden', {

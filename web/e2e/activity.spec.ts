@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { confirmBatch, createBook, openApp, planPages, step, writeStory } from './helpers.ts'
+import { approveFound, confirmBatch, createBook, openApp, planPages, step, writeStory } from './helpers.ts'
 import { DATA_DIR } from './settings.ts'
 
 // The activity drawer through the real backend with fake providers. The fake pictures are instant,
@@ -16,6 +16,7 @@ test('a picture run in the activity drawer: pause, resume, cancel, and open an i
   await createBook(page, { title: 'Aktywność', pages: 3, format: /^Square picture book/ })
   await writeStory(page)
   await planPages(page, 3)
+  await approveFound(page)
   await step(page, 'Illustrations')
 
   // 1. a batch is started
