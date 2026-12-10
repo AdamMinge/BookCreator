@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { rowsFor } from '../lib/rows'
   import type { BeatText, Character } from '../lib/types'
   import Select from './Select.svelte'
 
@@ -7,6 +8,7 @@
     characters,
     cast,
     language,
+    prose = false,
     disabled = false,
     onedit,
     onleave,
@@ -18,6 +20,8 @@
     cast: string[]
     /** The book's language, so that the text field spells and breaks words right. */
     language: string
+    /** The book's dialogue is inside its narration: there are no separate lines to add. */
+    prose?: boolean
     disabled?: boolean
     /** Something was typed. */
     onedit: () => void
@@ -54,7 +58,7 @@
         <span>Narration</span>
         <textarea
           class="input"
-          rows="4"
+          rows={rowsFor(beat.narration, 38, 4, 18)}
           lang={language}
           aria-label="Narration"
           bind:value={beat.narration}
@@ -92,16 +96,16 @@
           <button type="button" class="btn small quiet remove" aria-label="Remove line {i + 1}" onclick={() => removeLine(beat, i)}>Remove</button>
         </div>
       {/each}
-      <button
+      {#if !prose}<button
         type="button"
         class="btn small"
         disabled={disabled || pictured.length === 0}
         aria-describedby="{uid}-hint"
         onclick={() => addLine(beat)}
-      >Add a line</button>
+      >Add a line</button>{/if}
     </fieldset>
   {/each}
-  <p class="muted hint" id="{uid}-hint">To give a line to someone else, add them to the picture first.</p>
+  {#if !prose}<p class="muted hint" id="{uid}-hint">To give a line to someone else, add them to the picture first.</p>{/if}
 </div>
 
 <style>

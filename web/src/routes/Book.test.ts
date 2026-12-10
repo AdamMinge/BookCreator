@@ -32,6 +32,7 @@ function serve(payload = makePayload(), stepStatus: unknown = { layout: { status
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     if (path.endsWith('/step-status')) return stepStatus
     if (path === '/books/moon-rabbit') return payload
+    if (path === '/books/moon-rabbit/story') return { revision: null, draft: null, revisions: [], approval: {}, book: payload }
     return undefined
   })
 }

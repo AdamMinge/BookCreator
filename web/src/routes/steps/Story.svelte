@@ -14,6 +14,7 @@
   import { api } from '../../lib/api'
   import { createAutosave, type SaveState as SaveStateName } from '../../lib/autosave'
   import { message } from '../../lib/errors'
+  import { rowsFor } from '../../lib/rows'
   import { isLive, lastFailure, runKey, runsFor } from '../../lib/stepRuns'
   import { continueTo } from '../../lib/steps'
   import { createViewSync } from '../../lib/viewSync'
@@ -238,8 +239,6 @@
   const own = $derived(book.spec.characters.filter((c) => !foundIds.has(c.id)))
   // A picture book's dialogue is in its prose; only comics, and older picture books, have lines apart.
   const hasLines = $derived(book.spec.format.kind === 'comic' || (draft?.beats.some((b) => b.lines.length > 0) ?? false))
-  /** Rows that show a whole beat's text, within reason. */
-  const rowsFor = (text: string) => Math.min(14, Math.max(3, text.split('\n').reduce((n, p) => n + Math.ceil((p.length + 1) / 95), 0) + 1))
 
   // One primary: the next thing to do. The others stay at hand as secondary buttons.
   const busy = $derived(locked || act.working)
@@ -365,7 +364,7 @@
                 <textarea
                   {id}
                   class="textarea"
-                  rows={rowsFor(beat.narration)}
+                  rows={rowsFor(beat.narration, 95)}
                   bind:value={beat.narration}
                   disabled={frozen}
                   aria-label="Narration, beat {i + 1}"

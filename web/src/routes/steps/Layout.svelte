@@ -511,6 +511,10 @@
   })
 
   const templates = $derived(templatesOf(book.spec))
+  // A picture book's dialogue is in its prose; only comics, and older picture books, have lines apart.
+  const prose = $derived(
+    book.spec.format.kind !== 'comic' && !Object.values(texts).some((beats) => beats.some((b) => b.lines.length > 0)),
+  )
   const illustrationOf = (panel: PlanPanel) => plan?.illustrations.find((i) => i.id === panel.illustration_id)
   const pictureOf = (panel: PlanPanel) => (panel.illustration_id && view?.pictures[panel.illustration_id]) || null
 
@@ -652,6 +656,7 @@
                   characters={book.spec.characters}
                   cast={(illustrationOf(panel)?.cast ?? []).map((m) => m.character_id)}
                   language={book.spec.language}
+                  {prose}
                   disabled={locked || act.working}
                   onedit={() => typed(panel.id)}
                   onleave={() => void textSave.flush()}
