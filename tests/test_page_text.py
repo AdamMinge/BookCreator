@@ -19,10 +19,13 @@ from bookcreator.core.models import (
     Page,
     PagePlan,
     Panel,
+    Place,
     StoryDraft,
 )
 from bookcreator.core.store import BookStore
 from bookcreator.core.validate import validate_plan
+from bookcreator.images.budget import reference_budget
+from bookcreator.images.engine_options import declared_capabilities
 from bookcreator.render.fit import fit_text
 from bookcreator.render.geometry import STACKED, page_box, template_slots
 from bookcreator.render.html import render_html
@@ -223,6 +226,21 @@ def test_a_text_page_gets_a_picture_described_by_its_beats(book):
     assert [m.character_id for m in picture.cast] == ["max"] and picture.aspect_ratio > 1.5
     assert validate_plan(book.store.spec, book.store.current_story(), plan) == []
     assert illustration_service.scene_name(plan, picture) == "Page 2"
+
+
+def test_a_new_picture_for_a_text_page_stays_within_what_the_engine_takes(book):
+    spec = book.store.spec.model_copy(deep=True)
+    spec.characters.append(Character(id="zo", name="Zo"))
+    spec.places = [Place(id=f"place-{n}", name=f"Place {n}") for n in range(1, 5)]
+    book.store.save_spec(spec)
+    draft = book.store.current_story().model_copy(deep=True)
+    draft.beats[1].cast.append(CastMember(character_id="zo", outfit="everyday"))
+    draft.beats[1].places = [p.id for p in spec.places]
+    book.store.save_revision("story", draft)
+    plan_service.set_template(book, "page-2", "half_image_text")
+    picture = next(i for i in book.store.current_plan().illustrations if i.id == panel_of(book, 2).illustration_id)
+    needed, limit = reference_budget(declared_capabilities(spec), picture)
+    assert needed <= limit and len(picture.cast) == 2 and picture.places[0] == "place-1"
 
 
 def test_a_picture_taken_off_a_page_comes_back_as_it_was(book):

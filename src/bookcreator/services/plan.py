@@ -24,6 +24,7 @@ from bookcreator.story.planner import (
     panel_text,
     reconcile_bubbles,
     scene_of_beats,
+    within_references,
 )
 
 _COUNT = re.compile(r"^the plan has (\d+) content pages but the book needs (\d+)")
@@ -226,6 +227,7 @@ def _put_picture_on(book: OpenBook, plan: PagePlan, panel: Panel) -> None:
     subject that has left the book since is left out of it."""
     spec = book.store.spec
     picture = _earlier_picture(book, panel, {i.id for i in plan.illustrations})
+    new = picture is None
     if picture is None:
         draft = book.require_story(_PLAN_NEEDS_STORY)
         picture = scene_of_beats(fresh_id("ill", used_ids(book.store)), [b for b in draft.beats if b.id in panel.beat_ids])
@@ -233,6 +235,8 @@ def _put_picture_on(book: OpenBook, plan: PagePlan, panel: Panel) -> None:
     known = {p.id for p in spec.places}
     picture.cast = [m for m in picture.cast if m.outfit in outfits.get(m.character_id, {})]
     picture.places = [p for p in picture.places if p in known]
+    if new:
+        picture = within_references(spec, picture)
     panel.illustration_id = picture.id
     covers = next((n for n, i in enumerate(plan.illustrations) if i.kind != "scene"), len(plan.illustrations))
     plan.illustrations.insert(covers, picture)

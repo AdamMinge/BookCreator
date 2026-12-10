@@ -160,4 +160,3 @@ def _carry_text_panels(old: PagePlan | None, plan: PagePlan, taken: set[str]) ->
                 panel.id = fresh_id("panel", taken | in_use)
             in_use.add(panel.id)
             taken.add(panel.id)
-
